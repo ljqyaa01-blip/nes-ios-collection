@@ -1,0 +1,35 @@
+name: 构建 iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: 编译 NES 合集 IPA
+    runs-on: macos-14
+    timeout-minutes: 60
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          clang --version | head -n 2
+
+      - name: 编译并打包
+        run: |
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: 上传 IPA 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: NESBox-ipa
+          path: build/*.ipa
+          if-no-files-found: error
+          retention-days: 30
