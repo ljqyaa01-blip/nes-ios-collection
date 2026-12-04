@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 6d41e7335c235020d89af46e161ec5b6_35740ae5f00111f1afe3525400ffa3eb
+    ReservedCode1: 4ouGZq6kbvvFV2Z8+ql9u12CMCbmsuaH6LO3llNc42hRaEjOWODWNJskSqs5e5x9hGq1X3lB1cbWZ85qgO7iQKTsKo9jEJMTwOtJ3+ZgvJhLuja4lIQtVmuYuTynwJDg0n0lL/Y7cbiDANVGMEzfu/amfBYJSonH/mR+5Gd2ceb4qlDliJBGjJy4sbM=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 6d41e7335c235020d89af46e161ec5b6_35740ae5f00111f1afe3525400ffa3eb
+    ReservedCode2: 4ouGZq6kbvvFV2Z8+ql9u12CMCbmsuaH6LO3llNc42hRaEjOWODWNJskSqs5e5x9hGq1X3lB1cbWZ85qgO7iQKTsKo9jEJMTwOtJ3+ZgvJhLuja4lIQtVmuYuTynwJDg0n0lL/Y7cbiDANVGMEzfu/amfBYJSonH/mR+5Gd2ceb4qlDliJBGjJy4sbM=
+---
+
 # NES 合集（iOS 自签版）
 
 50 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
@@ -35,3 +46,4 @@ IPA 为未签名包，需要自行签名后安装（如 Sideloadly、AltStore、
 ## 说明
 
 ROM 文件仅用于个人备份与研究用途，请勿用于商业传播。请支持正版游戏。
+*（内客由�I生成，仅供参考）*
