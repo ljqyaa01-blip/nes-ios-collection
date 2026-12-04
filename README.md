@@ -1,0 +1,37 @@
+# NES 合集（iOS 自签版）
+
+50 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
+
+## 特性
+
+- 内置 50 款 NES 游戏，启动即进入游戏列表
+- 网格菜单，显示游戏中文名与存档状态
+- 横屏虚拟手柄：方向键、A/B、开始/选择
+- 每款游戏独立电池存档，退出或切后台自动保存
+- 菜单内可切换画质（像素清晰 / 平滑缩放）、声音开关、重新开始、返回列表
+
+## 仓库结构
+
+为便于维护，源码与资源以压缩包形式存放，构建时由 `build.sh` 自动解压：
+
+| 文件 | 说明 |
+| --- | --- |
+| `build.sh` | 构建脚本，自动解压并编译打包出 IPA |
+| `core.zip` | libretro-fceumm 模拟器核心源码（解压为 `core/`） |
+| `app.zip` | 应用层 Objective-C++ 源码与图标背景资源（解压为 `app/`） |
+| `roms.zip` | 50 款游戏 ROM 与 `roms.json` 索引（解压为 `roms/`） |
+| `.github/workflows/build-ios.yml` | GitHub Actions 工作流，macOS runner 云编译 |
+
+## 云编译
+
+推送代码到 `main` 分支，或在 Actions 页面手动触发 `构建 iOS IPA` 工作流。
+
+构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`。
+
+## 安装
+
+IPA 为未签名包，需要自行签名后安装（如 Sideloadly、AltStore、TrollStore 等）。签名时使用自己的 Apple ID。
+
+## 说明
+
+ROM 文件仅用于个人备份与研究用途，请勿用于商业传播。请支持正版游戏。
