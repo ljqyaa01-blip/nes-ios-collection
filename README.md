@@ -11,6 +11,8 @@ AIGC:
 
 # NES 合集（iOS 自签版）
 
+> 当前正式版本：**v1.0.0**（Build 5）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.0.0)
+
 50 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
 ## 特性
