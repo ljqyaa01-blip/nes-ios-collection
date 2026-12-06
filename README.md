@@ -11,13 +11,13 @@ AIGC:
 
 # NES 合集（iOS 自签版）
 
-> 当前正式版本：**v1.0.0**（Build 5）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.0.0)
+> 当前正式版本：**v1.0.8**（Build 13）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.0.8)
 
-50 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
+49 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
 ## 特性
 
-- 内置 50 款 NES 游戏，启动即进入游戏列表
+- 内置 49 款 NES 游戏，启动即进入游戏列表
 - 网格菜单，显示游戏中文名与存档状态
 - 横屏虚拟手柄：方向键、A/B、开始/选择
 - 每款游戏独立电池存档，退出或切后台自动保存
@@ -32,7 +32,7 @@ AIGC:
 | `build.sh` | 构建脚本，自动解压并编译打包出 IPA |
 | `core.zip` | libretro-fceumm 模拟器核心源码（解压为 `core/`） |
 | `app.zip` | 应用层 Objective-C++ 源码与图标背景资源（解压为 `app/`） |
-| `roms.zip` | 50 款游戏 ROM 与 `roms.json` 索引（解压为 `roms/`） |
+| `roms.zip` | 49 款游戏 ROM 与 `roms.json` 索引（解压为 `roms/`） |
 | `.github/workflows/build-ios.yml` | GitHub Actions 工作流，macOS runner 云编译 |
 
 ## 云编译
