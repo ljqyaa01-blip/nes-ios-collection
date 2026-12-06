@@ -11,7 +11,7 @@ AIGC:
 
 # NES 合集（iOS 自签版）
 
-> 当前正式版本：**v1.0.8**（Build 13）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.0.8)
+> 当前正式版本：**v1.0.8**（Build 14）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.0.8)
 
 49 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
@@ -39,7 +39,7 @@ AIGC:
 
 推送代码到 `main` 分支，或在 Actions 页面手动触发 `构建 iOS IPA` 工作流。
 
-构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`。
+构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`；正式资产按 `HongBai-v<版本号>.ipa` 命名（v1.0.8 为 `HongBai-v1.0.8.ipa`，包名 `com.txapp.nes`）。
 
 ## 安装
 
