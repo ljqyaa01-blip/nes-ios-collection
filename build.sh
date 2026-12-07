@@ -183,6 +183,16 @@ for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell
 done
 log "已复制图标、背景与卡带框架资源"
 
+# ---------- 批次七：每款 ROM 一张 96×90 真帧画面（frames/gNNN.png）----------
+if [ -d "$APP_SRC/frames" ]; then
+  mkdir -p "$BUNDLE/frames"
+  cp "$APP_SRC"/frames/*.png "$BUNDLE/frames"/ 2>/dev/null || true
+  FRAME_COUNT=$(ls -1 "$BUNDLE/frames"/*.png 2>/dev/null | wc -l | tr -d ' ')
+  log "已内置真帧画面: $FRAME_COUNT 张"
+else
+  log "警告: 未找到 frames 目录，所有卡片将回退到占位样式"
+fi
+
 xattr -cr "$BUNDLE" 2>/dev/null || true
 rm -rf "$BUNDLE/_CodeSignature"
 
