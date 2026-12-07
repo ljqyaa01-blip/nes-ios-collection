@@ -175,23 +175,13 @@ if [ -f "$ROM_FILE" ]; then
   log "已内置单 ROM: $ROM_FILE"
 fi
 
-# 应用图标与菜单背景
-for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png; do
+# 应用图标、菜单背景与卡带框架图（批次七：card_shell 三档必须进 bundle，否则卡带不显示）
+for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
 done
-log "已复制图标与背景资源"
-
-# ---------- 批次六：每款 ROM 一张 96×90 真帧画面（frames/gNNN.png）----------
-if [ -d "$APP_SRC/frames" ]; then
-  mkdir -p "$BUNDLE/frames"
-  cp "$APP_SRC"/frames/*.png "$BUNDLE/frames"/ 2>/dev/null || true
-  FRAME_COUNT=$(ls -1 "$BUNDLE/frames"/*.png 2>/dev/null | wc -l | tr -d ' ')
-  log "已内置真帧画面: $FRAME_COUNT 张"
-else
-  log "警告: 未找到 frames 目录，所有卡片将回退到占位样式"
-fi
+log "已复制图标、背景与卡带框架资源"
 
 xattr -cr "$BUNDLE" 2>/dev/null || true
 rm -rf "$BUNDLE/_CodeSignature"
