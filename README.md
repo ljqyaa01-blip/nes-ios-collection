@@ -13,7 +13,7 @@ AIGC:
 
 > 当前正式版本：**v1.0.8**（Build 15）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.0.8)
 
-应用主屏显示名为「红白机合集」（自 Build 15 起统一，此前为「小霸王49合1」）。49 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
+应用主屏显示名为「红白机合集」。49 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
 ## 特性
 
