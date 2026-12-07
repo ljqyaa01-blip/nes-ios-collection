@@ -146,6 +146,7 @@ log "链接可执行文件..."
   -framework Foundation \
   -framework CoreGraphics \
   -framework QuartzCore \
+  -framework CoreImage \
   -framework AudioToolbox \
   -framework AVFoundation \
   -framework CoreFoundation \
