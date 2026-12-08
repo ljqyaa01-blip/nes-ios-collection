@@ -1,0 +1,5837 @@
+//
+//  MenuViewController.mm
+//  红白机合集 - 首页容器（六列玻璃卡片游戏库 + 拼音搜索 + 玻璃门开启动效）
+//
+//  S2（已实机通过）：底部四段玻璃标签栏 + 页面容器 + 切页状态保持 + 底图三级回退
+//
+//  S3 游戏库美化：
+//  1. 原 3~4 列 / 高 58pt 的列表式网格改为横屏固定 6 列毛玻璃卡片，内容区左右边距 20pt、
+//     列距 12pt，单列宽随屏宽推算（844pt 逻辑宽下约 126pt），卡片高 150pt；
+//  2. 卡片伪玻璃四层：半透明白底衬（8%~14%）+ 封面色块竖向渐变（55%~70%）+
+//     顶部高光带与斜向反光条 + 1pt 白 35% 外描边与底部暗线收口；
+//  3. 封面中央金色双环图形，序号 9pt、标题 11pt；每行卡片底部由玻璃搁板贯穿收口；
+//  4. 阴影统一 layer.shadowPath + shouldRasterize，卡片内绝不使用 UIVisualEffectView。
+//
+//  S3b 搜索：
+//  1. 顶部标题区右侧新增真玻璃搜索栏（UIVisualEffectView）与红色搜索按钮；
+//  2. 检索交给 NESSearchIndex：全拼 / 首字母 / 标题子串，前缀命中优先；
+//  3. 搜索态隐藏底部标签栏并让列表区向下延伸，退出后完整恢复，无结果时给空态。
+//
+//  S4 开启动效：
+//  1. 双扇玻璃门自中轴向左右滑出，连续进度 p∈[0,1] 直接驱动门缝宽度，
+//     ease-out cubic 曲线，总时长 500ms；
+//  2. 冷启动只播一次（NSUserDefaults 标记），二次进入不重播；
+//  3. 中途退出立即停止并移除门板，不留残影，也不拦截触摸。
+//
+
+#import "MenuViewController.h"
+#import "PlayViewController.h"
+#import "NESSearchIndex.h"
+#import "NESGameArchiveStore.h"
+#import "NESCardActionMenu.h"
+
+#import <math.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dispatch/dispatch.h>
+
+#pragma mark - 存档判断
+
+static NSString *DocsDirectory(void) {
+    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+
+static BOOL HasSaveForIdentifier(NSString *identifier) {
+    if (identifier.length == 0) return NO;
+    NSString *docs = DocsDirectory();
+    if (!docs) return NO;
+    NSString *path = [docs stringByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"sav"]];
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    return attrs != nil && [attrs fileSize] > 0;
+}
+
+#pragma mark - 布局常量
+
+// 长按弹层出现后的一小段时间内，不得把「抬手」当成选中进游戏（上一版直接进游戏的根因）
+static CFTimeInterval gMenuSuppressSelectionUntil = 0.0;
+
+static const CGFloat kSideMargin        = 20.0;   // 标签栏左右外距
+static const CGFloat kContentSideInset  = 20.0;   // 内容区左右内距（S3 由 22 收到 20，对齐 6 列口径）
+static const CGFloat kTopBarTopGap      = 6.0;
+static const CGFloat kTopBarHeight      = 48.0;
+static const CGFloat kContentTopGap     = 64.0;
+static const CGFloat kContentBottomGap  = 10.0;
+static const CGFloat kTabBarHeight      = 56.0;
+static const CGFloat kTabBarBottomGap   = 6.0;
+static const CGFloat kTabBarCorner      = 26.0;
+static const CGFloat kTabItemInset      = 6.0;
+
+static const NSInteger kGridColumns     = 5;      // 横屏固定 5 列（批次七卡带化，6→5 给卡带让出宽度）
+static const CGFloat kGridColumnGap     = 12.0;   // 列距
+static const CGFloat kGridRowGap        = 8.0;    // 行距（批次七 16→8，卡带比旧卡片矮，行距同步收紧）
+static const CGFloat kGridCardHeight    = 145.5;  // 卡片高（批次七 150→145.5）
+static const CGFloat kGridShelfSpace    = 12.0;   // 卡片下方为搁板预留的高度
+static const CGFloat kCardCorner        = 14.0;
+static const CGFloat kCardTitleBandH    = 36.0;   // 卡片底部深色标题带
+static const CGFloat kShelfOverhang     = 6.0;    // 搁板左右外扩半列距，行内连成整条
+
+// 批次七：卡带框架图 card_shell.png（962×875）窗洞实测比例，真帧窗口按此落位
+static const CGFloat kShellWindowX      = 0.05;    // 窗口左沿 = 卡宽 × 0.05
+static const CGFloat kShellWindowY      = 0.128;   // 窗口上沿 = 卡高 × 0.128
+static const CGFloat kShellWindowW      = 0.90;    // 窗口宽   = 卡宽 × 0.90
+static const CGFloat kShellWindowH      = 0.7429;  // 窗口高   = 卡高 × 0.7429
+
+// S5：玻璃门改为「每次进入前台播一次」——冷启动与后台切回都播，菜单内部跳转不播，
+// 因此不再使用持久化标记（旧的 nesmenu.glassdoor.played 在覆盖安装/清理缓存后会失效）。
+// 批次二：整段时长 2.0s -> 3.0s，开门手感从「太快」放缓到有明显推进感的 3 秒。
+// 批次八：整段时长 3.0s -> 4.0s，进一步放慢推进节奏；滑门 / 定格比例与淡出起点都不动。
+static const CGFloat kGlassDoorDuration    = 4.0;   // 整段 4000ms
+static const CGFloat kGlassDoorSlidePhase  = 0.80;  // 前 80%（3200ms）开门，后 20%（800ms）定格
+static const CGFloat kGlassDoorFadeStart   = 0.86;  // 门板滑出这之后才开始淡出，避免途中变透明
+static const CGFloat kGlassDoorWatchdog    = 4.35;  // 兜底强制解除触摸拦截（4.0s + 0.35s 余量），防动画回调丢失导致界面卡死
+/// 批次八：门板毛玻璃的烘焙模糊半径（以 1pt=1px 的降采样快照为基准，等效屏幕半径约 3 倍）
+static const CGFloat kGlassDoorBlurRadius  = 14.0;
+
+// 批次三：日夜主题（灯）
+// 1. 灯本身就是开关，画面上不放任何额外按钮；
+// 2. 一次点灯 → 2 秒交叉淡化 + 一次轻震，渐变期间再点直接丢弃（不做排队）；
+// 3. 每次点灯到下一次可响应至少间隔 2 秒（kLampTapCooldown）；
+// 4. 状态写入 NSUserDefaults，重启后恢复上次日夜；
+// 5. 开门动画期间不启动主题过渡（门本身拦截触摸，这里再兜一层判定）。
+static const CGFloat kThemeFadeDuration    = 2.0;   // 日夜交叉淡化时长（秒）
+static const NSTimeInterval kLampTapCooldown = 2.0; // 两次点灯最小间隔（秒）
+static NSString * const kThemeNightDefaultsKey = @"nesmenu.theme.night";
+
+// 灯具在底图（3840×1600）上的归一化外接框：灯架整体不是圆形，是一副装两根平行灯管的
+// 长方形金属灯架，外框约占原图宽 29.4%~70.6%、高 9.6%~18.0%，点击命中区按这个框走。
+// 批次四：逐像素核对底图后，把外框改为「灯罩上沿 7.8% ～ 灯架下沿 18.2%」，
+// 右沿再多放 0.6% 给夜间红光外溢，让搜索胶囊的避让距离算得准。
+static const CGFloat kLampNormX0 = 0.294;
+static const CGFloat kLampNormY0 = 0.078;
+static const CGFloat kLampNormX1 = 0.712;
+static const CGFloat kLampNormY1 = 0.182;
+
+// 批次四：搜索胶囊与灯架必须错开。胶囊右对齐顶栏右沿，宽度由「灯架右沿到顶栏右沿」
+// 的剩余空间决定，所以 4.7 吋以上 iPhone 仍留在顶栏原位、只自动收窄；
+// 空间跌破 kSearchMinWidth（约「找游戏」三字 + 放大镜 + 清除按钮还放得下的下限）时，
+// 整条胶囊下移到灯架下方（iPhone SE、iPad 4:3 走这条路）。
+static const CGFloat kSearchMaxWidth = 210.0;
+static const CGFloat kSearchMinWidth = 88.0;
+static const CGFloat kSearchLampGap  = 14.0;
+
+// 日间遮罩（白 55% 压住洞洞板）/ 夜间遮罩（黑 45%）
+static const CGFloat kDayShadeAlpha   = 0.55;
+static const CGFloat kNightShadeAlpha = 0.45;
+
+// 批次五：液态玻璃折射（路线 B 最小验证）。只给「搜索胶囊」与「标签栏药丸」两处做，
+// 灯不做。位移没用离线 PNG 贴图：控件尺寸随布局变（批次四的灯架避让会让胶囊下移、
+// iPhone SE 与 iPad 走另一条分支），固定尺寸的位移图对不上；SDF 位移是几十行纯运算，
+// 就地算完烘焙成一张 UIImage，播放期只做「换图」这一件事。
+static const CGFloat kRefractionBakeScale   = 2.0;    // 烘焙光栅倍率（低于屏幕 3x，省内存省时间）
+static const CGFloat kSearchRefractionEdge  = 7.0;    // 搜索胶囊边缘折射带宽（pt）
+static const CGFloat kSearchRefractionDisp  = 2.4;    // 搜索胶囊边缘最大位移（pt）
+static const CGFloat kPillRefractionEdge    = 6.0;    // 标签栏药丸边缘折射带宽（pt，药丸只 44pt 高，带宽过大会整颗都在扭）
+static const CGFloat kPillRefractionDisp    = 3.2;    // 标签栏药丸边缘最大位移（pt）
+static const CGFloat kRefractionZoom        = 1.035;  // 内部轻微放大
+static const CGFloat kRefractionRebakeDelta = 0.25;   // 日夜渐变跨过该幅度才重烘焙一次
+
+/// 首页四个标签位
+typedef NS_ENUM(NSInteger, MenuTabIndex) {
+    MenuTabIndexLibrary = 0,   // 游戏库
+    MenuTabIndexSaves,         // 存档
+    MenuTabIndexFavorites,     // 收藏
+    MenuTabIndexSettings,      // 设置
+    MenuTabIndexCount
+};
+
+#pragma mark - 主题色
+
+static UIColor *MenuAccentRed(void) {
+    return [UIColor colorWithRed:0.851 green:0.208 blue:0.220 alpha:1.0];   // #D93538
+}
+
+static UIColor *MenuDeepRed(void) {
+    return [UIColor colorWithRed:0.298 green:0.086 blue:0.098 alpha:1.0];   // #4C1619
+}
+
+static UIColor *MenuInkColor(void) {
+    return [UIColor colorWithRed:0.400 green:0.129 blue:0.145 alpha:0.92];
+}
+
+/// 金色：双环、序号、存档点统一取这个色
+static UIColor *MenuGoldColor(void) {
+    return [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:1.0];   // #E6B23C
+}
+
+#pragma mark - 收藏标记（五角星，纯贝塞尔绘制，不依赖字体符号）
+
+/// 五角星路径：中心对称，外径取 size 的一半，内径 44%
+static UIBezierPath *NESStarPath(CGFloat size) {
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    CGFloat c = size * 0.5;
+    CGFloat R = size * 0.5;
+    CGFloat r = R * 0.44;
+    for (int i = 0; i < 10; i++) {
+        CGFloat ang = (CGFloat)(-M_PI_2) + (CGFloat)i * (CGFloat)M_PI / 5.0;
+        CGFloat rad = (i % 2 == 0) ? R : r;
+        CGPoint pt = CGPointMake(c + cos(ang) * rad, c + sin(ang) * rad);
+        if (i == 0) [p moveToPoint:pt];
+        else [p addLineToPoint:pt];
+    }
+    [p closePath];
+    return p;
+}
+
+/// 金色星标图层，尺寸与线宽由调用方在布局时按卡宽重设
+static CAShapeLayer *NESStarShapeLayer(void) {
+    CAShapeLayer *shape = [CAShapeLayer layer];
+    shape.name = @"star";
+    shape.fillColor = MenuGoldColor().CGColor;
+    shape.strokeColor = [MenuDeepRed() colorWithAlphaComponent:0.92].CGColor;
+    shape.lineJoin = kCALineJoinRound;
+    shape.lineWidth = 1.0;
+    return shape;
+}
+
+/// 按当前尺寸刷新星标图层
+static void NESStarShapeLayerResize(CAShapeLayer *shape, CGFloat size) {
+    if (![shape isKindOfClass:[CAShapeLayer class]]) return;
+    shape.frame = CGRectMake(0.0, 0.0, size, size);
+    shape.path = NESStarPath(size).CGPath;
+    shape.lineWidth = MAX(0.5, size * 0.085);
+}
+
+#pragma mark - 日夜配色（批次三）
+
+/// RGB 线性插值：日夜两套色之间的过渡全靠它，避免出现中间发灰的死色
+static UIColor *MenuLerpColor(UIColor *from, UIColor *to, CGFloat t) {
+    UIColor *a = from ?: [UIColor clearColor];
+    UIColor *b = to ?: [UIColor clearColor];
+    if (t <= 0.0) return a;
+    if (t >= 1.0) return b;
+    CGFloat ar = 0.0, ag = 0.0, ab = 0.0, aa = 1.0;
+    CGFloat br = 0.0, bg = 0.0, bb = 0.0, ba = 1.0;
+    if (![a getRed:&ar green:&ag blue:&ab alpha:&aa]) {
+        a = [UIColor whiteColor];
+        [a getRed:&ar green:&ag blue:&ab alpha:&aa];
+    }
+    if (![b getRed:&br green:&bg blue:&bb alpha:&ba]) {
+        b = [UIColor blackColor];
+        [b getRed:&br green:&bg blue:&bb alpha:&ba];
+    }
+    return [UIColor colorWithRed:ar + (br - ar) * t
+                           green:ag + (bg - ag) * t
+                            blue:ab + (bb - ab) * t
+                           alpha:aa + (ba - aa) * t];
+}
+
+/// 主文字：日间深棕红（压在亮底上），夜间暖白（压在暗底上）
+static UIColor *MenuThemeInk(CGFloat n) {
+    return MenuLerpColor([UIColor colorWithRed:0.400 green:0.129 blue:0.145 alpha:0.92],
+                         [UIColor colorWithRed:0.976 green:0.949 blue:0.910 alpha:0.95], n);
+}
+
+/// 次级文字 / 副标题：日间主题红，夜间暖金
+static UIColor *MenuThemeSubInk(CGFloat n) {
+    return MenuLerpColor([MenuAccentRed() colorWithAlphaComponent:0.88],
+                         [UIColor colorWithRed:0.933 green:0.780 blue:0.470 alpha:0.92], n);
+}
+
+/// 卡片底部搁板：日间亮白玻璃，夜间被灯光烘成暖金
+static UIColor *MenuThemeShelf(CGFloat n) {
+    return MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.78],
+                         [UIColor colorWithRed:0.961 green:0.827 blue:0.545 alpha:0.82], n);
+}
+
+/// 卡片封面色：8 色轮转，低饱和复古色板
+static UIColor *MenuCoverColor(NSUInteger index) {
+    static const CGFloat kPalette[8][3] = {
+        {0.851, 0.208, 0.220},   // 朱红
+        {0.902, 0.549, 0.145},   // 橙
+        {0.878, 0.741, 0.216},   // 金
+        {0.396, 0.678, 0.443},   // 绿
+        {0.243, 0.573, 0.678},   // 青
+        {0.318, 0.400, 0.718},   // 蓝
+        {0.573, 0.365, 0.706},   // 紫
+        {0.780, 0.290, 0.451},   // 玫红
+    };
+    NSUInteger i = index % 8;
+    return [UIColor colorWithRed:kPalette[i][0] green:kPalette[i][1] blue:kPalette[i][2] alpha:1.0];
+}
+
+#pragma mark - 图标绘制（不依赖 SF Symbols，避免符号缺失出现空白）
+
+static UIImage *MenuMagnifierImage(CGFloat size, UIColor *color) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef c = context.CGContext;
+        CGContextSetStrokeColorWithColor(c, color.CGColor);
+        CGContextSetLineWidth(c, MAX(1.2, size * 0.12));
+        CGContextSetLineCap(c, kCGLineCapRound);
+        CGFloat r = size * 0.30;
+        CGPoint center = CGPointMake(size * 0.42, size * 0.42);
+        CGContextStrokeEllipseInRect(c, CGRectMake(center.x - r, center.y - r, r * 2.0, r * 2.0));
+        CGContextMoveToPoint(c, center.x + r * 0.72, center.y + r * 0.72);
+        CGContextAddLineToPoint(c, size * 0.88, size * 0.88);
+        CGContextStrokePath(c);
+    }];
+}
+
+__attribute__((unused))
+static UIImage *MenuCloseImage(CGFloat size, UIColor *color) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef c = context.CGContext;
+        CGContextSetStrokeColorWithColor(c, color.CGColor);
+        CGContextSetLineWidth(c, MAX(1.6, size * 0.14));
+        CGContextSetLineCap(c, kCGLineCapRound);
+        CGFloat pad = size * 0.26;
+        CGContextMoveToPoint(c, pad, pad);
+        CGContextAddLineToPoint(c, size - pad, size - pad);
+        CGContextMoveToPoint(c, size - pad, pad);
+        CGContextAddLineToPoint(c, pad, size - pad);
+        CGContextStrokePath(c);
+    }];
+}
+
+// 批次九（P4）：收藏区「展开 / 收起」用的上下双向箭头。
+// 展开＝两头朝外（像把两摞东西拆开），收起＝两头朝内（合拢），同一位置上原地翻转。
+static UIImage *MenuExpandArrowsImage(CGFloat size, UIColor *color, BOOL collapsed) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef c = context.CGContext;
+        CGContextSetStrokeColorWithColor(c, color.CGColor);
+        CGContextSetLineWidth(c, MAX(1.3, size * 0.115));
+        CGContextSetLineCap(c, kCGLineCapRound);
+        CGContextSetLineJoin(c, kCGLineJoinRound);
+
+        CGFloat x0 = size * 0.26, x1 = size * 0.5, x2 = size * 0.74;
+        CGFloat outTop = size * 0.16, outBot = size * 0.84;
+        CGFloat inTop = size * 0.40, inBot = size * 0.60;
+
+        if (!collapsed) {
+            CGContextMoveToPoint(c, x0, inTop);
+            CGContextAddLineToPoint(c, x1, outTop);
+            CGContextAddLineToPoint(c, x2, inTop);
+            CGContextMoveToPoint(c, x0, inBot);
+            CGContextAddLineToPoint(c, x1, outBot);
+            CGContextAddLineToPoint(c, x2, inBot);
+        } else {
+            CGContextMoveToPoint(c, x0, outTop);
+            CGContextAddLineToPoint(c, x1, inTop);
+            CGContextAddLineToPoint(c, x2, outTop);
+            CGContextMoveToPoint(c, x0, outBot);
+            CGContextAddLineToPoint(c, x1, inBot);
+            CGContextAddLineToPoint(c, x2, outBot);
+        }
+        CGContextStrokePath(c);
+    }];
+}
+
+#pragma mark - 批次六（C 方案）：真帧 + 共享动效层
+
+// 每款 ROM 一张 96×90 真实画面帧（bundle 内 frames/gNNN.png），其上叠四层共享动效：
+// 扫描线滚动 / 画面上下抖动 / 呼吸 / 偶发白闪。参数全部由 id 的 CRC32 派生，确定性且零存储。
+static const NSTimeInterval kFrameStartDelay  = 0.15;   // 卡片停稳 150ms 才起播
+static const NSInteger      kFrameCacheLimit  = 200;    // 首帧 LRU 上限（款）
+static const CGFloat        kFrameScanStep    = 4.0;    // 扫描线 1 亮 + 3 暗 = 4pt 一个循环
+static const CGFloat        kFrameScanAlpha   = 0.12;   // 单条扫描线不透明度
+static const CGFloat        kFrameShakeAmp    = 0.5;    // 上下抖动 ±0.5pt（@2x 恰为 1 物理像素）
+static const CGFloat        kFrameBreathLow   = 0.94;   // 呼吸下沿
+static const CGFloat        kFrameFlashAlpha  = 0.12;   // 白闪峰值
+static const CGFloat        kFrameFlashWindow = 0.06;   // 白闪持续 60ms
+static const CGFloat        kFrameNightVeil   = 0.30;   // 夜间对画面的压暗上限
+
+/// 标准 CRC32（多项式 0xEDB88320），用于把 ROM 标识变成稳定的动效种子。
+static uint32_t MenuFrameCRC32(NSString *text) {
+    static uint32_t table[256];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (uint32_t i = 0; i < 256u; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+    });
+    const char *bytes = text.UTF8String;
+    if (bytes == NULL) return 0u;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; bytes[i] != '\0'; i++) {
+        crc = table[(crc ^ (uint8_t)bytes[i]) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+/// 首帧懒加载 + LRU 200 款。键是 roms.json 里的 id（gNNN），文件名为 frames/gNNN.png。
+/// 找不到帧就返回 nil，卡片回退到 v1.0.12 的渐变封面 + 金环占位样式——不留白、不改布局、不崩。
+static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
+    if (identifier.length == 0) return nil;
+    static NSCache *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = kFrameCacheLimit;
+    });
+    NSString *key = [identifier lowercaseString];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit != nil) return hit;
+
+    NSString *name = [key hasPrefix:@"g"] ? key : [@"g" stringByAppendingString:key];
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSString *path = [bundle pathForResource:name ofType:@"png" inDirectory:@"frames"];
+    if (path.length == 0) {
+        path = [bundle pathForResource:name ofType:@"png"];
+    }
+    if (path.length == 0) return nil;
+
+    UIImage *image = [UIImage imageWithContentsOfFile:path];
+    if (image == nil) return nil;
+    [cache setObject:image forKey:key];
+    return image;
+}
+
+#pragma mark - GameCell（六列毛玻璃卡片：白底衬 + 色块封面 + 高光与反光条 + 描边暗线 + 金色双环 + 玻璃搁板）
+
+@interface GameCell : UICollectionViewCell
+
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, strong) CAGradientLayer *coverLayer;
+@property (nonatomic, strong) UIImageView *shellView;   // 批次七：卡带框架图（铺满 cell，最底层）
+@property (nonatomic, strong) UILabel *indexLabel;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIView *saveDot;
+@property (nonatomic, strong) UIView *bottomLine;
+@property (nonatomic, strong) UIView *shelfView;
+@property (nonatomic, strong) UIView *shelfShade;
+
+// 收藏星标：缩到卡宽 8%，落在卡壳顶边框带内，不压真帧窗洞
+@property (nonatomic, strong) UIView *starBadge;
+@property (nonatomic, assign) BOOL favoriteMarked;
+
+// 批次三：卡片整套配色跟随日夜（描边、底衬、标题带、暗线、搁板、投影）
+@property (nonatomic, assign) CGFloat themeNight;
+
+- (void)configureWithGame:(NSDictionary *)game ordinal:(NSUInteger)ordinal hasSave:(BOOL)hasSave;
+// 批次六（C 方案）：真帧 + 动效层。有帧才显示，缺帧一律走原占位样式。
+@property (nonatomic, strong) UIView *frameClip;         // 封面裁切容器（圆角，遮住溢出）
+@property (nonatomic, strong) UIImageView *frameView;    // 96×90 真帧，最近邻放大保留像素颗粒
+@property (nonatomic, strong) CAShapeLayer *scanLayer;   // 1×4 竖条纹扫描线（水平细线，垂直滚动）
+@property (nonatomic, strong) UIView *flashViewShade;    // 白闪罩
+@property (nonatomic, strong) UIView *nightVeil;         // 夜间压暗罩
+@property (nonatomic, copy)   NSString *frameId;
+@property (nonatomic, assign) BOOL frameEffectsActive;
+@property (nonatomic, assign) uint32_t frameSeed;
+
+- (void)setFrameEffectsActive:(BOOL)active;
+- (void)updateFrameEffectsAtTime:(CFTimeInterval)t;
+
+- (void)applyThemeNight:(CGFloat)night animated:(BOOL)animated;
+- (void)setFavoriteMarked:(BOOL)marked;
+
+@end
+
+@implementation GameCell
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.contentView.backgroundColor = [UIColor clearColor];
+    self.contentView.clipsToBounds = NO;
+
+    // 卡片容器：直角矩形，卡带图铺满后承担全部外观
+    _cardView = [[UIView alloc] initWithFrame:CGRectZero];
+    _cardView.backgroundColor = [UIColor clearColor];   // 批次七：底色交给卡带框架图，不再叠白底衬
+    _cardView.layer.cornerRadius = 0.0;                // 卡带是直角矩形，圆角会把卡带四角切掉
+    _cardView.layer.masksToBounds = YES;
+    [self.contentView addSubview:_cardView];
+
+    // 批次七：第 1 层——卡带框架图，铺满整张 cell，之后所有封面元素都落在它的窗洞里
+    _shellView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _shellView.image = [UIImage imageNamed:@"card_shell"];
+    _shellView.contentMode = UIViewContentModeScaleToFill;
+    _shellView.clipsToBounds = YES;
+    _shellView.userInteractionEnabled = NO;
+    [_cardView addSubview:_shellView];
+
+    // 第 2 层：封面色块（竖向渐变，不透明度 55%~70%，由 configure 注入颜色）
+    _coverLayer = [CAGradientLayer layer];
+    _coverLayer.startPoint = CGPointMake(0.0, 0.0);
+    _coverLayer.endPoint = CGPointMake(0.0, 1.0);
+    _coverLayer.locations = @[@0.0, @0.55, @1.0];
+    [_cardView.layer addSublayer:_coverLayer];
+
+    _indexLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    // 批次七：卡带边是琥珀金，金色序号会糊在一起，改用深棕压在卡带留白上
+    _indexLabel.textColor = [UIColor colorWithWhite:0.09 alpha:0.90];
+    _indexLabel.font = [UIFont monospacedDigitSystemFontOfSize:9.0 weight:UIFontWeightSemibold];
+    _indexLabel.textAlignment = NSTextAlignmentLeft;
+    _indexLabel.backgroundColor = [UIColor clearColor];
+    [_cardView addSubview:_indexLabel];
+
+    _saveDot = [[UIView alloc] initWithFrame:CGRectZero];
+    _saveDot.backgroundColor = MenuGoldColor();
+    _saveDot.layer.cornerRadius = 3.0;
+    _saveDot.hidden = YES;
+    [_cardView addSubview:_saveDot];
+
+    // 批次七：游戏名独立画在窗洞下方的卡带留白区（单行居中，深色字压琥珀色底）
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.textColor = [UIColor colorWithWhite:0.07 alpha:0.94];
+    _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    _titleLabel.numberOfLines = 1;
+    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.backgroundColor = [UIColor clearColor];
+    [_cardView addSubview:_titleLabel];
+
+    // 底部暗线收口
+    _bottomLine = [[UIView alloc] initWithFrame:CGRectZero];
+    _bottomLine.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
+    _bottomLine.userInteractionEnabled = NO;
+    [_cardView addSubview:_bottomLine];
+
+    // 玻璃搁板：每张卡自带一段，行内相邻段拼成贯穿整行的白色搁板
+    _shelfView = [[UIView alloc] initWithFrame:CGRectZero];
+    _shelfView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+    _shelfView.layer.cornerRadius = 2.5;
+    _shelfView.userInteractionEnabled = NO;
+    [self.contentView addSubview:_shelfView];
+
+    _shelfShade = [[UIView alloc] initWithFrame:CGRectZero];
+    _shelfShade.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.16];
+    _shelfShade.userInteractionEnabled = NO;
+    [self.contentView addSubview:_shelfShade];
+
+    // 批次七：金色双环、高光带、反光条、标题带全部下线，卡片外观交给卡带框架图
+
+    // 阴影挂在 cell 自身图层（cardView 已 masksToBounds，阴影会被裁掉）
+    self.layer.masksToBounds = NO;
+    self.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.layer.shadowOpacity = 0.18;
+    self.layer.shadowRadius = 7.0;
+    self.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+    self.layer.shouldRasterize = YES;
+    // ---- 批次六：真帧与四层动效（全部挂在 cardView 内，随卡片一起被圆角裁切）----
+    _frameClip = [[UIView alloc] initWithFrame:CGRectZero];
+    _frameClip.backgroundColor = [UIColor clearColor];
+    _frameClip.userInteractionEnabled = NO;
+    _frameClip.clipsToBounds = YES;
+    _frameClip.hidden = YES;
+    [_cardView addSubview:_frameClip];
+
+    _frameView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _frameView.contentMode = UIViewContentModeScaleAspectFill;
+    _frameView.clipsToBounds = YES;
+    _frameView.userInteractionEnabled = NO;
+    // 96×90 放大到约 126×114，线性插值会把 NES 的硬边涂成糊，必须最近邻
+    _frameView.layer.magnificationFilter = kCAFilterNearest;
+    _frameView.layer.minificationFilter = kCAFilterNearest;
+    [_frameClip addSubview:_frameView];
+
+    _scanLayer = [CAShapeLayer layer];
+    _scanLayer.fillColor = [UIColor colorWithWhite:1.0 alpha:kFrameScanAlpha].CGColor;
+    _scanLayer.strokeColor = [UIColor clearColor].CGColor;
+    [_frameClip.layer addSublayer:_scanLayer];
+
+    _flashViewShade = [[UIView alloc] initWithFrame:CGRectZero];
+    _flashViewShade.backgroundColor = [UIColor whiteColor];
+    _flashViewShade.userInteractionEnabled = NO;
+    _flashViewShade.alpha = 0.0;
+    [_frameClip addSubview:_flashViewShade];
+
+    _nightVeil = [[UIView alloc] initWithFrame:CGRectZero];
+    _nightVeil.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
+    _nightVeil.userInteractionEnabled = NO;
+    _nightVeil.alpha = 0.0;
+    [_cardView addSubview:_nightVeil];
+
+    // 批次七层次（自下而上）：卡带框架图 → 封面色块 → 真帧窗口 → 夜间暗罩 → 文字/点缀
+    [_cardView.layer insertSublayer:_frameClip.layer above:_coverLayer];
+    [_cardView.layer insertSublayer:_nightVeil.layer above:_frameClip.layer];
+
+    self.layer.rasterizationScale = [UIScreen mainScreen].scale;
+
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    if (W <= 0.0) return;
+
+    CGFloat cardH = kGridCardHeight;
+    CGFloat cardW = W;
+
+    // 批次七：卡带框架图铺满整张 cell，真帧窗口按卡带图窗洞实测比例落位
+    CGRect win = CGRectMake(cardW * kShellWindowX,
+                            cardH * kShellWindowY,
+                            cardW * kShellWindowW,
+                            cardH * kShellWindowH);
+
+    _cardView.frame = CGRectMake(0.0, 0.0, W, cardH);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _shellView.frame = CGRectMake(0.0, 0.0, W, cardH);   // 卡带图铺满 cell，不变形交给图片自身比例
+    _coverLayer.frame = win;                             // 占位色块只落在窗洞内，不再盖住卡带
+    _frameClip.frame = win;                              // 窗口四角直角，边框交给卡带图
+    _frameView.frame = _frameClip.bounds;
+    _flashViewShade.frame = _frameClip.bounds;
+    _nightVeil.frame = win;
+
+    // 扫描线层比窗口上下各多出一循环用于无缝滚动，宽度严格等于窗口宽
+    CGFloat scanH = win.size.height + kFrameScanStep * 2.0;
+    _scanLayer.bounds = CGRectMake(0.0, 0.0, win.size.width, scanH);
+    _scanLayer.position = CGPointMake(win.size.width * 0.5, scanH * 0.5 - kFrameScanStep);
+    UIBezierPath *scanPath = [UIBezierPath bezierPath];
+    for (CGFloat y = 0.0; y < scanH; y += kFrameScanStep) {
+        [scanPath appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(0.0, y, win.size.width, 1.0)]];
+    }
+    _scanLayer.path = scanPath.CGPath;
+    [CATransaction commit];
+
+    // 窗口四角直角：旧版给上面两角做过圆角遮罩，这里彻底清掉
+    _frameClip.layer.mask = nil;
+    _frameClip.layer.cornerRadius = 0.0;
+
+    // 游戏名：画在窗洞下方卡带留白区，y = 窗底 + 2pt，字号按卡宽自适应，单行居中
+    CGFloat titleTop = CGRectGetMaxY(win) + 2.0;
+    CGFloat titleH = MAX(8.0, MIN(cardH - titleTop - 1.0, 18.0));
+    CGFloat titleSize = MAX(8.0, MIN(titleH * 0.92, cardW * 0.095));
+    if (fabs(_titleLabel.font.pointSize - titleSize) > 0.01) {
+        _titleLabel.font = [UIFont systemFontOfSize:titleSize weight:UIFontWeightSemibold];
+    }
+    _titleLabel.frame = CGRectMake(CGRectGetMinX(win) + 2.0, titleTop, win.size.width - 4.0, titleH);
+
+    _indexLabel.frame = CGRectMake(7.0, 3.0, 44.0, 12.0);
+    _saveDot.frame = CGRectMake(W - 13.0, 5.0, 6.0, 6.0);
+    _bottomLine.frame = CGRectMake(CGRectGetMinX(win), CGRectGetMaxY(win) - 1.0, win.size.width, 1.0);
+
+    // 搁板：位于卡片下方，左右各外扩半列距
+    CGFloat shelfY = cardH + 4.0;
+    _shelfView.frame = CGRectMake(-kShelfOverhang, shelfY, W + kShelfOverhang * 2.0, 5.0);
+    _shelfShade.frame = CGRectMake(-kShelfOverhang, shelfY + 5.0, W + kShelfOverhang * 2.0, 1.0);
+
+    // 收藏星标：卡宽 8%，落在卡壳顶边框带内（窗洞上方），不压真帧
+    CGFloat starSize = MAX(7.0, round(cardW * 0.08));
+    if (!_starBadge) {
+        _starBadge = [[UIView alloc] initWithFrame:CGRectZero];
+        _starBadge.backgroundColor = [UIColor clearColor];
+        _starBadge.userInteractionEnabled = NO;
+        [_starBadge.layer addSublayer:NESStarShapeLayer()];
+        [self.contentView addSubview:_starBadge];
+    }
+    _starBadge.hidden = !_favoriteMarked;
+    CGFloat starTop = MAX(1.0, (win.origin.y - starSize) * 0.5);
+    _starBadge.frame = CGRectMake(cardW - starSize - 6.0, starTop, starSize, starSize);
+    for (CALayer *sub in _starBadge.layer.sublayers) {
+        NESStarShapeLayerResize((CAShapeLayer *)sub, starSize);
+    }
+
+    // 存档点让位：有星标时左移，避免右上角两块挤在一起
+    if (_favoriteMarked) {
+        _saveDot.frame = CGRectMake(cardW - 13.0 - (starSize + 6.0), 5.0, 6.0, 6.0);
+    }
+
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRect:CGRectMake(0.0, 0.0, W, cardH)].CGPath;
+}
+
+- (void)setFavoriteMarked:(BOOL)marked {
+    if (_favoriteMarked == marked) return;
+    _favoriteMarked = marked;
+    [self setNeedsLayout];
+}
+
+- (void)configureWithGame:(NSDictionary *)game ordinal:(NSUInteger)ordinal hasSave:(BOOL)hasSave {
+    NSString *title = nil;
+    id rawTitle = [game isKindOfClass:[NSDictionary class]] ? game[@"title"] : nil;
+    if ([rawTitle isKindOfClass:[NSString class]] && [(NSString *)rawTitle length] > 0) {
+        title = (NSString *)rawTitle;
+    }
+    _titleLabel.text = title ?: @"未命名";
+
+    _indexLabel.text = [NSString stringWithFormat:@"%02lu", (unsigned long)(ordinal + 1)];
+    _saveDot.hidden = !hasSave;
+
+    id rawId = [game isKindOfClass:[NSDictionary class]] ? game[@"id"] : nil;
+    self.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", _indexLabel.text ?: @"",
+                              [rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : @""];
+
+    // 批次六：按 id 找真帧；g033 等无素材的款回退到原渐变封面 + 金环占位，布局与交互完全不变
+    UIImage *frame = MenuFrameImageForIdentifier([rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : nil);
+    _frameId = [rawId isKindOfClass:[NSString class]] ? [(NSString *)rawId copy] : nil;
+    _frameSeed = MenuFrameCRC32(_frameId.length > 0 ? _frameId : (title ?: @""));
+    _frameView.image = frame;
+    _frameClip.hidden = (frame == nil);
+    _nightVeil.alpha = frame ? (kFrameNightVeil * _themeNight) : 0.0;
+    if (frame == nil) {
+        [self setFrameEffectsActive:NO];
+    }
+
+    UIColor *cover = MenuCoverColor(ordinal);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _coverLayer.colors = @[(__bridge id)[cover colorWithAlphaComponent:0.70].CGColor,
+                           (__bridge id)[cover colorWithAlphaComponent:0.62].CGColor,
+                           (__bridge id)[cover colorWithAlphaComponent:0.55].CGColor];
+    [CATransaction commit];
+
+    [self setNeedsLayout];
+}
+
+/// 批次三：卡片随日夜换一套配色。
+/// 过渡只在跨越中点时以 0.45s 一次性动画落地，不逐帧改属性——卡片开了 shouldRasterize，
+/// 每帧改颜色会反复重栅格化，24 张卡同时变会把主线程拖垮。
+- (void)applyThemeNight:(CGFloat)night animated:(BOOL)animated {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+
+    UIColor *lineBg   = MenuLerpColor([UIColor colorWithWhite:0.0 alpha:0.30],
+                                      [UIColor colorWithWhite:0.0 alpha:0.44], night);
+    UIColor *shelfBg  = MenuThemeShelf(night);
+    UIColor *shadeBg  = MenuLerpColor([UIColor colorWithWhite:0.0 alpha:0.16],
+                                      [UIColor colorWithWhite:0.0 alpha:0.32], night);
+
+    void (^assign)(void) = ^{
+        self->_bottomLine.backgroundColor = lineBg;
+        self->_shelfView.backgroundColor = shelfBg;
+        self->_shelfShade.backgroundColor = shadeBg;
+    };
+
+    if (animated) {
+        [UIView animateWithDuration:0.45
+                              delay:0.0
+                            options:(UIViewAnimationOptionBeginFromCurrentState |
+                                     UIViewAnimationOptionAllowUserInteraction)
+                         animations:assign
+                         completion:nil];
+    } else {
+        assign();
+    }
+
+
+    // 批次六：真帧在夜间压暗一档，与卡面色块同向；无帧的款不挂罩子
+    if (_frameView.image != nil) {
+        CGFloat veil = kFrameNightVeil * night;
+        if (animated) {
+            [UIView animateWithDuration:0.45
+                                  delay:0.0
+                                options:(UIViewAnimationOptionBeginFromCurrentState |
+                                         UIViewAnimationOptionAllowUserInteraction)
+                             animations:^{
+                                 self->_nightVeil.alpha = veil;
+                             }
+                             completion:nil];
+        } else {
+            _nightVeil.alpha = veil;
+        }
+    }
+
+    self.layer.shadowOpacity = 0.18 + 0.16 * night;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    CGFloat scale = highlighted ? 0.965 : 1.0;
+    _cardView.transform = CGAffineTransformMakeScale(scale, scale);
+    _cardView.alpha = highlighted ? 0.90 : 1.0;
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    _cardView.transform = CGAffineTransformIdentity;
+    _cardView.alpha = 1.0;
+    _saveDot.hidden = YES;
+    // 批次六：复用前把动效停掉、帧清掉，绝不让上一款的画面或相位漏到下一款
+    [self setFrameEffectsActive:NO];
+    _frameView.image = nil;
+    _frameClip.hidden = YES;
+    _nightVeil.alpha = 0.0;
+    _frameId = nil;
+    _frameSeed = 0u;
+}
+
+#pragma mark 批次六：动效层的开合与逐帧更新
+
+/// 起停开关。动画期间关掉卡片自己的栅格化：画面每帧都在变，缓存只会反复失效，白烧一次绘制。
+- (void)setFrameEffectsActive:(BOOL)active {
+    if (_frameView.image == nil) active = NO;
+    if (_frameEffectsActive == active) return;
+    _frameEffectsActive = active;
+    self.layer.shouldRasterize = !active;
+
+    if (!active) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _frameClip.layer.transform = CATransform3DIdentity;
+        _frameClip.layer.opacity = 1.0;
+        _flashViewShade.layer.opacity = 0.0;
+        if (_scanLayer.superlayer != nil) {
+            _scanLayer.position = CGPointMake(_scanLayer.bounds.size.width * 0.5,
+                                              _scanLayer.bounds.size.height * 0.5 - kFrameScanStep);
+        }
+        [CATransaction commit];
+    }
+}
+
+/// 由菜单页唯一的 CADisplayLink 统一驱动，t 是共享时间轴（秒）。
+/// 四组参数全部由 frameSeed（id 的 CRC32）派生：同一款每次进来相位一致，且不落任何存储。
+- (void)updateFrameEffectsAtTime:(CFTimeInterval)t {
+    if (!_frameEffectsActive || _frameView.image == nil) return;
+
+    uint32_t seed = _frameSeed;
+    double scanPeriod  = 0.95 + (double)(seed % 5u) * 0.09;                 // 0.95–1.31s 走完 4pt
+    double shakePeriod = 0.42 + (double)((seed >> 3) % 4u) * 0.06;          // 0.42–0.60s 一个来回
+    double breathPeriod = 3.1 + (double)((seed >> 7) % 7u) * 0.22;          // 3.1–4.4s
+    double flashPeriod = 4.0 + (double)((seed >> 11) % 6u);                 // 4–9s
+    double flashOffset = (double)((seed >> 15) % 1000u) / 1000.0 * flashPeriod;
+
+    // 1) 扫描线：整层在 4pt 内循环位移，条纹本身是 1px 亮线
+    double scanUnit = fmod(t / scanPeriod, 1.0);
+    CGFloat scanShift = (CGFloat)(scanUnit * kFrameScanStep);
+
+    // 2) 画面本体上下抖动
+    double shakeUnit = fmod(t / shakePeriod, 1.0);
+    CGFloat shakeY = (CGFloat)(sin(shakeUnit * M_PI * 2.0) * kFrameShakeAmp);
+
+    // 3) 呼吸：0.94 → 1.0
+    double breathUnit = 0.5 - 0.5 * cos(fmod(t / breathPeriod, 1.0) * M_PI * 2.0);
+    CGFloat breath = (CGFloat)(kFrameBreathLow + (1.0 - kFrameBreathLow) * breathUnit);
+
+    // 4) 白闪：每 4–9 秒一次，60ms 内线性收掉
+    double flashUnit = fmod(t + flashOffset, flashPeriod);
+    CGFloat flash = 0.0;
+    if (flashUnit < (double)kFrameFlashWindow) {
+        flash = (CGFloat)(kFrameFlashAlpha * (1.0 - flashUnit / (double)kFrameFlashWindow));
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _frameClip.layer.transform = CATransform3DMakeTranslation(0.0, shakeY, 0.0);
+    _frameClip.layer.opacity = breath;
+    _scanLayer.position = CGPointMake(_scanLayer.bounds.size.width * 0.5,
+                                      _scanLayer.bounds.size.height * 0.5 - kFrameScanStep + scanShift);
+    _flashViewShade.layer.opacity = flash;
+    [CATransaction commit];
+}
+
+@end
+
+#pragma mark - MenuTabItem（标签栏单段）
+
+@interface MenuTabItem : UIControl
+@property (nonatomic, assign) MenuTabIndex tabIndex;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIView *pillView;
+// 批次三：记住选中态与当前日夜，日夜切换时文字与药丸一起换色（选中态不能被冲掉）
+@property (nonatomic, assign) BOOL selectedState;
+@property (nonatomic, assign) CGFloat themeNight;
+// 批次五：液态玻璃折射层。药丸底色、阴影、文字一律不动，折射层只叠在最上面负责边缘那一圈
+@property (nonatomic, strong) UIImageView *refractionView;
+@property (nonatomic, assign) CGRect bakedRect;      // 上次烘焙用的药丸矩形（view 坐标），用于去重
+@property (nonatomic, assign) CGFloat bakedNight;    // 上次烘焙用的日夜值
+- (instancetype)initWithTitle:(NSString *)title tabIndex:(MenuTabIndex)tabIndex;
+- (void)applySelectedState:(BOOL)selected;
+- (void)applyThemeNight:(CGFloat)night;
+- (void)applyRefractionImage:(UIImage *)image;
+- (void)playPillSpring;
+@end
+
+@implementation MenuTabItem
+
+- (instancetype)initWithTitle:(NSString *)title tabIndex:(MenuTabIndex)tabIndex {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+
+    _tabIndex = tabIndex;
+    self.backgroundColor = [UIColor clearColor];
+
+    _pillView = [[UIView alloc] initWithFrame:CGRectZero];
+    _pillView.backgroundColor = [MenuAccentRed() colorWithAlphaComponent:0.92];
+    _pillView.userInteractionEnabled = NO;
+    _pillView.layer.cornerRadius = 22.0;
+    _pillView.layer.shadowColor = MenuAccentRed().CGColor;
+    _pillView.layer.shadowOpacity = 0.26;
+    _pillView.layer.shadowRadius = 6.0;
+    _pillView.layer.shadowOffset = CGSizeMake(0.0, 2.0);
+    [self addSubview:_pillView];
+
+    // 批次五：折射层叠在药丸内部最上层。药丸 backgroundColor 与 shadow 原样保留，
+    // 折射图不透明区覆盖它、圆角外的透明像素把红色药丸露出来，正好成一道边。
+    _refractionView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _refractionView.contentMode = UIViewContentModeScaleToFill;
+    _refractionView.userInteractionEnabled = NO;
+    _refractionView.hidden = YES;
+    [_pillView addSubview:_refractionView];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = title;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.userInteractionEnabled = NO;
+    _titleLabel.backgroundColor = [UIColor clearColor];
+    [self addSubview:_titleLabel];
+
+    [self applySelectedState:NO];
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGRect b = self.bounds;
+    _pillView.frame = CGRectInset(b, kTabItemInset, kTabItemInset);
+    _pillView.layer.cornerRadius = CGRectGetHeight(_pillView.frame) * 0.5;
+    _pillView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_pillView.bounds
+                                                           cornerRadius:_pillView.layer.cornerRadius].CGPath;
+    _refractionView.frame = _pillView.bounds;
+    _titleLabel.frame = b;
+}
+
+- (void)applySelectedState:(BOOL)selected {
+    BOOL wasSelected = _selectedState;
+    _selectedState = selected;
+    _pillView.hidden = !selected;
+    _pillView.backgroundColor = MenuLerpColor([MenuAccentRed() colorWithAlphaComponent:0.92],
+                                               [UIColor colorWithRed:0.780 green:0.243 blue:0.196 alpha:0.94],
+                                               _themeNight);
+    _titleLabel.textColor = selected ? [UIColor whiteColor] : MenuThemeInk(_themeNight);
+    _titleLabel.font = [UIFont systemFontOfSize:15.0
+                                          weight:selected ? UIFontWeightBold : UIFontWeightSemibold];
+
+    // 批次五：只有"从未选中变选中"才弹，布局重入时反复 apply 不会一直抖
+    if (selected && !wasSelected) {
+        [self playPillSpring];
+    }
+}
+
+/// 批次五：折射层换图。image 传 nil 表示这次不显示（未选中 / 还没烘焙好）
+- (void)applyRefractionImage:(UIImage *)image {
+    if (!_refractionView) return;
+    _refractionView.image = image;
+    _refractionView.hidden = (image == nil);
+}
+
+/// 批次五：弹簧膨胀。只动 transform 不动 frame，烘焙好的折射图跟着一起胀，边缘不会糊
+- (void)playPillSpring {
+    if (_pillView.hidden) return;
+    // 首次建立标签栏时 window 还没给过来，这一下不该弹，否则一进菜单就抖一下
+    if (!self.window) return;
+    _pillView.transform = CGAffineTransformMakeScale(0.86, 0.86);
+    [UIView animateWithDuration:0.52
+                          delay:0.0
+         usingSpringWithDamping:0.60
+          initialSpringVelocity:0.5
+                        options:(UIViewAnimationOptionAllowUserInteraction |
+                                 UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+                         self->_pillView.transform = CGAffineTransformIdentity;
+                     }
+                     completion:nil];
+}
+
+/// 批次三：标签栏文字与药丸随日夜换色，选中态保持
+- (void)applyThemeNight:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+
+    _pillView.backgroundColor = MenuLerpColor([MenuAccentRed() colorWithAlphaComponent:0.92],
+                                               [UIColor colorWithRed:0.780 green:0.243 blue:0.196 alpha:0.94],
+                                               night);
+    _pillView.layer.shadowColor = MenuLerpColor(MenuAccentRed(),
+                                                [UIColor colorWithRed:1.0 green:0.600 blue:0.300 alpha:1.0],
+                                                night).CGColor;
+    _titleLabel.textColor = _selectedState ? [UIColor whiteColor] : MenuThemeInk(night);
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.alpha = highlighted ? 0.62 : 1.0;
+}
+
+@end
+
+#pragma mark - 收藏页（上区：我的收藏　下区：经常访问）
+
+// 收藏页卡带：与库页同款壳 + 封面色块，但一定要把「名字」画出来，
+// 否则用户收藏完回来看不出收藏的是哪个游戏（上一版只剩一个空壳方框）
+/// 取消收藏动效进行中的约定标记（tag 值，避免与业务用 tag 冲突）
+static const NSInteger kNESFavCellUnfavTag = 9817;
+
+static const CGFloat kFavCardW = 141.0;
+static const CGFloat kFavCardH = 133.0;
+static const CGFloat kFavCardAspect = 0.946;
+static const CGFloat kFavWoodH = 30.0;
+static const CGFloat kFavTopGap = 10.0;
+static const CGFloat kFavBottomGap = 28.0;
+static const CGFloat kFavStarRatio = 0.10;
+static const CGFloat kFavHintH = 30.0;
+static const CGFloat kFavSectionGap = 14.0;
+static const CGFloat kFavSectionTitleH = 20.0;
+static const CGFloat kFavSideInset = 14.0;
+
+#pragma mark - 批次九（P4）：收藏区玻璃控件（实时模糊·真透明，不做白瓷磨砂）
+
+// 与搜索胶囊的区别：搜索胶囊是全圆角长条 + 88pt 以上宽度；
+// 这里是 9pt 小圆角矩形、内描边更细、底衬几乎不放白，
+// 靠实时模糊直接透出背后的木纹和底色，玻璃感来自「透」而不是「白」。
+typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
+    NESGlassActionStyleText = 0,     // 只有文字（批量取消 / 全部清除 / 取消 / 确认）
+    NESGlassActionStyleArrows,       // 只有上下双向箭头（展开 / 收起）
+};
+
+@interface NESGlassActionButton : UIControl
+@property (nonatomic, assign) NESGlassActionStyle style;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) BOOL arrowsCollapsed;
+@property (nonatomic, assign) BOOL dimmed;
+- (void)applyNight:(CGFloat)night;
+- (void)applyContent;
+- (UIVisualEffect *)currentEffect;
+@end
+
+@implementation NESGlassActionButton {
+    UIVisualEffectView *_blur;
+    UIView *_veil;
+    CAGradientLayer *_sheen;
+    CAShapeLayer *_rim;
+    UILabel *_label;
+    UIImageView *_arrows;
+    CGFloat _nightT;
+    BOOL _nightSet;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.layer.cornerRadius = 9.0;
+    self.layer.masksToBounds = YES;
+    self.exclusiveTouch = YES;
+
+    _nightT = 0.0;
+
+    _blur = [[UIVisualEffectView alloc] initWithEffect:[self currentEffect]];
+    _blur.userInteractionEnabled = NO;
+    _blur.layer.cornerRadius = 9.0;
+    _blur.layer.masksToBounds = YES;
+    [self addSubview:_blur];
+
+    // 极淡底衬：只为了压一点点亮度，白瓷感靠这一层「不放量」来避开
+    _veil = [[UIView alloc] initWithFrame:CGRectZero];
+    _veil.userInteractionEnabled = NO;
+    [_blur.contentView addSubview:_veil];
+
+    // 液面高光：上亮下暗，玻璃才有厚度
+    _sheen = [CAGradientLayer layer];
+    _sheen.startPoint = CGPointMake(0.0, 0.0);
+    _sheen.endPoint = CGPointMake(0.0, 1.0);
+    [_blur.contentView.layer addSublayer:_sheen];
+
+    _rim = [CAShapeLayer layer];
+    _rim.fillColor = [UIColor clearColor].CGColor;
+    _rim.lineWidth = 1.0;
+    [_blur.contentView.layer addSublayer:_rim];
+
+    _arrows = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _arrows.contentMode = UIViewContentModeCenter;
+    _arrows.userInteractionEnabled = NO;
+    _arrows.hidden = YES;
+    [_blur.contentView addSubview:_arrows];
+
+    _label = [[UILabel alloc] initWithFrame:CGRectZero];
+    _label.textAlignment = NSTextAlignmentCenter;
+    _label.numberOfLines = 1;
+    _label.adjustsFontSizeToFitWidth = YES;
+    _label.minimumScaleFactor = 0.72;
+    _label.userInteractionEnabled = NO;
+    [_blur.contentView addSubview:_label];
+
+    _style = NESGlassActionStyleText;
+
+    return self;
+}
+
+- (UIVisualEffect * _Nonnull)currentEffect {
+    if (@available(iOS 13.0, *)) {
+        UIBlurEffectStyle style = (_nightT >= 0.5)
+            ? UIBlurEffectStyleSystemUltraThinMaterialDark
+            : UIBlurEffectStyleSystemUltraThinMaterialLight;
+        return [UIBlurEffect effectWithStyle:style];
+    }
+    return [UIBlurEffect effectWithStyle:(_nightT >= 0.5 ? UIBlurEffectStyleDark : UIBlurEffectStyleLight)];
+}
+
+- (void)applyNight:(CGFloat)night {
+    CGFloat t = MAX(0.0, MIN(1.0, night));
+    // 夜晚值没变就不换 effect：换 effect 会重建 contentView，白花一次开销
+    if (_nightSet && fabs(t - _nightT) < 0.02) return;
+    _nightSet = YES;
+    _nightT = t;
+
+    _blur.effect = [self currentEffect];
+    // effect 变更会清空 contentView，把玻璃内这几层重新挂回去
+    [_blur.contentView addSubview:_veil];
+    [_blur.contentView.layer addSublayer:_sheen];
+    [_blur.contentView.layer addSublayer:_rim];
+    [_blur.contentView addSubview:_arrows];
+    [_blur.contentView addSubview:_label];
+
+    [self applyContent];
+}
+
+- (void)setStyle:(NESGlassActionStyle)style {
+    _style = style;
+    [self applyContent];
+}
+
+- (void)setTitle:(NSString *)title {
+    _title = [title copy];
+    [self applyContent];
+}
+
+- (void)setArrowsCollapsed:(BOOL)arrowsCollapsed {
+    _arrowsCollapsed = arrowsCollapsed;
+    [self applyContent];
+}
+
+- (void)setDimmed:(BOOL)dimmed {
+    _dimmed = dimmed;
+    [self applyContent];
+}
+
+- (void)applyContent {
+    BOOL night = (_nightT >= 0.5);
+    UIColor *ink = night ? [UIColor colorWithWhite:0.97 alpha:0.96] : MenuDeepRed();
+    CGFloat contentAlpha = (_dimmed ? 0.34 : 1.0) * (self.isHighlighted ? 0.66 : 1.0);
+
+    _label.text = (_title.length > 0) ? _title : nil;
+    _label.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    _label.textColor = ink;
+    _label.alpha = contentAlpha;
+    _label.hidden = (_style != NESGlassActionStyleText);
+
+    _arrows.image = MenuExpandArrowsImage(14.0, ink, _arrowsCollapsed);
+    _arrows.alpha = contentAlpha;
+    _arrows.hidden = (_style != NESGlassActionStyleArrows);
+
+    _veil.backgroundColor = night ? [UIColor colorWithWhite:0.06 alpha:0.10]
+                                  : [UIColor colorWithWhite:1.0 alpha:0.035];
+
+    _sheen.colors = night
+        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.07].CGColor]
+        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor];
+    _sheen.locations = @[@0.0, @0.32, @0.74, @1.0];
+
+    _rim.strokeColor = night ? [UIColor colorWithWhite:1.0 alpha:0.30].CGColor
+                             : [UIColor colorWithWhite:0.34 alpha:0.34].CGColor;
+    _rim.lineWidth = 1.0;
+    _rim.fillColor = [UIColor clearColor].CGColor;
+
+    [self setNeedsLayout];
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.12
+                          delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
+    } completion:nil];
+    [self applyContent];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    if (W <= 0.0 || H <= 0.0) return;
+
+    _blur.frame = self.bounds;
+    CGRect inner = _blur.contentView.bounds;
+    _veil.frame = inner;
+    _sheen.frame = inner;
+
+    CGFloat radius = self.layer.cornerRadius;
+    _blur.layer.cornerRadius = radius;
+    _rim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(inner, 0.5, 0.5)
+                                           cornerRadius:MAX(0.0, radius - 0.5)].CGPath;
+
+    if (_style == NESGlassActionStyleArrows) {
+        CGFloat s = MIN(14.0, MAX(9.0, H - 8.0));
+        _arrows.frame = CGRectMake(round((W - s) * 0.5), round((H - s) * 0.5), s, s);
+        _label.frame = CGRectZero;
+    } else {
+        CGSize textSize = [_label sizeThatFits:CGSizeMake(MAX(0.0, W - 6.0), H)];
+        CGFloat labelW = MIN(MAX(0.0, W - 6.0), textSize.width + 2.0);
+        _label.frame = CGRectMake(round((W - labelW) * 0.5),
+                                  round((H - textSize.height) * 0.5),
+                                  labelW, round(textSize.height));
+        _arrows.frame = CGRectZero;
+    }
+}
+
+@end
+
+#pragma mark - 批次九（P4）：收藏区底部批量操作条（玻璃条 + 已选计数 + 取消 / 确认）
+
+@interface NESFavBulkBar : UIView
+@property (nonatomic, strong) UILabel *countLabel;
+@property (nonatomic, strong) UIButton *cancelButton;
+@property (nonatomic, strong) UIButton *confirmButton;
+- (void)applyNight:(CGFloat)night;
+- (UIButton *)makeBarButton;
+- (UIVisualEffect *)currentEffect;
+@end
+
+@implementation NESFavBulkBar {
+    UIVisualEffectView *_blur;
+    UIView *_veil;
+    CAGradientLayer *_sheen;
+    CAShapeLayer *_rim;
+    CGFloat _nightT;
+    BOOL _nightSet;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.layer.cornerRadius = 16.0;
+    self.layer.masksToBounds = NO;
+
+    _blur = [[UIVisualEffectView alloc] initWithEffect:[self currentEffect]];
+    _blur.userInteractionEnabled = NO;
+    _blur.layer.cornerRadius = 16.0;
+    _blur.layer.masksToBounds = YES;
+    [self addSubview:_blur];
+
+    _veil = [[UIView alloc] initWithFrame:CGRectZero];
+    _veil.userInteractionEnabled = NO;
+    [_blur.contentView addSubview:_veil];
+
+    _sheen = [CAGradientLayer layer];
+    _sheen.startPoint = CGPointMake(0.0, 0.0);
+    _sheen.endPoint = CGPointMake(0.0, 1.0);
+    [_blur.contentView.layer addSublayer:_sheen];
+
+    _rim = [CAShapeLayer layer];
+    _rim.fillColor = [UIColor clearColor].CGColor;
+    _rim.lineWidth = 1.0;
+    [_blur.contentView.layer addSublayer:_rim];
+
+    _countLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _countLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    _countLabel.textAlignment = NSTextAlignmentLeft;
+    [_blur.contentView addSubview:_countLabel];
+
+    _cancelButton = [self makeBarButton];
+    [_blur.contentView addSubview:_cancelButton];
+
+    _confirmButton = [self makeBarButton];
+    [_blur.contentView addSubview:_confirmButton];
+
+    self.hidden = YES;
+
+    return self;
+}
+
+- (UIButton *)makeBarButton {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.backgroundColor = [UIColor clearColor];
+    b.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    b.layer.cornerRadius = 8.0;
+    b.layer.borderWidth = 1.0;
+    b.layer.masksToBounds = YES;
+    return b;
+}
+
+- (UIVisualEffect * _Nonnull)currentEffect {
+    if (@available(iOS 13.0, *)) {
+        return [UIBlurEffect effectWithStyle:(_nightT >= 0.5
+            ? UIBlurEffectStyleSystemUltraThinMaterialDark
+            : UIBlurEffectStyleSystemUltraThinMaterialLight)];
+    }
+    return [UIBlurEffect effectWithStyle:(_nightT >= 0.5 ? UIBlurEffectStyleDark : UIBlurEffectStyleLight)];
+}
+
+- (void)applyNight:(CGFloat)night {
+    CGFloat t = MAX(0.0, MIN(1.0, night));
+    if (_nightSet && fabs(t - _nightT) < 0.02) return;
+    _nightSet = YES;
+    _nightT = t;
+
+    _blur.effect = [self currentEffect];
+    [_blur.contentView addSubview:_veil];
+    [_blur.contentView.layer addSublayer:_sheen];
+    [_blur.contentView.layer addSublayer:_rim];
+    [_blur.contentView addSubview:_countLabel];
+    [_blur.contentView addSubview:_cancelButton];
+    [_blur.contentView addSubview:_confirmButton];
+
+    BOOL nightOn = (_nightT >= 0.5);
+    _veil.backgroundColor = nightOn ? [UIColor colorWithWhite:0.04 alpha:0.14]
+                                    : [UIColor colorWithWhite:1.0 alpha:0.04];
+    _sheen.colors = nightOn
+        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor]
+        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.32].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.09].CGColor];
+    _sheen.locations = @[@0.0, @0.32, @0.74, @1.0];
+    _rim.strokeColor = nightOn ? [UIColor colorWithWhite:1.0 alpha:0.28].CGColor
+                               : [UIColor colorWithWhite:0.34 alpha:0.30].CGColor;
+
+    _countLabel.textColor = nightOn ? [UIColor colorWithWhite:0.97 alpha:0.95] : MenuDeepRed();
+    [_cancelButton setTitleColor:(nightOn ? [UIColor colorWithWhite:0.97 alpha:0.95] : MenuDeepRed())
+                        forState:UIControlStateNormal];
+    _cancelButton.layer.borderColor = (nightOn ? [UIColor colorWithWhite:1.0 alpha:0.34]
+                                               : [UIColor colorWithWhite:0.34 alpha:0.32]).CGColor;
+    [_confirmButton setTitleColor:MenuAccentRed() forState:UIControlStateNormal];
+    _confirmButton.layer.borderColor = [MenuAccentRed() colorWithAlphaComponent:0.62].CGColor;
+
+    [self setNeedsLayout];
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (self.hidden == hidden) return;
+    [super setHidden:hidden];
+    if (!hidden) {
+        self.alpha = 0.0;
+        self.transform = CGAffineTransformMakeTranslation(0.0, 12.0);
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            self.alpha = 1.0;
+            self.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    if (W <= 0.0 || H <= 0.0) return;
+
+    _blur.frame = self.bounds;
+    CGRect inner = _blur.contentView.bounds;
+    _veil.frame = inner;
+    _sheen.frame = inner;
+    _blur.layer.cornerRadius = self.layer.cornerRadius;
+    _rim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(inner, 0.5, 0.5)
+                                           cornerRadius:MAX(0.0, self.layer.cornerRadius - 0.5)].CGPath;
+
+    CGFloat pad = 12.0;
+    CGFloat btnH = 30.0;
+    CGFloat confirmW = 92.0;
+    CGFloat cancelW = 60.0;
+    CGFloat gap = 8.0;
+
+    CGFloat by = round((H - btnH) * 0.5);
+    _confirmButton.frame = CGRectMake(W - pad - confirmW, by, confirmW, btnH);
+    _cancelButton.frame = CGRectMake(W - pad - confirmW - gap - cancelW, by, cancelW, btnH);
+    _countLabel.frame = CGRectMake(pad, 0.0, MAX(0.0, CGRectGetMinX(_cancelButton.frame) - pad - 6.0), H);
+}
+
+@end
+
+#pragma mark - 批次九（P4）：玻璃确认弹窗（是否确认清理 + 不会删除游戏）
+
+@interface NESGlassConfirmView : UIView
++ (void)presentInView:(UIView *)host
+                title:(NSString *)title
+                 note:(NSString *)note
+                night:(CGFloat)night
+        confirmTitle:(NSString *)confirmTitle
+            onConfirm:(void (^)(void))onConfirm;
++ (void)dismissAllFromView:(UIView *)host animated:(BOOL)animated;
+- (void)buildWithTitle:(NSString *)title
+                  note:(NSString *)note
+          confirmTitle:(NSString *)confirmTitle;
+@end
+
+@implementation NESGlassConfirmView {
+    UIView *_scrim;
+    UIView *_card;
+    UIVisualEffectView *_cardBlur;
+    UIView *_cardVeil;
+    CAGradientLayer *_cardSheen;
+    CAShapeLayer *_cardRim;
+    UILabel *_titleLabel;
+    UILabel *_noteLabel;
+    UIButton *_cancelButton;
+    UIButton *_confirmButton;
+    void (^_onConfirm)(void);
+    CGFloat _nightT;
+}
+
++ (void)presentInView:(UIView *)host
+                title:(NSString *)title
+                 note:(NSString *)note
+                night:(CGFloat)night
+        confirmTitle:(NSString *)confirmTitle
+            onConfirm:(void (^)(void))onConfirm {
+    if (!host) return;
+    NESGlassConfirmView *view = [[NESGlassConfirmView alloc] initWithFrame:host.bounds];
+    view->_nightT = MAX(0.0, MIN(1.0, night));
+    [view buildWithTitle:title note:note confirmTitle:confirmTitle];
+    view->_onConfirm = [onConfirm copy];
+    view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [host addSubview:view];
+
+    view.alpha = 0.0;
+    view->_card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    [UIView animateWithDuration:0.22
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        view.alpha = 1.0;
+        view->_card.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)buildWithTitle:(NSString *)title
+                  note:(NSString *)note
+          confirmTitle:(NSString *)confirmTitle {
+    self.backgroundColor = [UIColor clearColor];
+
+    _scrim = [[UIView alloc] initWithFrame:self.bounds];
+    _scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+    _scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self addSubview:_scrim];
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissSelf)];
+    tap.cancelsTouchesInView = NO;   // 不能因为遮罩手势把卡内按钮的触摸吃掉
+    [_scrim addGestureRecognizer:tap];
+
+    self.userInteractionEnabled = YES;
+
+    _card = [[UIView alloc] initWithFrame:CGRectZero];
+    _card.backgroundColor = [UIColor clearColor];
+    _card.layer.cornerRadius = 18.0;
+    _card.layer.masksToBounds = NO;
+    [self addSubview:_card];
+
+    BOOL nightCard = (_nightT >= 0.5);
+    if (@available(iOS 13.0, *)) {
+        UIBlurEffectStyle bs = nightCard ? UIBlurEffectStyleSystemUltraThinMaterialDark
+                                        : UIBlurEffectStyleSystemUltraThinMaterialLight;
+        _cardBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:bs]];
+    } else {
+        _cardBlur = [[UIVisualEffectView alloc] initWithEffect:
+                     [UIBlurEffect effectWithStyle:(nightCard ? UIBlurEffectStyleDark : UIBlurEffectStyleLight)]];
+    }
+    // 注意：取消/确认按钮挂在 _cardBlur.contentView 上，若此处禁用交互会导致整块卡片
+    // （含按钮）不参与 hitTest，表现为弹窗可见但点击无响应，故必须保持为 YES。
+    _cardBlur.userInteractionEnabled = YES;
+    _cardBlur.layer.cornerRadius = 18.0;
+    _cardBlur.layer.masksToBounds = YES;
+    [_card addSubview:_cardBlur];
+
+    _cardVeil = [[UIView alloc] initWithFrame:CGRectZero];
+    _cardVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    _cardVeil.userInteractionEnabled = NO;
+    [_cardBlur.contentView addSubview:_cardVeil];
+
+    _cardSheen = [CAGradientLayer layer];
+    _cardSheen.startPoint = CGPointMake(0.0, 0.0);
+    _cardSheen.endPoint = CGPointMake(0.0, 1.0);
+    _cardSheen.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor];
+    _cardSheen.locations = @[@0.0, @0.32, @0.74, @1.0];
+    [_cardBlur.contentView.layer addSublayer:_cardSheen];
+
+    _cardRim = [CAShapeLayer layer];
+    _cardRim.fillColor = [UIColor clearColor].CGColor;
+    _cardRim.strokeColor = [UIColor colorWithWhite:0.34 alpha:0.34].CGColor;
+    _cardRim.lineWidth = 1.0;
+    [_cardBlur.contentView.layer addSublayer:_cardRim];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = title;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    UIColor *cardInk = nightCard ? [UIColor colorWithWhite:0.97 alpha:0.96] : MenuDeepRed();
+    _titleLabel.textColor = cardInk;
+    [_cardBlur.contentView addSubview:_titleLabel];
+
+    _noteLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _noteLabel.text = note;
+    _noteLabel.textAlignment = NSTextAlignmentCenter;
+    _noteLabel.numberOfLines = 2;
+    _noteLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
+    _noteLabel.textColor = [cardInk colorWithAlphaComponent:0.62];
+    [_cardBlur.contentView addSubview:_noteLabel];
+
+    _cancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_cancelButton setTitle:@"取消" forState:UIControlStateNormal];
+    _cancelButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    [_cancelButton setTitleColor:cardInk forState:UIControlStateNormal];
+    _cancelButton.layer.cornerRadius = 10.0;
+    _cancelButton.layer.borderWidth = 1.0;
+    _cancelButton.layer.borderColor = (nightCard ? [UIColor colorWithWhite:1.0 alpha:0.28].CGColor
+                                                : [UIColor colorWithWhite:0.34 alpha:0.32].CGColor);
+    _cancelButton.layer.masksToBounds = YES;
+    // 按钮必须挂在 _card 上（而不是 _cardBlur.contentView）：UIVisualEffectView 的
+    // contentView 交互行为受其父视图与 effect 状态影响，挂进去会出现弹窗可见但点不动
+    [_cancelButton addTarget:self action:@selector(dismissSelf) forControlEvents:UIControlEventTouchUpInside];
+    [_card addSubview:_cancelButton];
+
+    _confirmButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_confirmButton setTitle:(confirmTitle.length > 0 ? confirmTitle : @"确认")
+                    forState:UIControlStateNormal];
+    _confirmButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    [_confirmButton setTitleColor:MenuAccentRed() forState:UIControlStateNormal];
+    _confirmButton.layer.cornerRadius = 10.0;
+    _confirmButton.layer.borderWidth = 1.0;
+    _confirmButton.layer.borderColor = [MenuAccentRed() colorWithAlphaComponent:0.62].CGColor;
+    _confirmButton.layer.masksToBounds = YES;
+    [_confirmButton addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_card addSubview:_confirmButton];
+}
+
+- (void)dismissSelf {
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self.alpha = 0.0;
+        self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    } completion:^(BOOL finished) {
+        [self removeFromSuperview];
+    }];
+}
+
++ (void)dismissAllFromView:(UIView *)host animated:(BOOL)animated {
+    if (!host) return;
+    NSMutableArray<NESGlassConfirmView *> *victims = [NSMutableArray array];
+    for (UIView *sub in host.subviews) {
+        if ([sub isKindOfClass:[NESGlassConfirmView class]]) {
+            [victims addObject:(NESGlassConfirmView *)sub];
+        }
+    }
+    for (NESGlassConfirmView *view in victims) {
+        if (animated) {
+            [view dismissSelf];
+        } else {
+            [view removeFromSuperview];
+        }
+    }
+}
+
+- (void)confirmTapped {
+    void (^blk)(void) = _onConfirm;
+    _onConfirm = nil;
+    [self dismissSelf];
+    if (blk) blk();
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    if (W <= 0.0 || H <= 0.0) return;
+
+    _scrim.frame = self.bounds;
+
+    CGFloat cardW = MIN(300.0, MAX(240.0, W - 84.0));
+    CGFloat cardH = 176.0;
+    _card.frame = CGRectMake(round((W - cardW) * 0.5), round((H - cardH) * 0.5), cardW, cardH);
+
+    _cardBlur.frame = _card.bounds;
+    CGRect inner = _cardBlur.contentView.bounds;
+    _cardVeil.frame = inner;
+    _cardSheen.frame = inner;
+    _cardRim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(inner, 0.5, 0.5)
+                                              cornerRadius:17.5].CGPath;
+
+    _titleLabel.frame = CGRectMake(18.0, 26.0, cardW - 36.0, 22.0);
+    _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, 30.0);
+
+    CGFloat btnH = 38.0;
+    CGFloat gap = 10.0;
+    CGFloat btnW = round((cardW - 36.0 - gap) * 0.5);
+    _cancelButton.frame = CGRectMake(18.0, cardH - btnH - 22.0, btnW, btnH);
+    _confirmButton.frame = CGRectMake(18.0 + btnW + gap, cardH - btnH - 22.0, btnW, btnH);
+}
+
+@end
+
+#pragma mark 收藏卡带（壳 + 封面 + 标题带 + 星标）
+
+@interface NESFavCardCell : UIControl
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, strong) UIImageView *shellView;
+@property (nonatomic, strong) UIImageView *frameView;
+@property (nonatomic, strong) UIView *coverVeil;
+@property (nonatomic, strong) UIView *starBadge;
+@property (nonatomic, strong) UILabel *titleLabel;
+- (void)applyCoverColor:(UIColor *)color;
+- (void)applyThemeNight:(CGFloat)night;
+- (void)applyTitle:(NSString *)title;
+- (void)applyFrameImageForIdentifier:(NSString *)identifier;
+- (void)updateVeilForFrame;
+/// 批量取消：卡片进入勾选态（只有收藏区会用到），左上角浮出圆勾角标
+@property (nonatomic, assign) BOOL selecting;
+@property (nonatomic, assign) BOOL checked;
+@end
+
+@implementation NESFavCardCell {
+    CGFloat _cellNight;
+    UIView *_checkBadge;
+    CAShapeLayer *_checkRing;
+    CAShapeLayer *_checkTick;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.exclusiveTouch = YES;
+
+    _shellView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _shellView.image = [UIImage imageNamed:@"card_shell"];
+    _shellView.contentMode = UIViewContentModeScaleToFill;
+    _shellView.clipsToBounds = YES;
+    _shellView.userInteractionEnabled = NO;
+    [self addSubview:_shellView];
+
+    _coverVeil = [[UIView alloc] initWithFrame:CGRectZero];
+    _coverVeil.userInteractionEnabled = NO;
+    _coverVeil.alpha = 0.85;
+    _coverVeil.layer.cornerRadius = 3.0;
+    _coverVeil.layer.masksToBounds = YES;
+    [self addSubview:_coverVeil];
+
+    // 真帧：与游戏库共用 frames/gNNN.png，贴进壳子窗洞，最近邻放大保留像素颗粒
+    _frameView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _frameView.contentMode = UIViewContentModeScaleAspectFill;
+    _frameView.clipsToBounds = YES;
+    _frameView.userInteractionEnabled = NO;
+    _frameView.layer.cornerRadius = 3.0;
+    _frameView.layer.masksToBounds = YES;
+    _frameView.layer.magnificationFilter = kCAFilterNearest;
+    _frameView.layer.minificationFilter = kCAFilterNearest;
+    _frameView.hidden = YES;
+    [self addSubview:_frameView];
+
+    // 标题带压在封面色块下沿：深色底 + 白字，保证任何封面色上都读得清
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.numberOfLines = 1;
+    _titleLabel.adjustsFontSizeToFitWidth = YES;
+    _titleLabel.minimumScaleFactor = 0.62;
+    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+    _titleLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46];
+    _titleLabel.userInteractionEnabled = NO;
+    _titleLabel.layer.cornerRadius = 3.0;
+    _titleLabel.layer.masksToBounds = YES;
+    [self addSubview:_titleLabel];
+
+    _starBadge = [[UIView alloc] initWithFrame:CGRectZero];
+    _starBadge.backgroundColor = [UIColor clearColor];
+    _starBadge.userInteractionEnabled = NO;
+    [_starBadge.layer addSublayer:NESStarShapeLayer()];
+    [self addSubview:_starBadge];
+
+    // 批量取消的勾选角标：放左上角，避开右上角的收藏星标
+    _checkBadge = [[UIView alloc] initWithFrame:CGRectZero];
+    _checkBadge.backgroundColor = [UIColor clearColor];
+    _checkBadge.userInteractionEnabled = NO;
+    _checkBadge.alpha = 0.0;
+
+    _checkRing = [CAShapeLayer layer];
+    _checkRing.fillColor = [UIColor colorWithWhite:0.0 alpha:0.34].CGColor;
+    _checkRing.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.92].CGColor;
+    _checkRing.lineWidth = 1.2;
+    [_checkBadge.layer addSublayer:_checkRing];
+
+    _checkTick = [CAShapeLayer layer];
+    _checkTick.fillColor = [UIColor clearColor].CGColor;
+    _checkTick.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.98].CGColor;
+    _checkTick.lineWidth = 2.0;
+    _checkTick.lineCap = kCALineCapRound;
+    _checkTick.lineJoin = kCALineJoinRound;
+    _checkTick.hidden = YES;
+    [_checkBadge.layer addSublayer:_checkTick];
+
+    [self addSubview:_checkBadge];
+
+    return self;
+}
+
+- (void)setSelecting:(BOOL)selecting {
+    if (_selecting == selecting) return;
+    _selecting = selecting;
+    if (!selecting) self.checked = NO;
+    [self updateCheckBadgeAnimated:YES];
+}
+
+- (void)setChecked:(BOOL)checked {
+    if (_checked == checked) return;
+    _checked = checked;
+    [self updateCheckBadgeAnimated:YES];
+}
+
+- (void)updateCheckBadgeAnimated:(BOOL)animated {
+    CGFloat target = (_selecting ? 1.0 : 0.0);
+
+    _checkRing.fillColor = (_checked ? MenuAccentRed()
+                                     : [UIColor colorWithWhite:0.0 alpha:0.34]).CGColor;
+    _checkTick.hidden = !_checked;
+
+    void (^apply)(void) = ^{
+        self->_checkBadge.alpha = target;
+        self->_checkBadge.transform = (self->_checked && self->_selecting)
+            ? CGAffineTransformMakeScale(1.06, 1.06)
+            : CGAffineTransformIdentity;
+    };
+
+    if (!animated) { apply(); return; }
+
+    [UIView animateWithDuration:0.14
+                          delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                     animations:apply
+                     completion:nil];
+}
+
+- (void)applyCoverColor:(UIColor *)color {
+    _coverVeil.backgroundColor = color ?: [UIColor clearColor];
+}
+
+- (void)applyThemeNight:(CGFloat)night {
+    CGFloat n = MAX(0.0, MIN(1.0, night));
+    _cellNight = n;
+    [self updateVeilForFrame];
+    _titleLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46 + 0.10 * n];
+}
+
+- (void)applyTitle:(NSString *)title {
+    _titleLabel.text = (title.length > 0) ? title : @"未命名";
+}
+
+- (void)applyFrameImageForIdentifier:(NSString *)identifier {
+    UIImage *frame = (identifier.length > 0) ? MenuFrameImageForIdentifier(identifier) : nil;
+    _frameView.image = frame;
+    _frameView.hidden = (frame == nil);
+    [self updateVeilForFrame];
+    [self setNeedsLayout];
+}
+
+/// 有真帧时色块退成薄纱，只留一点调性；无真帧保持原遮盖力度
+- (void)updateVeilForFrame {
+    _coverVeil.alpha = _frameView.image ? (0.18 - 0.08 * _cellNight) : (0.85 - 0.20 * _cellNight);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    if (W <= 0.0 || H <= 0.0) return;
+
+    _shellView.frame = CGRectMake(0.0, 0.0, W, H);
+    _coverVeil.frame = CGRectMake(W * kShellWindowX, H * kShellWindowY, W * kShellWindowW, H * kShellWindowH);
+    _frameView.frame = _coverVeil.frame;
+
+    CGFloat bandH = MAX(17.0, round(H * 0.155));
+    CGFloat bandY = MAX(CGRectGetMinY(_coverVeil.frame) + 2.0,
+                        CGRectGetMaxY(_coverVeil.frame) - bandH);
+    _titleLabel.frame = CGRectMake(W * kShellWindowX, bandY, W * kShellWindowW, bandH);
+    _titleLabel.font = [UIFont systemFontOfSize:MAX(9.0, MIN(12.0, round(W * 0.100))) weight:UIFontWeightSemibold];
+
+    CGFloat starSize = MAX(7.0, round(W * kFavStarRatio));
+    _starBadge.frame = CGRectMake(W - starSize - 6.0,
+                                  MAX(1.0, (H * kShellWindowY - starSize) * 0.5),
+                                  starSize, starSize);
+    for (CALayer *sub in _starBadge.layer.sublayers) {
+        NESStarShapeLayerResize((CAShapeLayer *)sub, starSize);
+    }
+
+    // 勾选角标：左上角，比星标略大一圈，缩略图上一眼能找到
+    CGFloat checkSize = 19.0;
+    _checkBadge.frame = CGRectMake(6.0, 4.0, checkSize, checkSize);
+    _checkRing.path = [UIBezierPath bezierPathWithOvalInRect:_checkBadge.bounds].CGPath;
+    UIBezierPath *tick = [UIBezierPath bezierPath];
+    [tick moveToPoint:CGPointMake(checkSize * 0.27, checkSize * 0.52)];
+    [tick addLineToPoint:CGPointMake(checkSize * 0.44, checkSize * 0.69)];
+    [tick addLineToPoint:CGPointMake(checkSize * 0.74, checkSize * 0.33)];
+    _checkTick.path = tick.CGPath;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.1 animations:^{
+        self.alpha = highlighted ? 0.78 : 1.0;
+    }];
+}
+
+@end
+
+#pragma mark - 木隔板（自绘真木纹：水平细纹 + 圆角倒边 + 顶高光 + 底投影，不依赖图片资源）
+
+@interface NESWoodBoardView : UIView
+@property (nonatomic, assign) CGFloat night;
+@end
+
+@implementation NESWoodBoardView
+
+/// 固定种子伪随机：每次重绘纹理一致，不会自己抖动
+static CGFloat NESWoodRand(uint32_t *seed) {
+    *seed = (*seed * 1664525u) + 1013904223u;
+    return (CGFloat)((*seed >> 8) & 0xFFFF) / 65535.0;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.userInteractionEnabled = NO;
+    self.contentMode = UIViewContentModeRedraw;
+
+    self.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.layer.shadowOpacity = 0.26;
+    self.layer.shadowRadius = 7.0;
+    self.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+    self.layer.masksToBounds = NO;
+
+    return self;
+}
+
+- (void)setNight:(CGFloat)night {
+    _night = MAX(0.0, MIN(1.0, night));
+    [self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (!c) return;
+
+    CGFloat n = MAX(0.0, MIN(1.0, _night));
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    if (W <= 0.0 || H <= 0.0) return;
+
+    // 参考图：深棕木（约 RGB 90,50,30），上亮下暗，倒角圆润
+    CGFloat damp = 1.0 - 0.45 * n;
+    UIColor *top = [UIColor colorWithRed:0.478 * damp green:0.267 * damp blue:0.157 * damp alpha:1.0];
+    UIColor *mid = [UIColor colorWithRed:0.353 * damp green:0.196 * damp blue:0.118 * damp alpha:1.0];
+    UIColor *bottom = [UIColor colorWithRed:0.243 * damp green:0.133 * damp blue:0.082 * damp alpha:1.0];
+
+    UIBezierPath *board = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:4.0];
+    CGContextSaveGState(c);
+    [board addClip];
+
+    // 板身渐变
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    NSArray *colors = @[(__bridge id)top.CGColor, (__bridge id)mid.CGColor, (__bridge id)bottom.CGColor];
+    CGFloat locations[3] = { 0.0, 0.46, 1.0 };
+    CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, locations);
+    if (grad) {
+        CGContextDrawLinearGradient(c, grad, CGPointMake(0.0, 0.0), CGPointMake(0.0, H), 0);
+        CGGradientRelease(grad);
+    }
+
+    // 木纹：水平走向的细密波线，深浅两层交替
+    uint32_t seed = 0x9E3779B9u;
+    for (NSInteger layer = 0; layer < 2; layer++) {
+        BOOL light = (layer == 1);
+        for (NSInteger i = 0; i < 22; i++) {
+            CGFloat y0 = (CGFloat)i * (H / 22.0) + NESWoodRand(&seed) * (H / 22.0);
+            CGFloat alpha = (light ? 0.035 : 0.055) + NESWoodRand(&seed) * (light ? 0.045 : 0.085);
+            CGFloat amp = 0.35 + NESWoodRand(&seed) * 1.15;
+            CGFloat phase = NESWoodRand(&seed) * 6.2831853;
+            CGFloat width = 0.5 + NESWoodRand(&seed) * 0.9;
+
+            UIColor *ink = light
+                ? [UIColor colorWithRed:0.86 green:0.68 blue:0.50 alpha:alpha]
+                : [UIColor colorWithRed:0.11 green:0.06 blue:0.03 alpha:alpha];
+            CGContextSetStrokeColorWithColor(c, ink.CGColor);
+            CGContextSetLineWidth(c, width);
+            CGContextSetLineCap(c, kCGLineCapRound);
+
+            CGContextMoveToPoint(c, 0.0, y0);
+            CGFloat step = W / 9.0;
+            for (CGFloat x = step; x <= W + step * 0.5; x += step) {
+                CGFloat cx = MIN(x, W);
+                CGFloat y = y0 + sinf((float)(cx / W * 3.4 + phase)) * amp;
+                CGContextAddLineToPoint(c, cx, y);
+            }
+            CGContextStrokePath(c);
+        }
+    }
+
+    // 顶部倒角高光 + 底部深影，做出 1.5~2cm 的板厚感
+    [self drawRidgeInContext:c
+                        rect:CGRectMake(0.0, 0.0, W, MIN(6.0, H * 0.24))
+                         red:1.0 green:1.0 blue:1.0
+                    fromAlpha:0.26 toAlpha:0.0
+                   topToBottom:YES];
+    [self drawRidgeInContext:c
+                        rect:CGRectMake(0.0, MAX(0.0, H - MIN(7.0, H * 0.28)), W, MIN(7.0, H * 0.28))
+                         red:0.0 green:0.0 blue:0.0
+                    fromAlpha:0.0 toAlpha:0.36
+                   topToBottom:YES];
+
+    // 左右两头压暗，避免板子两端像贴片
+    CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:0.0 alpha:0.10].CGColor);
+    CGContextFillRect(c, CGRectMake(0.0, 0.0, 8.0, H));
+    CGContextFillRect(c, CGRectMake(W - 8.0, 0.0, 8.0, H));
+
+    CGContextRestoreGState(c);
+    CGColorSpaceRelease(space);
+
+    // 板上下各一条细线，交代它是「一块搁板」
+    CGContextSetStrokeColorWithColor(c, [UIColor colorWithWhite:1.0 alpha:0.20].CGColor);
+    CGContextSetLineWidth(c, 0.5);
+    CGContextMoveToPoint(c, 1.0, 0.5);
+    CGContextAddLineToPoint(c, W - 1.0, 0.5);
+    CGContextStrokePath(c);
+    CGContextSetStrokeColorWithColor(c, [UIColor colorWithWhite:0.0 alpha:0.30].CGColor);
+    CGContextMoveToPoint(c, 1.0, H - 0.5);
+    CGContextAddLineToPoint(c, W - 1.0, H - 0.5);
+    CGContextStrokePath(c);
+}
+
+- (void)drawRidgeInContext:(CGContextRef)c
+                       rect:(CGRect)rect
+                        red:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b
+                  fromAlpha:(CGFloat)a0 toAlpha:(CGFloat)a1
+                topToBottom:(BOOL)topToBottom {
+    if (CGRectGetHeight(rect) <= 0.0) return;
+
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGFloat comps0[4] = { r, g, b, a0 };
+    CGFloat comps1[4] = { r, g, b, a1 };
+    CGColorRef c0 = CGColorCreate(space, comps0);
+    CGColorRef c1 = CGColorCreate(space, comps1);
+    NSArray *colors = @[(__bridge id)c0, (__bridge id)c1];
+    CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+    if (grad) {
+        CGContextSaveGState(c);
+        CGContextClipToRect(c, rect);
+        CGContextDrawLinearGradient(c, grad,
+                                    CGPointMake(CGRectGetMinX(rect), CGRectGetMinY(rect)),
+                                    CGPointMake(CGRectGetMinX(rect), CGRectGetMaxY(rect)), 0);
+        CGContextRestoreGState(c);
+        CGGradientRelease(grad);
+    }
+    CGColorRelease(c0);
+    CGColorRelease(c1);
+    CGColorSpaceRelease(space);
+}
+
+@end
+
+#pragma mark - 收藏页
+@interface NESFavoritesPageView : UIView
+@property (nonatomic, copy) void (^onOpenIdentifier)(NSString *identifier);
+@property (nonatomic, copy) void (^onLongPressIdentifier)(NSString *identifier);
+- (void)reloadWithFavorites:(NSArray<NSDictionary *> *)favorites
+                     visits:(NSArray<NSDictionary *> *)visits
+                      night:(CGFloat)night;
+- (void)reloadWithFavorites:(NSArray<NSDictionary *> *)favorites
+                     visits:(NSArray<NSDictionary *> *)visits
+                      night:(CGFloat)night
+                   animated:(BOOL)animated;
+- (void)applyThemeNight:(CGFloat)night;
+
+/// 取消收藏动效：卡带原地跳起，随后慢慢淡出消失，动画结束后回调
+- (void)playUnfavoriteAnimationForIdentifier:(NSString *)identifier completion:(void (^)(void))completion;
+
+/// 批量取消：勾选确认后把一批 identifier 交给控制器一次落地
+@property (nonatomic, copy) void (^onBulkUnfavorite)(NSArray<NSString *> *identifiers);
+/// 批量清除经常访问：控制器先弹玻璃确认，确认后按勾选集合动存储
+/// 回调带勾选快照与当前经常访问总数，清除范围与文案都由控制器按快照决定
+@property (nonatomic, copy) void (^onClearVisitsRequest)(NSArray<NSString *> *identifiers, NSInteger totalCount);
+
+/// 切页离开时复位：退出勾选、恢复双区，回来不能还是上次那副样子
+- (void)resetTransientState;
+@end
+
+@interface NESFavoritesPageView ()
+- (void)playBulkHintShake;
+@end
+
+@implementation NESFavoritesPageView {
+    UIScrollView *_scroll;
+    UILabel *_favTitle;
+    NESWoodBoardView *_wood;
+    UILabel *_visitTitle;
+    NSMutableArray<NESFavCardCell *> *_favCells;
+    NSMutableArray<NESFavCardCell *> *_visitCells;
+    NSArray<NSDictionary *> *_favItems;
+    NSArray<NSDictionary *> *_visitItems;
+    CGFloat _night;
+
+    NESGlassActionButton *_bulkButton;       // 收藏区：批量取消
+    NESGlassActionButton *_favExpandButton;  // 收藏区：上下箭头
+    NESGlassActionButton *_clearButton;      // 经常访问区：批量清除
+    NESGlassActionButton *_visitExpandButton;// 经常访问区：上下箭头
+    NESFavBulkBar *_bulkBar;                 // 底部玻璃操作条（Build 30 起停用，不再上屏）
+    NESGlassActionButton *_bulkConfirmButton;// 收藏区：「确认取消」（勾选态才出现，位于批量按钮左侧）
+    NESGlassActionButton *_bulkSelectAllButton;  // 收藏区：「全选 / 取消全选」（位于确认取消左侧）
+    NESGlassActionButton *_clearConfirmButton;   // 经常访问区：「确认清除」（清除确认态才出现）
+    NESGlassActionButton *_visitSelectAllButton; // 经常访问区：「全选 / 取消全选」
+    NSMutableSet<NSString *> *_selectedIdents;
+    NSInteger _focusSection;                 // 0=双区 1=收藏独占 2=经常访问独占
+    BOOL _bulkMode;
+    BOOL _clearMode;                         // 经常访问区清除确认态（与 _bulkMode 互斥）
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.clipsToBounds = YES;
+
+    _night = 0.0;
+    _favCells = [NSMutableArray array];
+    _visitCells = [NSMutableArray array];
+    _favItems = @[];
+    _visitItems = @[];
+
+    _scroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    _scroll.backgroundColor = [UIColor clearColor];
+    _scroll.showsVerticalScrollIndicator = YES;
+    _scroll.alwaysBounceVertical = YES;
+    [self addSubview:_scroll];
+    // 标题行的玻璃按钮点下去要立刻响应，别被 scroll 的点击延迟吃掉
+    _scroll.delaysContentTouches = NO;
+
+    _favTitle = [self makeSectionLabel];
+
+    _wood = [[NESWoodBoardView alloc] initWithFrame:CGRectZero];
+    [_scroll addSubview:_wood];
+
+    _visitTitle = [self makeSectionLabel];
+    _visitTitle.text = @"经常访问";
+
+    _favTitle.text = @"我的收藏";
+
+    // 批次九（P4）：两个区标题行右侧各挂一组「文字按钮 + 上下箭头」
+    _selectedIdents = [NSMutableSet set];
+    _focusSection = 0;
+    _bulkMode = NO;
+    _clearMode = NO;
+
+    _bulkButton = [self makeGlassButtonWithStyle:NESGlassActionStyleText title:@"批量取消"];
+    [_bulkButton addTarget:self action:@selector(handleBulkButtonTap) forControlEvents:UIControlEventTouchUpInside];
+
+    _favExpandButton = [self makeGlassButtonWithStyle:NESGlassActionStyleArrows title:nil];
+    [_favExpandButton addTarget:self action:@selector(handleFavExpandTap) forControlEvents:UIControlEventTouchUpInside];
+
+    _clearButton = [self makeGlassButtonWithStyle:NESGlassActionStyleText title:@"批量清除"];
+    [_clearButton addTarget:self action:@selector(handleClearButtonTap) forControlEvents:UIControlEventTouchUpInside];
+
+    _visitExpandButton = [self makeGlassButtonWithStyle:NESGlassActionStyleArrows title:nil];
+    [_visitExpandButton addTarget:self action:@selector(handleVisitExpandTap) forControlEvents:UIControlEventTouchUpInside];
+
+    // Build 30：「批量取消」不再是「弹底部横梁」，全程只在标题行这一排里完成
+    // 点「批量取消」→ 自身文字变「退出选择」，左侧多出一个「确认取消」，横梁彻底不上屏
+    _bulkConfirmButton = [self makeGlassButtonWithStyle:NESGlassActionStyleText title:@"确认取消"];
+    [_bulkConfirmButton addTarget:self action:@selector(handleBulkConfirmTap) forControlEvents:UIControlEventTouchUpInside];
+    _bulkConfirmButton.hidden = YES;
+    _bulkConfirmButton.userInteractionEnabled = NO;
+    _bulkConfirmButton.alpha = 1.0;
+
+    // Build 31：「确认取消」左侧再加「全选」，下方「批量清除」也做成同一套「确认清除 + 全选」
+    _bulkSelectAllButton = [self makeGlassButtonWithStyle:NESGlassActionStyleText title:@"全选"];
+    [_bulkSelectAllButton addTarget:self action:@selector(handleBulkSelectAllTap) forControlEvents:UIControlEventTouchUpInside];
+    _bulkSelectAllButton.hidden = YES;
+    _bulkSelectAllButton.userInteractionEnabled = NO;
+    _bulkSelectAllButton.alpha = 1.0;
+
+    _clearConfirmButton = [self makeGlassButtonWithStyle:NESGlassActionStyleText title:@"确认清除"];
+    [_clearConfirmButton addTarget:self action:@selector(handleClearConfirmTap) forControlEvents:UIControlEventTouchUpInside];
+    _clearConfirmButton.hidden = YES;
+    _clearConfirmButton.userInteractionEnabled = NO;
+    _clearConfirmButton.alpha = 1.0;
+
+    _visitSelectAllButton = [self makeGlassButtonWithStyle:NESGlassActionStyleText title:@"全选"];
+    [_visitSelectAllButton addTarget:self action:@selector(handleVisitSelectAllTap) forControlEvents:UIControlEventTouchUpInside];
+    _visitSelectAllButton.hidden = YES;
+    _visitSelectAllButton.userInteractionEnabled = NO;
+    _visitSelectAllButton.alpha = 1.0;
+
+    [self refreshButtonStates];
+
+    return self;
+}
+
+- (NESGlassActionButton *)makeGlassButtonWithStyle:(NESGlassActionStyle)style title:(NSString *)title {
+    NESGlassActionButton *button = [[NESGlassActionButton alloc] initWithFrame:CGRectZero];
+    button.style = style;
+    button.title = title;
+    [button applyNight:_night];
+    [_scroll addSubview:button];
+    return button;
+}
+
+/// 文字按钮宽度跟着文案走，避免「批量取消」被挤成省略号
+- (CGFloat)glassButtonWidthForTitle:(NSString *)title {
+    if (title.length == 0) return 64.0;
+    UIFont *font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    CGSize size = [title sizeWithAttributes:@{ NSFontAttributeName : font }];
+    return ceil(size.width) + 22.0;
+}
+
+/// 按钮的置灰 / 可点 / 显隐，一处收口，避免各分支各写一套
+- (void)refreshButtonStates {
+    BOOL favEmpty = (_favItems.count == 0);
+    BOOL visitEmpty = (_visitItems.count == 0);
+
+    // 勾选态下「退出选择」必须永远可点，否则点进去再也出不来
+    _bulkButton.dimmed = (favEmpty && !_bulkMode);
+    _bulkButton.userInteractionEnabled = (_bulkMode || !favEmpty);
+    _bulkConfirmButton.userInteractionEnabled = _bulkMode;
+    _bulkSelectAllButton.userInteractionEnabled = (_bulkMode && !favEmpty);
+
+    // 经常访问区同一套：点「批量清除」先变「退出清除」，右侧出「确认清除 + 全选」
+    _clearButton.title = (_clearMode ? @"退出清除" : @"批量清除");
+    _clearButton.dimmed = ((visitEmpty && !_clearMode) || _bulkMode);
+    _clearButton.userInteractionEnabled = (_clearMode || (!visitEmpty && !_bulkMode));
+    _clearConfirmButton.userInteractionEnabled = (_clearMode && !visitEmpty);
+    _visitSelectAllButton.userInteractionEnabled = (_clearMode && !visitEmpty);
+
+    // 勾选态下箭头让位；独占态下另一区的箭头跟着整行一起藏
+    _favExpandButton.hidden = (_bulkMode || _clearMode || _focusSection == 2);
+    _visitExpandButton.hidden = (_bulkMode || _clearMode || _focusSection == 1);
+
+    _favExpandButton.arrowsCollapsed = (_focusSection == 1);
+    _visitExpandButton.arrowsCollapsed = (_focusSection == 2);
+}
+
+- (UILabel *)makeSectionLabel {
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    label.textColor = MenuThemeInk(_night);
+    [_scroll addSubview:label];
+    return label;
+}
+
+#pragma mark 数据
+
+/// 是否有卡带正处在取消收藏动效中
+- (BOOL)hasUnfavoriteInFlight {
+    for (NESFavCardCell *cell in _favCells) {
+        if (cell.tag == kNESFavCellUnfavTag) return YES;
+    }
+    for (NESFavCardCell *cell in _visitCells) {
+        if (cell.tag == kNESFavCellUnfavTag) return YES;
+    }
+    return NO;
+}
+
+- (void)reloadWithFavorites:(NSArray<NSDictionary *> *)favorites
+                     visits:(NSArray<NSDictionary *> *)visits
+                      night:(CGFloat)night {
+    [self reloadWithFavorites:favorites visits:visits night:night animated:NO];
+}
+
+- (void)reloadWithFavorites:(NSArray<NSDictionary *> *)favorites
+                     visits:(NSArray<NSDictionary *> *)visits
+                      night:(CGFloat)night
+                   animated:(BOOL)animated {
+    // 取消收藏动效正在播：先让卡带跳完、淡完，再落地刷新，避免瞬间被删掉
+    if ([self hasUnfavoriteInFlight]) {
+        static NSInteger kNESDeferDepth = 0;
+        if (kNESDeferDepth < 2) {
+            kNESDeferDepth++;
+            __weak typeof(self) weakPage = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.98 * (double)NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                kNESDeferDepth--;
+                [weakPage reloadWithFavorites:favorites visits:visits night:night animated:NO];
+            });
+            return;
+        }
+    }
+    _night = MAX(0.0, MIN(1.0, night));
+    _favItems = [favorites isKindOfClass:[NSArray class]] ? favorites : @[];
+    _visitItems = [visits isKindOfClass:[NSArray class]] ? visits : @[];
+
+    for (NESFavCardCell *cell in _favCells) [cell removeFromSuperview];
+    for (NESFavCardCell *cell in _visitCells) [cell removeFromSuperview];
+    [_favCells removeAllObjects];
+    [_visitCells removeAllObjects];
+
+    [self buildCellsFromItems:_favItems into:_favCells];
+    [self buildCellsFromItems:_visitItems into:_visitCells];
+
+    [self applyThemeNight:_night];
+
+    // 数据变了：勾选集合里已被取消的卡要踢掉，全空就自动退出勾选态
+    if (_bulkMode) {
+        NSMutableSet<NSString *> *alive = [NSMutableSet set];
+        for (NESFavCardCell *cell in _favCells) {
+            if (cell.identifier.length > 0) [alive addObject:cell.identifier];
+        }
+        [_selectedIdents intersectSet:alive];
+        [self updateBulkBarState];
+        if (_favItems.count == 0) [self exitBulkModeAnimated:NO];
+    }
+    // 经常访问区已清空：清除确认态没有意义，直接收回去
+    if (_clearMode && _visitItems.count == 0) [self exitClearModeAnimated:NO];
+
+    [self refreshButtonStates];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+
+    if (animated) [self playAppearAnimation];
+}
+
+- (void)buildCellsFromItems:(NSArray<NSDictionary *> *)items
+                       into:(NSMutableArray<NESFavCardCell *> *)bucket {
+    for (NSDictionary *item in items) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+
+        id ident = item[@"id"];
+        if (![ident isKindOfClass:[NSString class]] || ((NSString *)ident).length == 0) continue;
+
+        NESFavCardCell *cell = [[NESFavCardCell alloc] initWithFrame:CGRectMake(0.0, 0.0, kFavCardW, kFavCardH)];
+        cell.identifier = (NSString *)ident;
+
+        id cover = item[@"cover"];
+        NSUInteger coverIndex = [cover isKindOfClass:[NSNumber class]] ? [cover unsignedIntegerValue] : 0;
+        [cell applyCoverColor:MenuCoverColor(coverIndex)];
+
+        id title = item[@"title"];
+        [cell applyTitle:([title isKindOfClass:[NSString class]] ? (NSString *)title : nil)];
+        [cell applyFrameImageForIdentifier:(NSString *)ident];
+        [cell applyThemeNight:_night];
+
+        // 刷新重建卡片时要接住当前勾选态，否则取消一款后其它勾选会凭空消失
+        if (_bulkMode && bucket == _favCells) {
+            cell.selecting = YES;
+            cell.checked = [_selectedIdents containsObject:(NSString *)ident];
+        }
+
+        // 清除确认态下重建经常访问卡：保持选择外观；勾选一律清空，删完不许残留半勾
+        if (_clearMode && bucket == _visitCells) {
+            cell.selecting = YES;
+            cell.checked = NO;
+        }
+
+        [cell addTarget:self action:@selector(handleCellTap:) forControlEvents:UIControlEventTouchUpInside];
+        UILongPressGestureRecognizer *lp =
+            [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleCellLongPress:)];
+        lp.minimumPressDuration = 0.45;
+        [cell addGestureRecognizer:lp];
+
+        [_scroll addSubview:cell];
+        [bucket addObject:cell];
+    }
+}
+
+#pragma mark 交互
+
+- (void)handleCellTap:(NESFavCardCell *)cell {
+    if (![cell isKindOfClass:[NESFavCardCell class]]) return;
+
+    // 勾选态：点卡片＝切换勾选，不再打开游戏
+    if (_bulkMode) {
+        if ([_favCells containsObject:cell]) [self toggleSelectionForCell:cell];
+        return;
+    }
+
+    // 清除确认态：经常访问区的卡也能单独勾 / 取消勾
+    if (_clearMode) {
+        if ([_visitCells containsObject:cell]) {
+            cell.checked = !cell.checked;
+            UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [gen impactOccurred];
+        }
+        return;
+    }
+
+    if (cell.identifier.length > 0 && self.onOpenIdentifier) {
+        self.onOpenIdentifier(cell.identifier);
+    }
+}
+
+- (void)handleCellLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    if (_bulkMode || _clearMode) return;   // 勾选态屏蔽长按弹层，两种手势不打架
+    if (![gesture.view isKindOfClass:[NESFavCardCell class]]) return;
+
+    NESFavCardCell *cell = (NESFavCardCell *)gesture.view;
+    if (cell.identifier.length == 0) return;
+
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [gen impactOccurred];
+
+    if (self.onLongPressIdentifier) self.onLongPressIdentifier(cell.identifier);
+}
+
+#pragma mark 批量取消
+
+- (void)toggleSelectionForCell:(NESFavCardCell *)cell {
+    NSString *ident = cell.identifier;
+    if (ident.length == 0) return;
+
+    if ([_selectedIdents containsObject:ident]) {
+        [_selectedIdents removeObject:ident];
+        cell.checked = NO;
+    } else {
+        [_selectedIdents addObject:ident];
+        cell.checked = YES;
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [gen impactOccurred];
+    }
+
+    [self updateBulkBarState];
+}
+
+- (void)updateBulkBarState {
+    // 横梁已下线，这里只负责「确认取消 / 全选」的视觉状态：没勾选时压淡，但仍可点（点了给提示）
+    BOOL hasSelection = (_selectedIdents.count > 0);
+    _bulkConfirmButton.dimmed = !hasSelection;
+
+    // 已全部勾选时，「全选」自动变成「取消全选」
+    NSUInteger favCount = _favCells.count;
+    BOOL allSelected = (favCount > 0 && _selectedIdents.count >= favCount);
+    _bulkSelectAllButton.title = (allSelected ? @"取消全选" : @"全选");
+    _bulkSelectAllButton.dimmed = (favCount == 0);
+}
+
+- (void)handleBulkButtonTap {
+    if (_bulkMode) { [self exitBulkModeAnimated:YES]; return; }
+    if (_favItems.count == 0) return;
+    if (_clearMode) [self exitClearModeAnimated:NO];
+    [self enterBulkMode];
+}
+
+/// 收藏区「全选 / 取消全选」：一次把整排勾上，再点一次全撤
+- (void)handleBulkSelectAllTap {
+    if (!_bulkMode) return;
+
+    NSMutableArray<NSString *> *idents = [NSMutableArray array];
+    for (NESFavCardCell *cell in _favCells) {
+        if (cell.identifier.length > 0) [idents addObject:cell.identifier];
+    }
+    if (idents.count == 0) return;
+
+    BOOL allSelected = (_selectedIdents.count >= idents.count);
+    [_selectedIdents removeAllObjects];
+    if (!allSelected) [_selectedIdents addObjectsFromArray:idents];
+
+    for (NESFavCardCell *cell in _favCells) {
+        cell.checked = (!allSelected && cell.identifier.length > 0);
+    }
+
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen impactOccurred];
+
+    [self updateBulkBarState];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void)enterBulkMode {
+    if (_bulkMode) return;
+
+    // 勾选只在双区形态下发起，独占态先收回去，避免两套形态叠在一起
+    if (_focusSection != 0) [self setFocusSection:0 animated:NO];
+
+    _bulkMode = YES;
+    [_selectedIdents removeAllObjects];
+
+    for (NESFavCardCell *cell in _favCells) {
+        cell.checked = NO;
+        cell.selecting = YES;
+    }
+    for (NESFavCardCell *cell in _visitCells) {
+        cell.checked = NO;
+        cell.selecting = NO;
+    }
+
+    _bulkButton.title = @"退出选择";
+    [self updateBulkBarState];
+    _bulkConfirmButton.hidden = NO;
+    _bulkConfirmButton.userInteractionEnabled = YES;
+    _bulkSelectAllButton.hidden = NO;
+    _bulkSelectAllButton.userInteractionEnabled = YES;
+    [self refreshButtonStates];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+
+    // 只让「确认取消 + 全选」在原地淡入放大，不出现任何底部横梁
+    _bulkConfirmButton.alpha = 0.0;
+    _bulkConfirmButton.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    _bulkSelectAllButton.alpha = 0.0;
+    _bulkSelectAllButton.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self->_bulkConfirmButton.alpha = 1.0;
+        self->_bulkConfirmButton.transform = CGAffineTransformIdentity;
+        self->_bulkSelectAllButton.alpha = 1.0;
+        self->_bulkSelectAllButton.transform = CGAffineTransformIdentity;
+        self->_visitTitle.alpha = 0.32;
+        self->_wood.alpha = 0.55;
+    } completion:nil];
+
+
+    _scroll.scrollEnabled = YES;
+}
+
+- (void)exitBulkModeAnimated:(BOOL)animated {
+    if (!_bulkMode) return;
+
+    _bulkMode = NO;
+    [_selectedIdents removeAllObjects];
+
+    for (NESFavCardCell *cell in _favCells) {
+        cell.checked = NO;
+        cell.selecting = NO;
+    }
+    for (NESFavCardCell *cell in _visitCells) {
+        cell.checked = NO;
+        cell.selecting = NO;
+    }
+
+    _bulkButton.title = @"批量取消";
+    [self updateBulkBarState];
+    [self refreshButtonStates];
+
+    void (^fadeOut)(void) = ^{
+        self->_bulkConfirmButton.alpha = 0.0;
+        self->_bulkSelectAllButton.alpha = 0.0;
+        self->_visitTitle.alpha = 1.0;
+        self->_wood.alpha = 1.0;
+    };
+    void (^finish)(BOOL) = ^(BOOL done) {
+        self->_bulkConfirmButton.hidden = YES;
+        self->_bulkConfirmButton.alpha = 1.0;
+        self->_bulkConfirmButton.transform = CGAffineTransformIdentity;
+        self->_bulkSelectAllButton.hidden = YES;
+        self->_bulkSelectAllButton.alpha = 1.0;
+        self->_bulkSelectAllButton.transform = CGAffineTransformIdentity;
+        self->_bulkSelectAllButton.title = @"全选";
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    };
+
+    if (!animated) { fadeOut(); finish(YES); return; }
+
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                     animations:fadeOut
+                     completion:finish];
+}
+
+- (void)handleBulkExitTap {
+    [self exitBulkModeAnimated:YES];
+}
+
+- (void)handleBulkConfirmTap {
+    if (_selectedIdents.count == 0) { [self playBulkHintShake]; return; }
+
+    NSArray<NSString *> *idents = [_selectedIdents.allObjects copy];
+    [self exitBulkModeAnimated:YES];
+
+    if (self.onBulkUnfavorite) self.onBulkUnfavorite(idents);
+}
+
+- (void)playBulkHintShake {
+    // 一款没选就点「确认取消」时抖一下，别让用户以为是按钮坏了
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [gen impactOccurred];
+    for (UIView *v in @[ _bulkConfirmButton, _bulkButton ]) {
+        CAKeyframeAnimation *shake = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+        shake.values = @[ @(-6.0), @(5.0), @(-4.0), @(3.0), @(0.0) ];
+        shake.keyTimes = @[ @0.0, @0.25, @0.5, @0.75, @1.0 ];
+        shake.duration = 0.26;
+        [v.layer addAnimation:shake forKey:@"nesBulkHintShake"];
+    }
+}
+
+#pragma mark 批量清除
+
+- (void)handleClearButtonTap {
+    if (_bulkMode) return;
+    if (_clearMode) { [self exitClearModeAnimated:YES]; return; }
+    if (_visitItems.count == 0) return;
+    [self enterClearMode];
+}
+
+#pragma mark 清除确认态（与收藏的勾选态同一套排法：退出 + 确认 + 全选）
+
+- (void)enterClearMode {
+    if (_clearMode) return;
+    if (_focusSection != 0) [self setFocusSection:0 animated:NO];
+
+    _clearMode = YES;
+    for (NESFavCardCell *cell in _favCells) {
+        cell.checked = NO;
+        cell.selecting = NO;
+    }
+    for (NESFavCardCell *cell in _visitCells) {
+        cell.checked = NO;
+        cell.selecting = YES;
+    }
+
+    _visitSelectAllButton.title = @"全选";
+    _clearConfirmButton.hidden = NO;
+    _visitSelectAllButton.hidden = NO;
+    [self refreshButtonStates];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+
+    _clearConfirmButton.alpha = 0.0;
+    _clearConfirmButton.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    _visitSelectAllButton.alpha = 0.0;
+    _visitSelectAllButton.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self->_clearConfirmButton.alpha = 1.0;
+        self->_clearConfirmButton.transform = CGAffineTransformIdentity;
+        self->_visitSelectAllButton.alpha = 1.0;
+        self->_visitSelectAllButton.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)exitClearModeAnimated:(BOOL)animated {
+    if (!_clearMode) return;
+    _clearMode = NO;
+    for (NESFavCardCell *cell in _visitCells) {
+        cell.checked = NO;
+        cell.selecting = NO;
+    }
+    [self refreshButtonStates];
+
+    void (^fadeOut)(void) = ^{
+        self->_clearConfirmButton.alpha = 0.0;
+        self->_visitSelectAllButton.alpha = 0.0;
+    };
+    void (^finish)(BOOL) = ^(BOOL done) {
+        self->_clearConfirmButton.hidden = YES;
+        self->_visitSelectAllButton.hidden = YES;
+        self->_clearConfirmButton.alpha = 1.0;
+        self->_visitSelectAllButton.alpha = 1.0;
+        self->_clearConfirmButton.transform = CGAffineTransformIdentity;
+        self->_visitSelectAllButton.transform = CGAffineTransformIdentity;
+        self->_visitSelectAllButton.title = @"全选";
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    };
+
+    if (!animated) { fadeOut(); finish(YES); return; }
+
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                     animations:fadeOut
+                     completion:finish];
+}
+
+- (void)handleClearConfirmTap {
+    if (!_clearMode) return;
+    if (_visitItems.count == 0) { [self exitClearModeAnimated:YES]; return; }
+
+    // 只认此刻的勾选快照：拿记录的 id 当删除键，网格索引在搜索/重排后对不上数据
+    NSMutableArray<NSString *> *selected = [NSMutableArray array];
+    for (NESFavCardCell *cell in _visitCells) {
+        if (!cell.checked) continue;
+        if (cell.identifier.length == 0) continue;
+        [selected addObject:cell.identifier];
+    }
+    if (selected.count == 0) { [self playBulkHintShake]; return; }   // 一条没勾：抖动提示，不弹窗
+
+    if (self.onClearVisitsRequest) {
+        self.onClearVisitsRequest([selected copy], (NSInteger)_visitItems.count);
+    }
+}
+
+/// 经常访问区「全选 / 取消全选」
+- (void)handleVisitSelectAllTap {
+    if (!_clearMode) return;
+
+    NSMutableArray<NESFavCardCell *> *cells = [NSMutableArray array];
+    for (NESFavCardCell *cell in _visitCells) {
+        if (cell.identifier.length > 0) [cells addObject:cell];
+    }
+    if (cells.count == 0) return;
+
+    NSInteger checkedCount = 0;
+    for (NESFavCardCell *cell in cells) {
+        if (cell.checked) checkedCount++;
+    }
+    BOOL allChecked = (checkedCount >= (NSInteger)cells.count);
+    for (NESFavCardCell *cell in cells) {
+        cell.checked = !allChecked;
+    }
+
+    _visitSelectAllButton.title = (allChecked ? @"全选" : @"取消全选");
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen impactOccurred];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+#pragma mark 区独占（上下箭头）
+
+- (void)handleFavExpandTap {
+    [self setFocusSection:(_focusSection == 1 ? 0 : 1) animated:YES];
+}
+
+- (void)handleVisitExpandTap {
+    [self setFocusSection:(_focusSection == 2 ? 0 : 2) animated:YES];
+}
+
+- (void)setFocusSection:(NSInteger)section animated:(BOOL)animated {
+    if (_focusSection == section) return;
+    _focusSection = section;
+
+    BOOL showFav = (section != 2);
+    BOOL showVisit = (section != 1);
+
+    _favTitle.hidden = !showFav;
+    _bulkButton.hidden = !showFav;
+    _bulkConfirmButton.hidden = (!showFav || !_bulkMode);
+    _bulkSelectAllButton.hidden = (!showFav || !_bulkMode);
+
+    _visitTitle.hidden = !showVisit;
+    _clearButton.hidden = !showVisit;
+    _clearConfirmButton.hidden = (!showVisit || !_clearMode);
+    _visitSelectAllButton.hidden = (!showVisit || !_clearMode);
+    for (NESFavCardCell *cell in _visitCells) cell.hidden = !showVisit;
+
+    // 木隔板是两区之间的分界，独占整页时它没意义
+    _wood.hidden = (section != 0);
+
+    [self refreshButtonStates];
+
+    if (!animated) {
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+        return;
+    }
+
+    [UIView animateWithDuration:0.26
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    } completion:nil];
+}
+
+- (void)resetTransientState {
+    [self exitBulkModeAnimated:NO];
+    [self exitClearModeAnimated:NO];
+    if (_focusSection != 0) [self setFocusSection:0 animated:NO];
+    [self refreshButtonStates];
+}
+
+#pragma mark 主题
+
+- (void)applyThemeNight:(CGFloat)night {
+    _night = MAX(0.0, MIN(1.0, night));
+
+    _favTitle.textColor = MenuThemeInk(_night);
+    _visitTitle.textColor = MenuThemeInk(_night);
+
+    _wood.night = _night;
+
+    for (NESFavCardCell *cell in _favCells) [cell applyThemeNight:_night];
+    for (NESFavCardCell *cell in _visitCells) [cell applyThemeNight:_night];
+
+    // 玻璃件的实时模糊层会随主题重建，这里统一推一次
+    [_bulkButton applyNight:_night];
+    [_favExpandButton applyNight:_night];
+    [_clearButton applyNight:_night];
+    [_visitExpandButton applyNight:_night];
+    [_bulkConfirmButton applyNight:_night];
+}
+
+#pragma mark 布局
+
+- (NSInteger)columnCountForWidth:(CGFloat)width {
+    if (width >= 700.0) return 5;
+    if (width >= 520.0) return 4;
+    return 3;
+}
+
+/// 逐行铺卡，返回这些卡片占掉的最下沿
+- (CGFloat)layoutCells:(NSArray<NESFavCardCell *> *)cells
+                startY:(CGFloat)startY
+                 cardW:(CGFloat)cardW
+                 cardH:(CGFloat)cardH
+                columns:(NSInteger)cols {
+    CGFloat gap = kFavSectionGap * 0.0 + 12.0;
+    CGFloat y = startY;
+    for (NSUInteger i = 0; i < cells.count; i++) {
+        NSInteger col = (NSInteger)(i % (NSUInteger)cols);
+        NSInteger row = (NSInteger)(i / (NSUInteger)cols);
+        CGFloat x = kFavSideInset + (CGFloat)col * (cardW + gap);
+        CGFloat cy = startY + (CGFloat)row * (cardH + 8.0);
+        cells[i].frame = CGRectMake(x, cy, cardW, cardH);
+        y = cy + cardH;
+    }
+    return y;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    if (W <= 0.0) return;
+
+    _scroll.frame = self.bounds;
+
+    CGFloat pad = kFavSideInset;
+    CGFloat contentW = MAX(0.0, W - pad * 2.0);
+    NSInteger cols = [self columnCountForWidth:W];
+    CGFloat gap = 12.0;
+    CGFloat cardW = floor((contentW - gap * (CGFloat)(cols - 1)) / (CGFloat)cols);
+    CGFloat cardH = round(cardW * kFavCardAspect);
+
+    CGFloat H = self.bounds.size.height;
+    CGFloat y = kFavTopGap;
+
+    // 标题行高按玻璃按钮算，保证按钮不被裁边
+    const CGFloat rowH = 26.0;
+    const CGFloat btnH = 26.0;
+    const CGFloat arrowW = 30.0;
+    const CGFloat btnGap = 6.0;
+    const CGFloat titleGap = 10.0;
+
+    BOOL showFav = (_focusSection != 2);
+    BOOL showVisit = (_focusSection != 1);
+
+    // ---------- 收藏区标题行：左标题，右侧「批量取消 + 上下双向箭头」整组右对齐 ----------
+    if (showFav) {
+        CGFloat arrowX = W - pad - arrowW;
+        CGFloat rowMidY = y + (rowH - btnH) * 0.5;
+
+        _favExpandButton.frame = CGRectMake(arrowX, rowMidY, arrowW, btnH);
+
+        CGFloat bulkW = [self glassButtonWidthForTitle:_bulkButton.title];
+        _bulkButton.frame = CGRectMake(arrowX - btnGap - bulkW, rowMidY, bulkW, btnH);
+        // 「确认取消」「全选」与「退出选择」同排，依次贴在它左侧，只有勾选态才占位
+        CGFloat groupMinX = CGRectGetMinX(_bulkButton.frame);
+        if (_bulkMode && !_bulkConfirmButton.hidden) {
+            CGFloat confirmW = [self glassButtonWidthForTitle:_bulkConfirmButton.title];
+            _bulkConfirmButton.frame = CGRectMake(groupMinX - btnGap - confirmW, rowMidY, confirmW, btnH);
+            groupMinX = CGRectGetMinX(_bulkConfirmButton.frame);
+
+            CGFloat allW = [self glassButtonWidthForTitle:_bulkSelectAllButton.title];
+            _bulkSelectAllButton.frame = CGRectMake(groupMinX - btnGap - allW, rowMidY, allW, btnH);
+            groupMinX = CGRectGetMinX(_bulkSelectAllButton.frame);
+        } else {
+            _bulkConfirmButton.frame = CGRectZero;
+            _bulkSelectAllButton.frame = CGRectZero;
+        }
+
+        CGFloat titleW = MAX(48.0, groupMinX - titleGap - pad);
+        _favTitle.frame = CGRectMake(pad, y + (rowH - kFavSectionTitleH) * 0.5, titleW, kFavSectionTitleH);
+
+        y += rowH + 6.0;
+
+        if (_favItems.count > 0) {
+            y = [self layoutCells:_favCells startY:y cardW:cardW cardH:cardH columns:cols];
+            y += 6.0;
+        }
+    } else {
+        _favTitle.frame = CGRectZero;
+        _bulkButton.frame = CGRectZero;
+        _bulkConfirmButton.frame = CGRectZero;
+        _bulkSelectAllButton.frame = CGRectZero;
+        _favExpandButton.frame = CGRectZero;
+    }
+
+    // 木隔板：两区共存时才画（独占整页时它是多余的分界线）
+    if (showFav && showVisit) {
+        _wood.frame = CGRectMake(0.0, y + kFavSectionGap * 0.4, W, kFavWoodH);
+        y = CGRectGetMaxY(_wood.frame) + kFavSectionGap;
+    } else {
+        _wood.frame = CGRectZero;
+        y += 4.0;
+    }
+
+    // ---------- 经常访问区标题行：同一套排法 ----------
+    if (showVisit) {
+        CGFloat arrowX = W - pad - arrowW;
+        CGFloat rowMidY = y + (rowH - btnH) * 0.5;
+
+        _visitExpandButton.frame = CGRectMake(arrowX, rowMidY, arrowW, btnH);
+
+        CGFloat clearW = [self glassButtonWidthForTitle:_clearButton.title];
+        _clearButton.frame = CGRectMake(arrowX - btnGap - clearW, rowMidY, clearW, btnH);
+
+        // 清除确认态下，「确认清除」「全选」依次贴在「退出清除」左侧
+        CGFloat visitGroupMinX = CGRectGetMinX(_clearButton.frame);
+        if (_clearMode && !_clearConfirmButton.hidden) {
+            CGFloat clearConfirmW = [self glassButtonWidthForTitle:_clearConfirmButton.title];
+            _clearConfirmButton.frame = CGRectMake(visitGroupMinX - btnGap - clearConfirmW, rowMidY, clearConfirmW, btnH);
+            visitGroupMinX = CGRectGetMinX(_clearConfirmButton.frame);
+
+            CGFloat visitAllW = [self glassButtonWidthForTitle:_visitSelectAllButton.title];
+            _visitSelectAllButton.frame = CGRectMake(visitGroupMinX - btnGap - visitAllW, rowMidY, visitAllW, btnH);
+            visitGroupMinX = CGRectGetMinX(_visitSelectAllButton.frame);
+        } else {
+            _clearConfirmButton.frame = CGRectZero;
+            _visitSelectAllButton.frame = CGRectZero;
+        }
+
+        CGFloat titleW = MAX(48.0, visitGroupMinX - titleGap - pad);
+        _visitTitle.frame = CGRectMake(pad, y + (rowH - kFavSectionTitleH) * 0.5, titleW, kFavSectionTitleH);
+
+        y += rowH + 6.0;
+
+        if (_visitItems.count > 0) {
+            y = [self layoutCells:_visitCells startY:y cardW:cardW cardH:cardH columns:cols];
+            y += 6.0;
+        }
+    } else {
+        _visitTitle.frame = CGRectZero;
+        _clearButton.frame = CGRectZero;
+        _clearConfirmButton.frame = CGRectZero;
+        _visitSelectAllButton.frame = CGRectZero;
+        _visitExpandButton.frame = CGRectZero;
+    }
+
+    // Build 30：底部横梁已删除，内容不再给它让位，inset 恒为零
+    _scroll.contentInset = UIEdgeInsetsZero;
+
+    _scroll.contentSize = CGSizeMake(W, y + kFavBottomGap);
+}
+
+#pragma mark 出现动效（收藏页不是静态贴图，进来的卡片要自己长出来）
+
+- (void)playAppearAnimation {
+    NSMutableArray<UIView *> *all = [NSMutableArray array];
+    [all addObjectsFromArray:_favCells];
+    [all addObjectsFromArray:_visitCells];
+    if (all.count == 0) return;
+
+    NSUInteger limit = MIN(all.count, (NSUInteger)18);
+    for (NSUInteger i = 0; i < limit; i++) {
+        UIView *cell = all[i];
+        cell.alpha = 0.0;
+        cell.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
+    }
+
+    [UIView animateWithDuration:0.34
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        for (NSUInteger i = 0; i < limit; i++) {
+            all[i].alpha = 1.0;
+            all[i].transform = CGAffineTransformIdentity;
+        }
+    } completion:nil];
+
+    if (all.count > limit) {
+        for (NSUInteger i = limit; i < all.count; i++) {
+            all[i].alpha = 1.0;
+            all[i].transform = CGAffineTransformIdentity;
+        }
+    }
+}
+
+
+#pragma mark 取消收藏动效（跳起来 → 慢慢消失）
+/// 卡带原地弹跳起来，再缓缓上浮淡出，动画播完才回调刷新
+- (void)playUnfavoriteAnimationForIdentifier:(NSString *)identifier
+                                  completion:(void (^)(void))completion {
+    if (identifier.length == 0) { if (completion) completion(); return; }
+
+    NESFavCardCell *target = nil;
+    for (NESFavCardCell *cell in _favCells) {
+        if ([cell.identifier isEqualToString:identifier]) { target = cell; break; }
+    }
+    if (!target) {
+        for (NESFavCardCell *cell in _visitCells) {
+            if ([cell.identifier isEqualToString:identifier]) { target = cell; break; }
+        }
+    }
+    if (!target) { if (completion) completion(); return; }
+
+    target.userInteractionEnabled = NO;
+    target.tag = kNESFavCellUnfavTag;
+    target.layer.zPosition = 900.0;      // 跳起来时压在其它卡带上面，别被挡
+    [target.layer removeAllAnimations];
+
+    // 第一段：先胀一下再用力蹦起来（弹性十足，幅度够大才看得见）
+    [UIView animateWithDuration:0.26
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        target.transform = CGAffineTransformConcat(CGAffineTransformMakeTranslation(0.0, -42.0),
+                                                   CGAffineTransformMakeScale(1.06, 1.06));
+        target.alpha = 0.98;
+    } completion:^(BOOL finished) {
+        // 第二段：一边继续上浮、一边慢慢变淡，直到彻底消失
+        [UIView animateWithDuration:0.86
+                              delay:0.02
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            target.transform = CGAffineTransformConcat(CGAffineTransformMakeTranslation(0.0, -78.0),
+                                                       CGAffineTransformMakeScale(0.86, 0.86));
+            target.alpha = 0.0;
+        } completion:^(BOOL done) {
+            target.layer.zPosition = 0.0;
+            target.tag = 0;
+            if (completion) completion();
+        }];
+    }];
+}
+@end
+
+#pragma mark - MenuEmptyStateView（存档 / 收藏 / 设置 / 搜索无结果空态）
+
+@interface MenuEmptyStateView : UIView
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, strong) UILabel *headlineLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+// 批次三：空态卡（存档/收藏/设置/搜索无结果）同样跟随日夜，保证四页观感一致
+@property (nonatomic, assign) CGFloat themeNight;
+- (instancetype)initWithHeadline:(NSString *)headline detail:(NSString *)detail;
+- (void)applyThemeNight:(CGFloat)night;
+@end
+
+@implementation MenuEmptyStateView
+
+- (instancetype)initWithHeadline:(NSString *)headline detail:(NSString *)detail {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+
+    _cardView = [[UIView alloc] initWithFrame:CGRectZero];
+    _cardView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.62];
+    _cardView.layer.cornerRadius = 18.0;
+    _cardView.layer.borderWidth = 1.0;
+    _cardView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
+    _cardView.layer.shadowColor = [UIColor blackColor].CGColor;
+    _cardView.layer.shadowOpacity = 0.10;
+    _cardView.layer.shadowRadius = 12.0;
+    _cardView.layer.shadowOffset = CGSizeMake(0.0, 4.0);
+    [self addSubview:_cardView];
+
+    _headlineLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _headlineLabel.text = headline;
+    _headlineLabel.textAlignment = NSTextAlignmentCenter;
+    _headlineLabel.textColor = [UIColor colorWithRed:0.702 green:0.071 blue:0.090 alpha:1.0];  // #B31217
+    _headlineLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
+    [_cardView addSubview:_headlineLabel];
+
+    _detailLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _detailLabel.text = detail;
+    _detailLabel.textAlignment = NSTextAlignmentCenter;
+    _detailLabel.textColor = [UIColor colorWithRed:0.290 green:0.290 blue:0.290 alpha:0.90];
+    _detailLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+    _detailLabel.numberOfLines = 2;
+    _detailLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    [_cardView addSubview:_detailLabel];
+
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGRect b = self.bounds;
+    CGFloat cardW = MIN(420.0, MAX(240.0, b.size.width - 80.0));
+    CGFloat cardH = 148.0;
+    _cardView.frame = CGRectMake(floor((b.size.width - cardW) * 0.5),
+                                 floor((b.size.height - cardH) * 0.5),
+                                 cardW, cardH);
+    _cardView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_cardView.bounds
+                                                            cornerRadius:_cardView.layer.cornerRadius].CGPath;
+
+    _headlineLabel.frame = CGRectMake(0.0, 38.0, cardW, 26.0);
+    _detailLabel.frame = CGRectMake(16.0, 72.0, cardW - 32.0, 44.0);
+}
+
+/// 批次三：夜间把白卡压成半透深卡，标题转暖金，避免整页只剩一块刺眼白玻璃
+- (void)applyThemeNight:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+
+    _cardView.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.62],
+                                               [UIColor colorWithWhite:0.09 alpha:0.46], night);
+    _cardView.layer.borderColor =
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.85],
+                      [UIColor colorWithWhite:1.0 alpha:0.20], night).CGColor;
+    _cardView.layer.shadowOpacity = 0.10 + 0.18 * night;
+    _headlineLabel.textColor =
+        MenuLerpColor([UIColor colorWithRed:0.702 green:0.071 blue:0.090 alpha:1.0],
+                      [UIColor colorWithRed:0.976 green:0.827 blue:0.545 alpha:1.0], night);
+    _detailLabel.textColor =
+        MenuLerpColor([UIColor colorWithRed:0.290 green:0.290 blue:0.290 alpha:0.90],
+                      [UIColor colorWithWhite:0.902 alpha:0.88], night);
+}
+
+@end
+
+#pragma mark - MenuLampControl（批次三：灯本身就是开关）
+
+/// 日夜开关就是画面里那盏灯本身，不加任何额外按钮。
+/// 命中区直接盖在底图灯架（3840×1600 原图上的长方形灯管架）位置，控件本身全透明，
+/// 只有一圈极淡描边作可点提示：常态隐形，按下提亮，切换后呼吸两次即消失。
+@interface MenuLampControl : UIControl
+@property (nonatomic, strong) UIView *hintView;
+@property (nonatomic, assign) CGFloat themeNight;
+- (void)applyThemeNight:(CGFloat)night;
+- (void)playHint;
+@end
+
+@implementation MenuLampControl
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.opaque = NO;
+    self.accessibilityLabel = @"电灯";
+    self.accessibilityHint = @"点一下切换夜间与日间主题";
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+
+    _hintView = [[UIView alloc] initWithFrame:CGRectZero];
+    _hintView.userInteractionEnabled = NO;
+    _hintView.backgroundColor = [UIColor clearColor];
+    _hintView.layer.cornerRadius = 12.0;
+    _hintView.layer.borderWidth = 1.0;
+    _hintView.layer.borderColor = [UIColor colorWithWhite:0.30 alpha:0.30].CGColor;
+    _hintView.layer.opacity = 0.0;   // 常态隐形，避免画面上多出一个框
+    [self addSubview:_hintView];
+
+    [self applyThemeNight:0.0];
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _hintView.frame = CGRectInset(self.bounds, 4.0, 4.0);
+}
+
+/// 描边颜色：日间深灰，夜间暖金（灯亮起来时那圈提示也跟着变暖）
+- (void)applyThemeNight:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+    _hintView.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:0.28 alpha:0.28],
+                                                 [UIColor colorWithRed:1.0 green:0.86 blue:0.55 alpha:0.34],
+                                                 night).CGColor;
+}
+
+/// 切换后呼吸两次，告诉用户"这里能点"，然后自己淡回去，不常驻
+- (void)playHint {
+    _hintView.layer.opacity = 0.0;
+    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    anim.fromValue = @0.0;
+    anim.toValue = @1.0;
+    anim.duration = 0.85;
+    anim.autoreverses = YES;
+    anim.repeatCount = 2;
+    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_hintView.layer addAnimation:anim forKey:@"nes.lamp.hint"];
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    _hintView.layer.opacity = highlighted ? 0.55 : 0.0;
+}
+
+@end
+
+#pragma mark - MenuGlassDoorView（S4 单扇玻璃门板）
+
+typedef NS_ENUM(NSInteger, MenuDoorSide) {
+    MenuDoorSideLeft = 0,
+    MenuDoorSideRight
+};
+
+#pragma mark - 批次五：液态玻璃折射核心（SDF 位移 + 边缘高光）
+
+/// 圆角矩形有符号距离：p 为相对矩形中心的偏移，half 为半宽高，r 为圆角半径。
+/// p 在矩形内部时返回负值（越小越靠中心），外部返回正值。与仓库 refractionMap.ts 里的 sdBox 同构。
+static CGFloat MenuSdRoundedBox(CGPoint p, CGSize half, CGFloat r) {
+    CGFloat qx = fabs(p.x) - MAX(half.width  - r, 0.0);
+    CGFloat qy = fabs(p.y) - MAX(half.height - r, 0.0);
+    CGFloat ax = MAX(qx, 0.0);
+    CGFloat ay = MAX(qy, 0.0);
+    return sqrt(ax * ax + ay * ay) + MIN(MAX(qx, qy), 0.0) - r;
+}
+
+static inline CGFloat MenuSmooth01(CGFloat x) {
+    if (x <= 0.0) return 0.0;
+    if (x >= 1.0) return 1.0;
+    return x * x * (3.0 - 2.0 * x);
+}
+
+static inline BOOL MenuRectNearlyEqual(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) < 0.5 &&
+           fabs(a.origin.y - b.origin.y) < 0.5 &&
+           fabs(a.size.width - b.size.width) < 0.5 &&
+           fabs(a.size.height - b.size.height) < 0.5;
+}
+
+/// contentMode = scaleAspectFill 时，图像在 viewSize 内的实际绘制矩形。
+/// 必须和 _backgroundView2 的摆放完全一致，否则折出来的像跟底图错位。
+static CGRect MenuAspectFillRect(CGSize imageSize, CGSize viewSize) {
+    if (imageSize.width <= 1.0 || imageSize.height <= 1.0 ||
+        viewSize.width <= 1.0 || viewSize.height <= 1.0) {
+        return CGRectMake(0.0, 0.0, viewSize.width, viewSize.height);
+    }
+    CGFloat k = MAX(viewSize.width / imageSize.width, viewSize.height / imageSize.height);
+    CGFloat w = imageSize.width * k;
+    CGFloat h = imageSize.height * k;
+    return CGRectMake((viewSize.width - w) * 0.5, (viewSize.height - h) * 0.5, w, h);
+}
+
+static void MenuReleasePixelBuffer(void *info, const void *data, size_t size) {
+    if (data) free((void *)data);
+}
+
+/// 把「日底图 + 夜底图按当前日夜值叠化 + 白/黑两层遮罩」合成到一块 RGBA 缓冲里。
+/// 只渲染 (originX, originY) 起始的那一小块，不重画整屏——胶囊只有 210×30pt。
+static void MenuRenderBackdrop(uint8_t *dst, size_t w, size_t h, CGFloat scale,
+                               UIImage *day, UIImage *night, CGFloat nightT,
+                               CGSize viewSize, CGFloat originX, CGFloat originY) {
+    if (!dst || w == 0 || h == 0) return;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(dst, w, h, 8, w * 4, cs,
+                                             kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    if (!ctx) {
+        CGColorSpaceRelease(cs);
+        return;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+
+    // 翻成「y 向下、左上为原点」的 UIKit 坐标，缓冲第 0 行就是视觉顶部
+    CGContextTranslateCTM(ctx, 0.0, (CGFloat)h);
+    CGContextScaleCTM(ctx, 1.0, -1.0);
+    CGContextScaleCTM(ctx, scale, scale);
+    CGContextTranslateCTM(ctx, -originX, -originY);
+
+    CGRect region = CGRectMake(originX, originY, (CGFloat)w / scale, (CGFloat)h / scale);
+
+    // 底图万一没打进包，背景实际呈现的是 backgroundView2 的米色底；这里先铺同色，
+    // 否则 calloc 出来的透明/黑色缓冲会被折进边缘，胶囊边上挂一圈脏边
+    CGContextSetRGBFillColor(ctx, 0.949, 0.937, 0.933, 1.0);
+    CGContextFillRect(ctx, region);
+
+    if (day && day.CGImage) {
+        CGContextDrawImage(ctx, MenuAspectFillRect(day.size, viewSize), day.CGImage);
+    }
+    if (night && night.CGImage && nightT > 0.002) {
+        CGContextSetAlpha(ctx, nightT);
+        CGContextDrawImage(ctx, MenuAspectFillRect(night.size, viewSize), night.CGImage);
+        CGContextSetAlpha(ctx, 1.0);
+    }
+
+    // 两层遮罩按 applyThemeNightFraction 的相位算（前 52% 只退白，后 52% 才压黑）
+    CGFloat dayPhase = MenuSmooth01(1.0 - MIN(1.0, nightT / 0.52));
+    CGFloat nightPhase = MenuSmooth01(MAX(0.0, (nightT - 0.48) / 0.52));
+    if (dayPhase > 0.001) {
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, kDayShadeAlpha * dayPhase);
+        CGContextFillRect(ctx, region);
+    }
+    if (nightPhase > 0.001) {
+        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, kNightShadeAlpha * nightPhase);
+        CGContextFillRect(ctx, region);
+    }
+
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+}
+
+/// 双线性采样，NEAREST 会把像素风的底图折出一堆硬锯齿
+static inline void MenuSampleRGBA(const uint8_t *d, size_t w, size_t h,
+                                  CGFloat x, CGFloat y, CGFloat out[3]) {
+    if (w == 0 || h == 0) {
+        out[0] = out[1] = out[2] = 0.0;
+        return;
+    }
+    if (x < 0.0) x = 0.0;
+    if (y < 0.0) y = 0.0;
+    if (x > (CGFloat)(w - 1)) x = (CGFloat)(w - 1);
+    if (y > (CGFloat)(h - 1)) y = (CGFloat)(h - 1);
+
+    size_t x0 = (size_t)floor(x);
+    size_t y0 = (size_t)floor(y);
+    size_t x1 = MIN(x0 + 1, w - 1);
+    size_t y1 = MIN(y0 + 1, h - 1);
+    CGFloat fx = x - (CGFloat)x0;
+    CGFloat fy = y - (CGFloat)y0;
+
+    for (int c = 0; c < 3; c++) {
+        CGFloat v00 = d[(y0 * w + x0) * 4 + c];
+        CGFloat v10 = d[(y0 * w + x1) * 4 + c];
+        CGFloat v01 = d[(y1 * w + x0) * 4 + c];
+        CGFloat v11 = d[(y1 * w + x1) * 4 + c];
+        CGFloat topv = v00 + (v10 - v00) * fx;
+        CGFloat botv = v01 + (v11 - v01) * fx;
+        out[c] = topv + (botv - topv) * fy;
+    }
+}
+
+/// 烘焙一块「液态玻璃」：圆形/圆角矩形边缘的 SDF 位移折射 + 内部轻微放大 + 边缘冷高光。
+/// rect 为控件在 view 坐标系里的矩形（pt）；返回图的 size 与 rect.size 一致。
+static UIImage *MenuBakeRefractionImage(UIImage *day, UIImage *night, CGFloat nightT,
+                                        CGSize viewSize, CGRect rect,
+                                        CGFloat cornerRadius, CGFloat edgeBand,
+                                        CGFloat displace, CGFloat zoom,
+                                        UIColor *tint, CGFloat tintAlpha,
+                                        CGFloat edgeAlphaMax, CGFloat interiorAlpha) {
+    if (rect.size.width < 4.0 || rect.size.height < 4.0) return nil;
+
+    const CGFloat s = kRefractionBakeScale;
+    const CGFloat padPt = edgeBand + displace + 2.0;
+
+    size_t bw = (size_t)ceil((rect.size.width  + padPt * 2.0) * s);
+    size_t bh = (size_t)ceil((rect.size.height + padPt * 2.0) * s);
+    size_t ow = (size_t)ceil(rect.size.width  * s);
+    size_t oh = (size_t)ceil(rect.size.height * s);
+    if (bw < 2 || bh < 2 || ow < 2 || oh < 2) return nil;
+
+    uint8_t *backdrop = (uint8_t *)calloc(bw * bh * 4, 1);
+    uint8_t *outBuf = (uint8_t *)calloc(ow * oh * 4, 1);
+    if (!backdrop || !outBuf) {
+        if (backdrop) free(backdrop);
+        if (outBuf) free(outBuf);
+        return nil;
+    }
+
+    CGFloat srcOriginX = rect.origin.x - padPt;
+    CGFloat srcOriginY = rect.origin.y - padPt;
+    MenuRenderBackdrop(backdrop, bw, bh, s, day, night, nightT, viewSize, srcOriginX, srcOriginY);
+
+    CGFloat tr = 1.0, tg = 1.0, tb = 1.0, ta = 0.0;
+    if (tint) {
+        CGFloat cr = 1.0, cg = 1.0, cb = 1.0, ca = 1.0;
+        if ([tint getRed:&cr green:&cg blue:&cb alpha:&ca]) {
+            tr = cr; tg = cg; tb = cb; ta = ca;
+        }
+    }
+    ta *= tintAlpha;
+
+    CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    CGSize half = CGSizeMake(rect.size.width * 0.5, rect.size.height * 0.5);
+    CGFloat r = MIN(cornerRadius, MIN(half.width, half.height));
+    const CGFloat eps = 0.4;
+
+    for (size_t oy = 0; oy < oh; oy++) {
+        for (size_t ox = 0; ox < ow; ox++) {
+            CGFloat vx = rect.origin.x + ((CGFloat)ox + 0.5) / s;
+            CGFloat vy = rect.origin.y + ((CGFloat)oy + 0.5) / s;
+            CGPoint p = CGPointMake(vx - center.x, vy - center.y);
+
+            CGFloat sd = MenuSdRoundedBox(p, half, r);
+            CGFloat inside = -sd;          // 距边缘的"向内深度"，>0 表示落在玻璃内部
+
+            // 圆角外直接透明；轮廓上留 1.4 个像素做抗锯齿（1px 在 @2x 光栅上会露出台阶）
+            CGFloat edgeAlpha = 1.0;
+            if (sd > 0.0) continue;
+            if (sd > -1.4) edgeAlpha = 1.0 + sd / 1.4;
+
+            // 指向内部的法线：取 sd 的数值梯度再反向
+            CGFloat gx = MenuSdRoundedBox(CGPointMake(p.x + eps, p.y), half, r)
+                       - MenuSdRoundedBox(CGPointMake(p.x - eps, p.y), half, r);
+            CGFloat gy = MenuSdRoundedBox(CGPointMake(p.x, p.y + eps), half, r)
+                       - MenuSdRoundedBox(CGPointMake(p.x, p.y - eps), half, r);
+            CGFloat gl = sqrt(gx * gx + gy * gy);
+            CGFloat nx = 0.0, ny = 0.0;
+            if (gl > 1e-5) {
+                nx = -gx / gl;
+                ny = -gy / gl;
+            }
+
+            // 边缘带内二次衰减：位移集中在最外圈，往里迅速归零，
+            // 于是边缘像被"压"进去、内部保持原样，正是液态玻璃那股张力
+            CGFloat fall = 1.0 - MIN(1.0, MAX(0.0, inside) / edgeBand);
+            fall *= fall;
+            CGFloat disp = displace * fall;
+
+            // 采样点 = 内部轻微放大后的点 + 沿法线朝内拉出的位移
+            CGFloat sx = center.x + p.x / zoom + nx * disp;
+            CGFloat sy = center.y + p.y / zoom + ny * disp;
+
+            CGFloat c[3];
+            MenuSampleRGBA(backdrop, bw, bh,
+                           (sx - srcOriginX) * s - 0.5,
+                           (sy - srcOriginY) * s - 0.5, c);
+
+            // 边缘 1.6pt 内补一道冷高光，玻璃才有厚度
+            CGFloat hl = 0.0;
+            if (inside < 1.6) {
+                hl = 0.20 * (1.0 - MAX(0.0, inside) / 1.6);
+            }
+
+            CGFloat glass[3];
+            CGFloat tintComp[3] = {tr, tg, tb};
+            for (int k = 0; k < 3; k++) {
+                CGFloat base = c[k] / 255.0;
+                CGFloat v = base + (tintComp[k] - base) * ta + hl;
+                if (v < 0.0) v = 0.0;
+                if (v > 1.0) v = 1.0;
+                glass[k] = v;
+            }
+
+            // 内部可调透明：药丸要它接近全透明（红色底子透出来，只留边缘那一圈折射），
+            // 搜索框要它半透（毛玻璃材质还压在上面，不能被整块盖死）
+            CGFloat bodyAlpha = interiorAlpha + (1.0 - interiorAlpha) * fall;
+            CGFloat a = edgeAlphaMax * edgeAlpha * bodyAlpha;
+            if (a < 0.0) a = 0.0;
+            if (a > 1.0) a = 1.0;
+
+            // 输出预乘 alpha，CGImage 直接吃，省得再转一次
+            size_t idx = (oy * ow + ox) * 4;
+            outBuf[idx + 0] = (uint8_t)lround(glass[0] * 255.0 * a);
+            outBuf[idx + 1] = (uint8_t)lround(glass[1] * 255.0 * a);
+            outBuf[idx + 2] = (uint8_t)lround(glass[2] * 255.0 * a);
+            outBuf[idx + 3] = (uint8_t)lround(a * 255.0);
+        }
+    }
+    free(backdrop);
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, outBuf, ow * oh * 4,
+                                                             MenuReleasePixelBuffer);
+    CGImageRef cg = NULL;
+    if (provider) {
+        cg = CGImageCreate(ow, oh, 8, 32, ow * 4, cs,
+                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
+                           provider, NULL, false, kCGRenderingIntentDefault);
+    }
+    UIImage *image = nil;
+    if (cg) {
+        image = [UIImage imageWithCGImage:cg scale:s orientation:UIImageOrientationUp];
+        CGImageRelease(cg);
+    }
+    if (provider) CGDataProviderRelease(provider);
+    CGColorSpaceRelease(cs);
+    // outBuf 的释放责任已经交给 provider 的 release 回调；只有 provider 创建失败时才在这兜底，
+    // 否则会 double free（CGImageCreate 失败时 release 回调照样会触发）
+    if (!provider && outBuf) free(outBuf);
+    return image;
+}
+
+/// S5 磨砂颗粒贴图：88×88 平铺，随机亮点/暗点，给门板表面加一层细颗粒（只算一次）
+static UIImage *MenuNoiseTile(void) {
+    static UIImage *tile = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const CGFloat s = 88.0;
+        UIGraphicsImageRenderer *renderer =
+            [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
+        tile = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            for (NSInteger i = 0; i < 1500; i++) {
+                CGFloat x = (CGFloat)arc4random_uniform((uint32_t)s);
+                CGFloat y = (CGFloat)arc4random_uniform((uint32_t)s);
+                BOOL light = (arc4random_uniform(2) == 0);
+                CGFloat a = 0.018 + (CGFloat)arc4random_uniform(100) / 100.0 * 0.042;
+                CGContextSetFillColorWithColor(c,
+                    [UIColor colorWithWhite:(light ? 1.0 : 0.0) alpha:a].CGColor);
+                CGContextFillRect(c, CGRectMake(x, y, 1.2, 1.2));
+            }
+        }];
+    });
+    return tile;
+}
+
+/// 批次八：给快照做一次高斯模糊，得到门板毛玻璃的底图。
+/// 为什么不用 UIVisualEffectView：门板是逐帧移动的全屏视图，实时光模糊会每帧重算、必掉帧；
+/// 而开门期间触摸被 _doorHost 拦死、真帧动效也已停，画面完全静止，
+/// 因此静态烘焙的模糊与原位实时模糊在观感上等价，且零逐帧开销。
+static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
+    if (!snapshot || !snapshot.CGImage) return nil;
+
+    CIImage *input = [CIImage imageWithCGImage:snapshot.CGImage];
+    if (!input) return nil;
+    CGRect extent = input.extent;
+
+    // 先 clamp 再模糊：不 clamp 的话高斯会把边缘往外吸成透明，门板四周会挂一圈白边
+    CIFilter *clamp = [CIFilter filterWithName:@"CIAffineClamp"];
+    if (!clamp) return nil;
+    [clamp setValue:input forKey:kCIInputImageKey];
+    [clamp setValue:[NSValue valueWithCGAffineTransform:CGAffineTransformIdentity]
+             forKey:@"inputTransform"];
+
+    CIFilter *blur = [CIFilter filterWithName:@"CIGaussianBlur"];
+    if (!blur) return nil;
+    [blur setValue:clamp.outputImage forKey:kCIInputImageKey];
+    [blur setValue:@(radius) forKey:kCIInputRadiusKey];
+
+    CIImage *output = [blur.outputImage imageByCroppingToRect:extent];
+    if (!output) return nil;
+
+    // CIContext 建一次就够（每次新建要几十毫秒，开门瞬间会明显卡一下）
+    static CIContext *context = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        context = [CIContext contextWithOptions:nil];
+    });
+    if (!context) return nil;
+
+    CGImageRef cg = [context createCGImage:output fromRect:extent];
+    if (!cg) return nil;
+    UIImage *image = [UIImage imageWithCGImage:cg scale:snapshot.scale
+                                    orientation:UIImageOrientationUp];
+    CGImageRelease(cg);
+    return image;
+}
+
+@interface MenuGlassDoorView : UIView
+@property (nonatomic, assign) MenuDoorSide side;
+@property (nonatomic, strong) CAGradientLayer *baseLayer;
+@property (nonatomic, strong) CAGradientLayer *sheenLayer;
+@property (nonatomic, strong) CAGradientLayer *seamShadeLayer;
+@property (nonatomic, strong) CAGradientLayer *tintLayer;      // S5 底部深红压色
+@property (nonatomic, strong) CAGradientLayer *scrimLayer;     // S5 整面轻微暗角，压住底图透色
+@property (nonatomic, strong) UIImageView *noiseView;          // S5 磨砂颗粒
+@property (nonatomic, strong) UIView *accentBar;               // S5 NES 红色装饰条
+@property (nonatomic, strong) UIView *edgeLine;                // S5 门板内高光边
+@property (nonatomic, strong) UIView *handleView;
+/// 批次八：毛玻璃底层——门后场景的烘焙模糊图。
+/// 图按「世界坐标」贴：门板在屏幕上滑到哪，就从整屏模糊图里裁出对应那一块，
+/// 于是透过门看到的背景是固定不动的，只有门在动，正是真玻璃的手感。
+@property (nonatomic, strong) UIImageView *blurView;
+- (instancetype)initWithSide:(MenuDoorSide)side;
+/// 开门前把烘焙好的整屏模糊图交给门板；hostSize 是全屏（_doorHost）尺寸
+- (void)applyBackdropImage:(UIImage *)image hostSize:(CGSize)hostSize;
+/// 门板 frame 变化后必须手动同步（只改 origin 不会触发 layoutSubviews）
+- (void)syncBackdropLayout;
+@end
+
+@implementation MenuGlassDoorView {
+    CGSize _backdropHostSize;     // 全屏尺寸，用于把模糊图铺成「世界坐标」
+}
+
+- (instancetype)initWithSide:(MenuDoorSide)side {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+
+    _side = side;
+    // 批次八：上面那次「压满」过头了——门板变成完全不透明的实心白板，用户要求必须恢复毛玻璃。
+    // 改回半透明体系：底色只留一层乳白薄雾，真正的模糊交给 blurView 的烘焙底图，
+    // 透过门能看见门后游戏库被模糊掉的轮廓，同时门板整体仍是一块完整的玻璃。
+    self.backgroundColor = [UIColor colorWithWhite:0.945 alpha:0.24];
+    self.clipsToBounds = YES;
+
+    // 批次八：毛玻璃底层最先加，保证它压在所有装饰层之下（subview 顺序即绘制顺序）
+    _blurView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _blurView.contentMode = UIViewContentModeScaleAspectFill;
+    _blurView.clipsToBounds = YES;
+    _blurView.userInteractionEnabled = NO;
+    _blurView.backgroundColor = [UIColor clearColor];
+    [self addSubview:_blurView];
+
+
+    // 竖向渐变：上更亮下略沉，模拟厚玻璃受光（批次八：三层全部降到半透明，才透得出后面的模糊底图）
+    _baseLayer = [CAGradientLayer layer];
+    _baseLayer.colors = @[(__bridge id)[UIColor colorWithWhite:0.995 alpha:0.38].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:0.925 alpha:0.26].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:0.968 alpha:0.34].CGColor];
+    _baseLayer.locations = @[@0.0, @0.58, @1.0];
+    _baseLayer.startPoint = CGPointMake(0.0, 0.0);
+    _baseLayer.endPoint = CGPointMake(0.0, 1.0);
+    [self.layer addSublayer:_baseLayer];
+
+    // 斜向反光：弱化，只留一道掠过面
+    _sheenLayer = [CAGradientLayer layer];
+    _sheenLayer.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+                           (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    _sheenLayer.startPoint = CGPointMake(0.0, 0.0);
+    _sheenLayer.endPoint = CGPointMake(0.65, 1.0);
+    [self.layer addSublayer:_sheenLayer];
+
+    // S5 底部深红压色：让门板有 NES 主题体积感，不是一张白纸
+    _tintLayer = [CAGradientLayer layer];
+    _tintLayer.colors = @[(__bridge id)[MenuAccentRed() colorWithAlphaComponent:0.0].CGColor,
+                          (__bridge id)[MenuDeepRed() colorWithAlphaComponent:0.12].CGColor];
+    _tintLayer.locations = @[@0.52, @1.0];
+    _tintLayer.startPoint = CGPointMake(0.0, 0.0);
+    _tintLayer.endPoint = CGPointMake(0.0, 1.0);
+    [self.layer addSublayer:_tintLayer];
+
+    // S5 磨砂颗粒
+    _noiseView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _noiseView.image = MenuNoiseTile();
+    _noiseView.contentMode = UIViewContentModeScaleAspectFill;
+    _noiseView.alpha = 0.45;   // 批次八：0.85 会把下面的模糊底图整个糊死，降到 0.45 只留表面质感
+    _noiseView.userInteractionEnabled = NO;
+    [self addSubview:_noiseView];
+
+    // 中缝侧阴影
+    _seamShadeLayer = [CAGradientLayer layer];
+    _seamShadeLayer.colors = @[(__bridge id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
+                               (__bridge id)[UIColor colorWithWhite:0.0 alpha:0.12].CGColor];
+    _seamShadeLayer.startPoint = CGPointMake(0.0, 0.0);
+    _seamShadeLayer.endPoint = CGPointMake(1.0, 0.0);
+    [self.layer addSublayer:_seamShadeLayer];
+
+    // S5 NES 红色装饰条：贴中缝竖通到底，开关门时能看到一道路径
+    _accentBar = [[UIView alloc] initWithFrame:CGRectZero];
+    _accentBar.backgroundColor = MenuAccentRed();
+    _accentBar.userInteractionEnabled = NO;
+    [self addSubview:_accentBar];
+
+    // S5 门板内高光边：勾出厚度
+    _edgeLine = [[UIView alloc] initWithFrame:CGRectZero];
+    _edgeLine.backgroundColor = [UIColor clearColor];
+    _edgeLine.layer.borderWidth = 1.0;
+    _edgeLine.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.92].CGColor;
+    _edgeLine.userInteractionEnabled = NO;
+    [self addSubview:_edgeLine];
+
+    // 门把手：竖向圆角条，靠中缝一侧
+    _handleView = [[UIView alloc] initWithFrame:CGRectZero];
+    _handleView.backgroundColor = [UIColor colorWithWhite:0.62 alpha:0.55];
+    _handleView.layer.cornerRadius = 3.0;
+    _handleView.layer.borderWidth = 1.0;
+    _handleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.60].CGColor;
+    _handleView.userInteractionEnabled = NO;
+    [self addSubview:_handleView];
+
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _baseLayer.frame = self.bounds;
+    _tintLayer.frame = self.bounds;
+    _sheenLayer.frame = CGRectMake(-floor(W * 0.10), 0.0, floor(W * 1.20), H);
+    CGFloat seamW = MIN(46.0, W * 0.34);
+    if (_side == MenuDoorSideLeft) {
+        _seamShadeLayer.frame = CGRectMake(W - seamW, 0.0, seamW, H);
+        _seamShadeLayer.startPoint = CGPointMake(0.0, 0.0);
+        _seamShadeLayer.endPoint = CGPointMake(1.0, 0.0);
+    } else {
+        _seamShadeLayer.frame = CGRectMake(0.0, 0.0, seamW, H);
+        _seamShadeLayer.startPoint = CGPointMake(1.0, 0.0);
+        _seamShadeLayer.endPoint = CGPointMake(0.0, 0.0);
+    }
+    [CATransaction commit];
+
+    _noiseView.frame = self.bounds;
+    _edgeLine.frame = self.bounds;
+    [self syncBackdropLayout];
+
+    CGFloat accentH = floor(H * 0.64);
+    CGFloat accentY = floor((H - accentH) * 0.5);
+    if (_side == MenuDoorSideLeft) {
+        _accentBar.frame = CGRectMake(W - 12.0, accentY, 3.0, accentH);
+    } else {
+        _accentBar.frame = CGRectMake(9.0, accentY, 3.0, accentH);
+    }
+
+    CGFloat handleH = MIN(72.0, H * 0.16);
+    CGFloat handleY = floor((H - handleH) * 0.5);
+    if (_side == MenuDoorSideLeft) {
+        _handleView.frame = CGRectMake(W - 26.0, handleY, 6.0, handleH);
+    } else {
+        _handleView.frame = CGRectMake(20.0, handleY, 6.0, handleH);
+    }
+}
+
+#pragma mark - 批次八：毛玻璃底图
+
+- (void)applyBackdropImage:(UIImage *)image hostSize:(CGSize)hostSize {
+    _backdropHostSize = hostSize;
+    _blurView.image = image;
+    [self syncBackdropLayout];
+}
+
+/// 让模糊图在「全屏坐标系」里固定：门板自己的原点在屏幕 (x, y)，
+/// 那张全屏大小的图就得往反方向挪 (-x, -y)，再被 clipsToBounds 裁出本门覆盖的那一块。
+/// 只改 frame.origin 不会触发 layoutSubviews，所以每次移动门板都要手动调这里。
+- (void)syncBackdropLayout {
+    if (!_blurView) return;
+
+    CGFloat hostW = _backdropHostSize.width  > 1.0 ? _backdropHostSize.width  : CGRectGetWidth(self.bounds);
+    CGFloat hostH = _backdropHostSize.height > 1.0 ? _backdropHostSize.height : CGRectGetHeight(self.bounds);
+    CGRect f = self.frame;
+    CGRect target = CGRectMake(-f.origin.x, -f.origin.y, hostW, hostH);
+    if (!CGRectEqualToRect(_blurView.frame, target)) {
+        _blurView.frame = target;
+    }
+}
+
+@end
+
+#pragma mark - MenuViewController
+
+@interface MenuViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
+                                  PlayViewControllerDelegate, UITextFieldDelegate>
+
+@property (nonatomic, strong) UIImageView *backgroundView2;
+@property (nonatomic, strong) UIView *topBar;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+
+@property (nonatomic, strong) UIVisualEffectView *searchFieldHost;
+@property (nonatomic, strong) UIImageView *searchIconView;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) CAGradientLayer *searchSheenLayer;   // 液面高光
+@property (nonatomic, strong) CAShapeLayer *searchRimLayer;        // 胶囊描边
+
+@property (nonatomic, strong) UIView *pageContainer;
+@property (nonatomic, strong) NSMutableArray *pageViews;          // 四页，未创建时为 NSNull
+@property (nonatomic, strong) UICollectionView *collectionView;
+@property (nonatomic, strong) MenuEmptyStateView *searchEmptyView;
+
+// 收藏框架：id -> 下标索引（收藏页反查游戏用），随 loadGameIndex 一起重建
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *gameIndexById;
+
+- (void)handleLibraryLongPress:(UILongPressGestureRecognizer *)gesture;
+- (void)refreshFavoritesPageAnimated:(BOOL)animated;
+- (void)handleBulkUnfavoriteWithIdentifiers:(NSArray<NSString *> *)idents;
+- (void)presentClearVisitsConfirmForIdentifiers:(NSArray<NSString *> *)identifiers totalCount:(NSInteger)totalCount;
+- (void)commitClearVisitRecords:(NSArray<NSString *> *)identifiers clearAll:(BOOL)clearAll;
+- (void)refreshFavoriteMarks;
+- (void)quickLoadStateForIdentifier:(NSString *)identifier;
+- (void)toggleFavoriteForIdentifier:(NSString *)identifier sourceCell:(GameCell *)cell;
+- (void)flyCardToFavoritesTabFromCell:(GameCell *)cell;
+- (void)openGameWithIdentifier:(NSString *)identifier;
+- (void)handleUnfavoriteRequest:(NSString *)identifier;
+- (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier;
+- (void)launchGameAtIndex:(NSUInteger)gameIndex pendingStatePath:(NSString *)statePath;
+
+@property (nonatomic, strong) UIView *tabBarHost;
+@property (nonatomic, strong) UIVisualEffectView *tabBar;
+@property (nonatomic, strong) UIView *tabVeil;
+@property (nonatomic, strong) NSMutableArray<MenuTabItem *> *tabItems;
+
+@property (nonatomic, assign) MenuTabIndex selectedTab;
+
+@property (nonatomic, strong) NSArray<NSDictionary *> *games;
+@property (nonatomic, strong) NSString *romDirectory;
+
+// S3b 搜索
+@property (nonatomic, strong) NESSearchIndex *searchIndex;
+@property (nonatomic, strong) NSArray<NSNumber *> *displayGames;   // nil 表示展示全量
+@property (nonatomic, assign) BOOL searching;
+
+// S4 玻璃门
+@property (nonatomic, strong) UIView *doorHost;
+@property (nonatomic, strong) MenuGlassDoorView *doorLeft;
+@property (nonatomic, strong) MenuGlassDoorView *doorRight;
+@property (nonatomic, strong) CADisplayLink *doorLink;
+@property (nonatomic, assign) CFTimeInterval doorStartTime;
+@property (nonatomic, assign) CGFloat doorProgress;
+// S5：不再用 NSUserDefaults 持久标记，改成「本次进入前台是否已播」的会话内标记。
+// 冷启动播一次、后台切回再播一次，菜单内部（进游戏返回、切标签）不播。
+@property (nonatomic, assign) BOOL doorPlayedInForeground;
+@property (nonatomic, strong) NSTimer *doorWatchdog;
+
+// 批次三：日夜主题（灯）
+@property (nonatomic, strong) UIImageView *nightImageView;   // 夜间整屏底图，叠在日间底图之上做交叉淡化
+@property (nonatomic, strong) UIView *dayShadeView;          // 日间白 55% 遮罩
+@property (nonatomic, strong) UIView *nightShadeView;        // 夜间黑 45% 遮罩
+@property (nonatomic, strong) MenuLampControl *lampControl;  // 灯 = 开关，无额外按钮
+@property (nonatomic, assign) CGFloat themeNight;            // 0 日间 … 1 夜间（过渡中取中间值）
+@property (nonatomic, assign) BOOL themeIsNight;             // 目标状态（用户意图）
+@property (nonatomic, assign) BOOL themeAnimating;           // 渐变进行中，期间点灯直接丢弃
+@property (nonatomic, strong) CADisplayLink *themeLink;
+@property (nonatomic, assign) CFTimeInterval themeAnimStart;
+@property (nonatomic, assign) CGFloat themeAnimFrom;
+@property (nonatomic, assign) CGFloat themeTarget;
+@property (nonatomic, assign) CFTimeInterval lastLampTapTime;
+@property (nonatomic, assign) BOOL themeMaterialNight;       // 当前毛玻璃材质是深色还是浅色
+@property (nonatomic, assign) BOOL themeCardNight;           // 卡片配色已落到夜间态
+
+// 批次四：搜索胶囊避让灯架
+@property (nonatomic, assign) BOOL searchStacked;            // YES = 灯架横跨太宽，胶囊整体下移到灯架下方
+
+// 批次五：液态玻璃折射（路线 B 最小验证）。只给搜索胶囊与标签栏药丸两处，灯不做
+@property (nonatomic, strong) UIImageView *searchRefractionView;  // 搜索胶囊的折射层（压在模糊之上、白纱之下）
+@property (nonatomic, assign) CGRect searchBakedRect;             // 上次烘焙用的胶囊矩形（view 坐标）
+@property (nonatomic, assign) CGFloat searchBakedNight;           // 上次烘焙用的日夜值
+
+// 批次六（C 方案）：全库唯一的动效时基。所有可见卡片共用同一个 CADisplayLink，
+// 相位都从同一 t 算出来；绝不每卡起 NSTimer（24 张卡各跑计时器会互相错位还烧 CPU）
+@property (nonatomic, strong) CADisplayLink *frameLink;
+@property (nonatomic, assign) CFTimeInterval frameEpoch;
+@property (nonatomic, assign) CFTimeInterval frameSettleAt;   // >0 = 正在等停稳 150ms
+@property (nonatomic, assign) BOOL frameScrolling;            // 滚动/惯性中一律不起播
+@property (nonatomic, assign) BOOL frameEffectsAllowed;       // 门动画、进游戏、后台时关掉
+
+// 私有方法前置声明（调用点多在定义之前）
+- (void)setupBackground;
+- (UIImage *)loadBackgroundImage;
+- (UIImage *)loadThemeImageNamed:(NSString *)name;
+- (void)loadGameIndex;
+- (void)setupTopBar;
+- (void)refreshSubtitleText;
+- (void)setupSearchBar;
+// 批次五：折射烘焙入口（几何或日夜变了才真的重算，其余情况直接返回）
+- (void)refreshGlassRefractionForce:(BOOL)force;
+- (void)refreshSearchRefractionForce:(BOOL)force;
+- (void)refreshTabRefractionForce:(BOOL)force;
+- (UIImage *)glassDayImage;
+- (UIImage *)glassNightImage;
+- (void)searchFieldEditingChanged:(UITextField *)field;
+- (void)handleSearchActionTap:(UIButton *)sender;
+- (void)performSearchWithKeyword:(NSString *)keyword;
+- (void)applySearchingState:(BOOL)searching;
+- (void)endSearchingAndRestoreTabs;
+- (void)setupPageContainer;
+- (UIView *)pageViewForTab:(MenuTabIndex)tab;
+- (void)setupCollectionView;
+- (void)setupSearchEmptyState;
+- (void)layoutGridItemSize;
+- (void)setupTabBar;
+- (void)handleTabItemTap:(MenuTabItem *)sender;
+- (void)selectTab:(MenuTabIndex)tab;
+- (void)playGlassDoorIfNeeded;
+- (void)playGlassDoorForForegroundEntry;
+- (void)handleAppDidBecomeActive:(NSNotification *)note;
+- (void)handleDoorWatchdog:(NSTimer *)timer;
+- (void)startGlassDoorAnimation;
+- (void)handleGlassDoorTick:(CADisplayLink *)link;
+- (void)layoutGlassDoorsWithProgress:(CGFloat)p;
+- (void)finishGlassDoorAnimation;
+- (void)stopGlassDoorAnimation;
+- (UIImage *)bakeGlassDoorBackdrop;   // 批次八：烘毛玻璃底图
+// 批次三：日夜主题
+- (void)setupThemeSystem;
+- (void)layoutThemeLayers;
+- (CGRect)lampRectInView;
+- (CGRect)rawLampRectInBounds:(CGRect)bounds;
+- (void)handleLampTouch;
+- (void)startThemeTransitionToNight:(BOOL)night;
+- (void)handleThemeTick:(CADisplayLink *)link;
+- (void)finishThemeTransition;
+- (void)applyThemeNightFraction:(CGFloat)night;
+- (void)applyChromeThemeNight:(CGFloat)night;
+- (void)syncThemeMaterialsIfNeeded;
+// 批次六：真帧动效驱动
+- (void)startFrameEffectsDriver;
+- (void)stopFrameEffectsDriver;
+- (void)scheduleFrameResume;
+- (void)pauseFrameEffects;
+- (void)resumeFrameEffects;
+- (void)handleFrameTick:(CADisplayLink *)link;
+- (void)refreshVisibleCellsThemeAnimated:(BOOL)animated;
+- (void)applyThemeToAllPageViews;
+
+@end
+
+@implementation MenuViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor blackColor];
+
+    _selectedTab = MenuTabIndexLibrary;
+    _pageViews = [NSMutableArray arrayWithCapacity:MenuTabIndexCount];
+    for (NSUInteger i = 0; i < (NSUInteger)MenuTabIndexCount; i++) {
+        [_pageViews addObject:[NSNull null]];
+    }
+
+    [self setupBackground];
+    [self loadGameIndex];
+    [self setupTopBar];
+    [self setupSearchBar];
+    [self setupPageContainer];
+    [self setupCollectionView];
+    [self setupSearchEmptyState];
+    [self setupTabBar];
+    [self selectTab:MenuTabIndexLibrary];
+    // 批次三：日夜主题最后装。遮罩在背景之上、UI 之下，灯压在最上层，
+    // 这样四页共用同一套背景与灯，换页不重建、不会出现某一页还是旧主题。
+    [self setupThemeSystem];
+
+    // S5：监听「回到活跃」。冷启动与后台切回都会走这里，菜单内部跳转不会，
+    // 正好承担「每次都播、但只在真正重新进入时播」的判定。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleAppDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self startFrameEffectsDriver];
+    [self playGlassDoorIfNeeded];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self stopGlassDoorAnimation];
+    [self stopFrameEffectsDriver];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_frameLink invalidate];
+    _frameLink = nil;
+    [_doorWatchdog invalidate];
+    _doorWatchdog = nil;
+    [_doorLink invalidate];
+    _doorLink = nil;
+    [_themeLink invalidate];
+    _themeLink = nil;
+}
+
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)shouldAutorotate { return NO; }
+
+#pragma mark - 背景
+
+- (void)setupBackground {
+    _backgroundView2 = [[UIImageView alloc] initWithFrame:self.view.bounds];
+    _backgroundView2.contentMode = UIViewContentModeScaleAspectFill;
+    _backgroundView2.clipsToBounds = YES;
+    _backgroundView2.backgroundColor = [UIColor colorWithRed:0.949 green:0.937 blue:0.933 alpha:1.0];
+    _backgroundView2.image = [self loadBackgroundImage];
+    _backgroundView2.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_backgroundView2];
+
+    // 批次三：夜间整屏底图叠在日间之上，靠 alpha 做交叉淡化；两张都是 3840×1600，
+    // 用同一套 ScaleAspectFill 规则裁切，灯的位置天然对齐，不需要单独摆放灯具。
+    UIImage *nightImage = [self loadThemeImageNamed:@"menu_bg_night"];
+    if (nightImage) {
+        _nightImageView = [[UIImageView alloc] initWithFrame:self.view.bounds];
+        _nightImageView.contentMode = UIViewContentModeScaleAspectFill;
+        _nightImageView.clipsToBounds = YES;
+        _nightImageView.image = nightImage;
+        _nightImageView.alpha = 0.0;
+        _nightImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.view addSubview:_nightImageView];
+    }
+
+    // 遮罩：日间白 55% 把孔洞压亮，夜间黑 45% 把孔洞压暗，文字都落在玻璃卡片上。
+    // 两层分开建，过渡时错开相位（白先退、黑后进），中间不会糊成一片灰。
+    _dayShadeView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _dayShadeView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:1.0];
+    _dayShadeView.userInteractionEnabled = NO;
+    _dayShadeView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_dayShadeView];
+
+    _nightShadeView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _nightShadeView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:1.0];
+    _nightShadeView.userInteractionEnabled = NO;
+    _nightShadeView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_nightShadeView];
+}
+
+/// 主题专用底图读取：先查 asset catalog，再查 bundle 根目录（png / jpg 双口径，
+/// 图上屏后按 @3x 2532×1170 呈现，3072 宽的 JPEG 足够且比 PNG 省约 5MB 包体）
+- (UIImage *)loadThemeImageNamed:(NSString *)name {
+    UIImage *img = [UIImage imageNamed:name];
+    if (img) return img;
+    NSArray<NSString *> *exts = @[@"png", @"jpg", @"jpeg"];
+    for (NSString *ext in exts) {
+        NSString *path = [[NSBundle mainBundle] pathForResource:name ofType:ext];
+        if (!path) continue;
+        img = [UIImage imageWithContentsOfFile:path];
+        if (img) return img;
+    }
+    NSLog(@"[菜单] 未找到主题底图 %@（已试 png/jpg/jpeg）", name);
+    return nil;
+}
+
+/// 新底图优先，缺失时逐级回退，保证任何一张资源在包内都能用
+- (UIImage *)loadBackgroundImage {
+    NSArray<NSString *> *names = @[@"menu_bg_day", @"menu_bg_pegboard", @"menu_bg", @"menu_bg_raw"];
+    NSArray<NSString *> *exts = @[@"png", @"jpg", @"jpeg"];
+    for (NSString *name in names) {
+        UIImage *img = [UIImage imageNamed:name];
+        if (img) return img;
+        for (NSString *ext in exts) {
+            NSString *path = [[NSBundle mainBundle] pathForResource:name ofType:ext];
+            if (!path) continue;
+            img = [UIImage imageWithContentsOfFile:path];
+            if (img) return img;
+        }
+    }
+    NSLog(@"[菜单] 未找到任何背景图资源");
+    return nil;
+}
+
+#pragma mark - 索引
+
+- (void)loadGameIndex {
+    NSString *jsonPath = [[NSBundle mainBundle] pathForResource:@"roms" ofType:@"json" inDirectory:@"roms"];
+    if (!jsonPath) {
+        jsonPath = [[NSBundle mainBundle] pathForResource:@"roms" ofType:@"json"];
+    }
+    if (!jsonPath) {
+        NSLog(@"[菜单] 未找到 roms.json");
+        _games = @[];
+        _romDirectory = @"";
+        _searchIndex = [[NESSearchIndex alloc] initWithGames:@[]];
+        return;
+    }
+
+    _romDirectory = [jsonPath stringByDeletingLastPathComponent];
+
+    NSData *data = [NSData dataWithContentsOfFile:jsonPath];
+    NSDictionary *root = nil;
+    if (data) {
+        root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    }
+    NSArray *list = [root isKindOfClass:[NSDictionary class]] ? root[@"games"] : nil;
+    if (![list isKindOfClass:[NSArray class]]) list = @[];
+    _games = list;
+
+    // S3b：一次建索引，搜索时不再碰磁盘
+    _searchIndex = [[NESSearchIndex alloc] initWithGames:_games];
+
+    // 收藏 / 访问记录都按 id 存，这里建一张 id -> 下标 的表，收藏页 O(1) 反查
+    _gameIndexById = [NSMutableDictionary dictionaryWithCapacity:_games.count];
+    NSMutableSet *validIdentifiers = [NSMutableSet setWithCapacity:_games.count];
+    for (NSUInteger i = 0; i < _games.count; i++) {
+        NSDictionary *g = _games[i];
+        if (![g isKindOfClass:[NSDictionary class]]) continue;
+        id ident = g[@"id"];
+        if (![ident isKindOfClass:[NSString class]] || ((NSString *)ident).length == 0) continue;
+        _gameIndexById[(NSString *)ident] = @(i);
+        [validIdentifiers addObject:(NSString *)ident];
+    }
+    // 库变过之后，把已经不存在的收藏与访问记录静默清掉，避免收藏页出现幽灵条目
+    [[NESGameArchiveStore sharedStore] pruneWithValidIdentifiers:validIdentifiers];
+    NSLog(@"[菜单] 载入 %lu 款游戏，搜索索引 %lu 条", (unsigned long)_games.count,
+          (unsigned long)_searchIndex.count);
+}
+
+#pragma mark - 顶栏
+
+- (void)setupTopBar {
+    _topBar = [[UIView alloc] initWithFrame:CGRectZero];
+    _topBar.backgroundColor = [UIColor clearColor];
+    [self.view addSubview:_topBar];
+
+    // 批次二：左上角「红白机合集」文字已按需求删除，位置空出来留给后续 logo。
+    // _titleLabel 保留为占位容器（字号/颜色不动），日后把 logo 图塞进来即可，
+    // 不需要再动布局；副标题仍走 _subtitleLabel。
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = @"";
+    _titleLabel.textColor = MenuDeepRed();
+    _titleLabel.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold];
+    _titleLabel.backgroundColor = [UIColor clearColor];
+    _titleLabel.hidden = YES;
+    [_topBar addSubview:_titleLabel];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _subtitleLabel.textColor = [MenuAccentRed() colorWithAlphaComponent:0.88];
+    _subtitleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+    _subtitleLabel.backgroundColor = [UIColor clearColor];
+    [_topBar addSubview:_subtitleLabel];
+
+    [self refreshSubtitleText];
+}
+
+- (void)refreshSubtitleText {
+    if (_searching) {
+        // S5：搜索态不再显示「输入关键词开始搜索」这类引导小字，
+        // 未输入时副标题直接留空，画面中间更干净。
+        if (!_displayGames) {
+            _subtitleLabel.text = @"";
+        } else if (_displayGames.count == 0) {
+            _subtitleLabel.text = @"没有匹配的游戏";
+        } else {
+            _subtitleLabel.text = [NSString stringWithFormat:@"命中 %lu 款 · 共 %lu 款",
+                                   (unsigned long)_displayGames.count, (unsigned long)_games.count];
+        }
+        return;
+    }
+    _subtitleLabel.text = [NSString stringWithFormat:@"NES 经典合集 · 共 %lu 款", (unsigned long)_games.count];
+}
+
+#pragma mark - 搜索栏（真玻璃）
+
+- (void)setupSearchBar {
+    UIBlurEffect *effect = nil;
+    if (@available(iOS 13.0, *)) {
+        // S5：UltraThin 比 Thin 更薄，透出更多底图，才是液态玻璃的透感
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+    } else {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
+    }
+
+    _searchFieldHost = [[UIVisualEffectView alloc] initWithEffect:effect];
+    _searchFieldHost.layer.masksToBounds = YES;
+    _searchFieldHost.layer.borderWidth = 0.0;   // 描边交给 rimLayer，才能做出上亮下暗的厚边
+    [_topBar addSubview:_searchFieldHost];
+
+    // S5：iOS 26 的 Liquid Glass 是系统材质，iOS 18 无对应 API，这里自绘逼近：
+    // 极淡底衬 + 超薄毛玻璃 + 顶亮底暗的液面高光 + 1pt 半透描边 + 胶囊圆角。
+    UIView *veil = [[UIView alloc] initWithFrame:CGRectZero];
+    veil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    veil.userInteractionEnabled = NO;
+    veil.tag = 9101;
+    [_searchFieldHost.contentView addSubview:veil];
+
+    _searchSheenLayer = [CAGradientLayer layer];
+    _searchSheenLayer.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+                                 (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.04].CGColor,
+                                 (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
+                                 (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.13].CGColor];
+    _searchSheenLayer.locations = @[@0.0, @0.30, @0.74, @1.0];
+    _searchSheenLayer.startPoint = CGPointMake(0.0, 0.0);
+    _searchSheenLayer.endPoint = CGPointMake(0.0, 1.0);
+    [_searchFieldHost.contentView.layer addSublayer:_searchSheenLayer];
+
+    _searchRimLayer = [CAShapeLayer layer];
+    _searchRimLayer.fillColor = [UIColor clearColor].CGColor;
+    _searchRimLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.58].CGColor;
+    _searchRimLayer.lineWidth = 1.0;
+    [_searchFieldHost.contentView.layer addSublayer:_searchRimLayer];
+
+    _searchIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _searchIconView.image = [MenuMagnifierImage(12.0, MenuDeepRed())
+                             imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    _searchIconView.contentMode = UIViewContentModeCenter;
+    _searchIconView.userInteractionEnabled = NO;
+    [_searchFieldHost.contentView addSubview:_searchIconView];
+
+    _searchField = [[UITextField alloc] initWithFrame:CGRectZero];
+    _searchField.delegate = self;
+    _searchField.backgroundColor = [UIColor clearColor];
+    _searchField.borderStyle = UITextBorderStyleNone;
+    _searchField.returnKeyType = UIReturnKeySearch;
+    _searchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    _searchField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    _searchField.textColor = MenuDeepRed();
+    _searchField.tintColor = MenuAccentRed();
+    _searchField.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+    _searchField.attributedPlaceholder = [[NSAttributedString alloc]
+        initWithString:@"找游戏"
+            attributes:@{NSForegroundColorAttributeName: [MenuDeepRed() colorWithAlphaComponent:0.55],
+                         NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular]}];
+    [_searchField addTarget:self action:@selector(searchFieldEditingChanged:)
+           forControlEvents:UIControlEventEditingChanged];
+    [_searchFieldHost.contentView addSubview:_searchField];
+
+    // 批次五：折射层压到 contentView 最底层——模糊之上、白纱与胶囊描边之下，
+    // 这样它只负责"透过玻璃看底图"，不会盖掉白纱提亮和 rim 边线
+    _searchRefractionView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _searchRefractionView.contentMode = UIViewContentModeScaleToFill;
+    _searchRefractionView.userInteractionEnabled = NO;
+    _searchRefractionView.hidden = YES;
+    [_searchFieldHost.contentView insertSubview:_searchRefractionView atIndex:0];
+
+    // S5：右侧红色圆形按钮按反馈删除，取消搜索改由输入框清除按钮与键盘回车承担
+}
+
+- (void)searchFieldEditingChanged:(UITextField *)field {
+    if (!_searching) {
+        [self applySearchingState:YES];
+    }
+    [self performSearchWithKeyword:field.text];
+}
+
+- (void)handleSearchActionTap:(UIButton *)sender {
+    // S5 起右侧红圆按钮已删除，此方法不再有控件入口，仅作兼容保留：
+    // 搜索态下等价于「结束搜索」，非搜索态等价于「进入搜索」。
+    if (_searching) {
+        [_searchField resignFirstResponder];
+        [self endSearchingAndRestoreTabs];
+        return;
+    }
+    [_searchField becomeFirstResponder];
+    [self applySearchingState:YES];
+}
+
+/// 批次二修复：结束搜索的唯一出口。
+/// S5 删掉右侧红按钮后，旧的退出分支（handleSearchActionTap:）成了死代码，
+/// 回车与清除按钮都只做了各自的小动作，从不调 applySearchingState:NO，
+/// 于是 _searching 卡在 YES、_tabBarHost 停在 alpha 0 且 hidden，
+/// 游戏库/存档/收藏/设置这排标签就再也唤不起来了。所有退出路径统一走这里。
+- (void)endSearchingAndRestoreTabs {
+    _searchField.text = @"";
+    _displayGames = nil;
+    _searchEmptyView.hidden = YES;
+
+    if (_searching) {
+        [self applySearchingState:NO];
+        return;
+    }
+
+    // 标记已是 NO 的情况：仍要重申一次标签栏可见，修复可能已存在的隐藏残留
+    _tabBarHost.hidden = NO;
+    _tabBarHost.alpha = 1.0;
+    [self refreshSubtitleText];
+    [_collectionView reloadData];
+    [self.view setNeedsLayout];
+}
+
+#pragma mark - 搜索执行
+
+- (void)performSearchWithKeyword:(NSString *)keyword {
+    NSString *q = [keyword stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    if (q.length == 0) {
+        _displayGames = nil;
+        _searchEmptyView.hidden = YES;
+    } else {
+        NSArray<NSNumber *> *hits = [_searchIndex searchGameIndicesWithKeyword:q];
+        _displayGames = hits;
+        _searchEmptyView.hidden = (hits.count > 0);
+    }
+
+    [self refreshSubtitleText];
+    [_collectionView reloadData];
+    if (_collectionView.contentOffset.y > 0.0) {
+        [_collectionView setContentOffset:CGPointZero animated:NO];
+    }
+}
+
+/// 搜索态：隐藏底部标签栏，列表区向下延伸；退出后完整恢复
+- (void)applySearchingState:(BOOL)searching {
+    if (_searching == searching) return;
+    _searching = searching;
+
+    // S5：按钮已删除，聚焦态只靠描边和底衬提亮表达，避免玻璃片上出现硬色块。
+    // 批次三：具体色值统一交给 applyChromeThemeNight: —— 聚焦提亮与日夜配色只留一个来源，
+    // 否则夜间搜索一次就会被这里的日间硬编码白刷回去，玻璃片上突然亮一块。
+    [self applyChromeThemeNight:_themeNight];
+
+    if (searching) {
+        _tabBarHost.hidden = NO;
+        [UIView animateWithDuration:0.20 animations:^{
+            self->_tabBarHost.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            if (self->_searching) {
+                self->_tabBarHost.hidden = YES;
+            }
+        }];
+    } else {
+        // 批次二修复：先复位 hidden 再拉 alpha，并在 completion 里兜一次，
+        // 防止搜索态那次「淡出后 hidden」的动画完成回调残留，把标签栏永久藏死。
+        _tabBarHost.hidden = NO;
+        [UIView animateWithDuration:0.20 animations:^{
+            self->_tabBarHost.alpha = 1.0;
+        } completion:^(BOOL finished) {
+            if (!self->_searching) {
+                self->_tabBarHost.hidden = NO;
+                self->_tabBarHost.alpha = 1.0;
+            }
+        }];
+        _displayGames = nil;
+        _searchEmptyView.hidden = YES;
+        [_collectionView reloadData];
+    }
+
+    [self refreshSubtitleText];
+    [self.view setNeedsLayout];
+    [UIView animateWithDuration:0.20 animations:^{
+        [self.view layoutIfNeeded];
+    }];
+}
+
+#pragma mark - 页面容器
+
+- (void)setupPageContainer {
+    _pageContainer = [[UIView alloc] initWithFrame:CGRectZero];
+    _pageContainer.backgroundColor = [UIColor clearColor];
+    _pageContainer.clipsToBounds = YES;
+    [self.view addSubview:_pageContainer];
+}
+
+/// 取页面视图，首次访问时创建后常驻，避免切页重建导致滚动位置丢失
+- (UIView *)pageViewForTab:(MenuTabIndex)tab {
+    if (tab < 0 || tab >= MenuTabIndexCount) return nil;
+
+    id cached = _pageViews[(NSUInteger)tab];
+    if ([cached isKindOfClass:[UIView class]]) {
+        return (UIView *)cached;
+    }
+
+    UIView *page = nil;
+    switch (tab) {
+        case MenuTabIndexLibrary:
+            page = [[UIView alloc] initWithFrame:CGRectZero];
+            page.backgroundColor = [UIColor clearColor];
+            [_pageContainer addSubview:page];
+            // 游戏库页承载网格，实例由 setupCollectionView 创建后挂入
+            if (_collectionView) {
+                [_collectionView removeFromSuperview];
+                _collectionView.frame = page.bounds;
+                [page addSubview:_collectionView];
+            }
+            break;
+        case MenuTabIndexSaves:
+            page = [[MenuEmptyStateView alloc] initWithHeadline:@"暂无分类"
+                                                         detail:@"游戏内保存进度后，这里会集中显示"];
+            [_pageContainer addSubview:page];
+            break;
+        case MenuTabIndexFavorites: {
+            NESFavoritesPageView *fav = [[NESFavoritesPageView alloc] initWithFrame:CGRectZero];
+            __weak typeof(self) weakSelf = self;
+            fav.onOpenIdentifier = ^(NSString *ident) {
+                [weakSelf openGameWithIdentifier:ident];
+            };
+            fav.onLongPressIdentifier = ^(NSString *ident) {
+                [weakSelf presentFavoritesLongPressMenuForIdentifier:ident];
+            };
+            // 批量取消：一次落库 + 一次刷新，避免逐款播动效把页面拖成幻灯片
+            fav.onBulkUnfavorite = ^(NSArray<NSString *> *idents) {
+                [weakSelf handleBulkUnfavoriteWithIdentifiers:idents];
+            };
+            // 批量清除：先弹玻璃确认，确认后按勾选快照动存储
+            fav.onClearVisitsRequest = ^(NSArray<NSString *> *identifiers, NSInteger totalCount) {
+                [weakSelf presentClearVisitsConfirmForIdentifiers:identifiers totalCount:totalCount];
+            };
+            [fav applyThemeNight:_themeNight];
+            page = fav;
+            [_pageContainer addSubview:page];
+            break;
+        }
+        case MenuTabIndexSettings:
+            page = [[MenuEmptyStateView alloc] initWithHeadline:@"设置"
+                                                         detail:@"即将开放"];
+            [_pageContainer addSubview:page];
+            break;
+        default:
+            break;
+    }
+
+    if (!page) return nil;
+
+    page.clipsToBounds = YES;
+    page.hidden = YES;
+    // 批次三：页面是懒建的，出生那一刻就得穿上当前的日夜配色，
+    // 否则深夜第一次切到存档页会闪一下日间白字
+    if ([page isKindOfClass:[MenuEmptyStateView class]]) {
+        [(MenuEmptyStateView *)page applyThemeNight:_themeNight];
+    }
+    _pageViews[(NSUInteger)tab] = page;
+    return page;
+}
+
+#pragma mark - 网格
+
+- (void)setupCollectionView {
+    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+    layout.minimumInteritemSpacing = kGridColumnGap;
+    layout.minimumLineSpacing = kGridRowGap;
+    layout.sectionInset = UIEdgeInsetsMake(10.0, 0.0, 28.0, 0.0);
+
+    _collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
+    _collectionView.backgroundColor = [UIColor clearColor];
+    _collectionView.dataSource = self;
+    _collectionView.delegate = self;
+    _collectionView.alwaysBounceVertical = YES;
+    _collectionView.showsVerticalScrollIndicator = YES;
+    _collectionView.indicatorStyle = UIScrollViewIndicatorStyleBlack;
+    _collectionView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    // 搁板会外扩到卡片边界外，关闭裁剪避免首末列被切
+    _collectionView.clipsToBounds = NO;
+    [_collectionView registerClass:[GameCell class] forCellWithReuseIdentifier:@"GameCell"];
+
+    // 收藏框架：卡带长按出「快速读档 / 收藏」，短按仍然是进游戏
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLibraryLongPress:)];
+    longPress.minimumPressDuration = 0.45;
+    longPress.cancelsTouchesInView = YES;
+    [_collectionView addGestureRecognizer:longPress];
+
+    // 触发游戏库页创建，把网格挂到容器内的库页上
+    [self pageViewForTab:MenuTabIndexLibrary];
+}
+
+- (void)setupSearchEmptyState {
+    _searchEmptyView = [[MenuEmptyStateView alloc] initWithHeadline:@"没有找到相关游戏"
+                                                             detail:@"换个关键词，或试试拼音首字母"];
+    UIView *libraryPage = [self pageViewForTab:MenuTabIndexLibrary];
+    _searchEmptyView.frame = libraryPage.bounds;
+    _searchEmptyView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _searchEmptyView.hidden = YES;
+    [libraryPage addSubview:_searchEmptyView];
+}
+
+- (void)layoutGridItemSize {
+    UICollectionViewFlowLayout *layout = (UICollectionViewFlowLayout *)_collectionView.collectionViewLayout;
+    if (![layout isKindOfClass:[UICollectionViewFlowLayout class]]) return;
+
+    CGFloat avail = _collectionView.bounds.size.width - layout.sectionInset.left - layout.sectionInset.right;
+    if (avail <= 0.0) return;
+
+    CGFloat gap = layout.minimumInteritemSpacing;
+    CGFloat cellW = floor((avail - gap * (CGFloat)(kGridColumns - 1)) / (CGFloat)kGridColumns);
+    CGSize target = CGSizeMake(cellW, kGridCardHeight + kGridShelfSpace);
+    if (!CGSizeEqualToSize(layout.itemSize, target)) {
+        layout.itemSize = target;
+        [layout invalidateLayout];
+    }
+}
+
+#pragma mark - 标签栏
+
+- (void)setupTabBar {
+    _tabBarHost = [[UIView alloc] initWithFrame:CGRectZero];
+    _tabBarHost.backgroundColor = [UIColor clearColor];
+    _tabBarHost.layer.shadowColor = [UIColor blackColor].CGColor;
+    _tabBarHost.layer.shadowOpacity = 0.16;
+    _tabBarHost.layer.shadowRadius = 14.0;
+    _tabBarHost.layer.shadowOffset = CGSizeMake(0.0, 4.0);
+    [self.view addSubview:_tabBarHost];
+
+    UIBlurEffect *effect = nil;
+    if (@available(iOS 13.0, *)) {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialLight];
+    } else {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
+    }
+
+    _tabBar = [[UIVisualEffectView alloc] initWithEffect:effect];
+    _tabBar.layer.cornerRadius = kTabBarCorner;
+    _tabBar.layer.masksToBounds = YES;
+    _tabBar.layer.borderWidth = 1.0;
+    _tabBar.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
+    [_tabBarHost addSubview:_tabBar];
+
+    // 白纱提亮，让白底图上的玻璃更干净
+    _tabVeil = [[UIView alloc] initWithFrame:CGRectZero];
+    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    _tabVeil.userInteractionEnabled = NO;
+    [_tabBar.contentView addSubview:_tabVeil];
+
+    // 批次八：第二项由「存档」改名为「分类」（枚举 MenuTabIndexSaves 与页面逻辑保持不变）
+    NSArray<NSString *> *titles = @[@"游戏库", @"分类", @"收藏", @"设置"];
+    _tabItems = [NSMutableArray arrayWithCapacity:titles.count];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        MenuTabItem *item = [[MenuTabItem alloc] initWithTitle:titles[i] tabIndex:(MenuTabIndex)i];
+        [item addTarget:self action:@selector(handleTabItemTap:) forControlEvents:UIControlEventTouchUpInside];
+        [_tabBar.contentView addSubview:item];
+        [_tabItems addObject:item];
+    }
+}
+
+- (void)handleTabItemTap:(MenuTabItem *)sender {
+    [self selectTab:sender.tabIndex];
+}
+
+/// 切页：只做显隐，页面实例与滚动位置保持不变
+- (void)selectTab:(MenuTabIndex)tab {
+    if (tab < 0 || tab >= MenuTabIndexCount) return;
+
+    _selectedTab = tab;
+
+    // 长按弹层不跨页存活
+    [NESCardActionMenu dismissFromView:self.view animated:NO];
+
+    // 离开收藏页就把展开 / 勾选态复位，下次进来回到双区基线
+    if (tab != MenuTabIndexFavorites) {
+        id favObj = _pageViews[(NSUInteger)MenuTabIndexFavorites];
+        if ([favObj isKindOfClass:[NESFavoritesPageView class]]) {
+            [(NESFavoritesPageView *)favObj resetTransientState];
+        }
+        [NESGlassConfirmView dismissAllFromView:self.view animated:NO];
+    }
+
+    // 每次进收藏页都按最新数据重建，收藏 / 访问记录随时是准的
+    if (tab == MenuTabIndexFavorites) {
+        [self refreshFavoritesPageAnimated:YES];
+    }
+
+    for (NSUInteger i = 0; i < (NSUInteger)MenuTabIndexCount; i++) {
+        if (i == (NSUInteger)tab) continue;
+        id page = _pageViews[i];
+        if ([page isKindOfClass:[UIView class]]) {
+            ((UIView *)page).hidden = YES;
+        }
+    }
+
+    UIView *current = [self pageViewForTab:tab];
+    if (current) {
+        current.frame = _pageContainer.bounds;
+        [_pageContainer bringSubviewToFront:current];
+        current.hidden = NO;
+    }
+
+    for (MenuTabItem *item in _tabItems) {
+        [item applySelectedState:(item.tabIndex == tab)];
+    }
+
+    // 批次五：选中药丸换了位置，折射图必须跟着重烘（旧图还压在上一个选中的那颗上）
+    [self refreshTabRefractionForce:YES];
+}
+
+#pragma mark - 布局
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+
+    UIEdgeInsets inset = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        inset = self.view.safeAreaInsets;
+    }
+
+    CGRect bounds = self.view.bounds;
+    _backgroundView2.frame = bounds;
+
+    CGFloat W = bounds.size.width;
+    CGFloat H = bounds.size.height;
+
+    CGFloat contentLeft = inset.left + kContentSideInset;
+    CGFloat contentWidth = W - inset.left - inset.right - kContentSideInset * 2.0;
+
+    _topBar.frame = CGRectMake(contentLeft,
+                               inset.top + kTopBarTopGap,
+                               contentWidth,
+                               kTopBarHeight);
+
+    // 批次四：搜索胶囊必须让开底图灯架——同一水平线上两者原来会压在一起。
+    // 先算灯架原始外框（不含任何避让，纯底图换算），再按剩余空间定胶囊宽度。
+    CGRect rawLamp = [self rawLampRectInBounds:bounds];
+    CGFloat lampRight = CGRectGetMaxX(rawLamp);
+
+    CGFloat searchH = 30.0;
+    CGFloat searchW = kSearchMaxWidth;
+    CGFloat searchY = floor((kTopBarHeight - searchH) * 0.5);
+    BOOL stacked = NO;
+
+    CGFloat availableW = (contentLeft + contentWidth) - lampRight - kSearchLampGap;
+    if (availableW >= kSearchMinWidth) {
+        // 灯架右侧还有地方：胶囊右对齐顶栏右沿，宽度吃到剩余空间为止，绝不越线
+        searchW = MIN(kSearchMaxWidth, availableW);
+    } else {
+        // 灯架几乎横到屏幕右边（iPad 4:3）：横向再怎么收也会压灯，整条胶囊下移到灯架下方
+        stacked = YES;
+        searchW = MIN(kSearchMaxWidth, contentWidth);
+        CGFloat lampBottomInBar = CGRectGetMaxY(rawLamp) + kSearchLampGap - (inset.top + kTopBarTopGap);
+        searchY = MAX(searchY, lampBottomInBar);
+    }
+    self.searchStacked = stacked;
+
+    CGFloat searchX = contentWidth - searchW;
+    _searchFieldHost.frame = CGRectMake(MAX(0.0, searchX), searchY, searchW, searchH);
+    _searchFieldHost.layer.cornerRadius = searchH * 0.5;
+
+    // 批次四：胶囊下移后会伸出 48pt 的顶栏，UIView 只在自己的 bounds 内分发触摸，
+    // 不把顶栏一起加高，下移后的胶囊看着在，手指却点不到（iPhone SE / iPad 走这条路）。
+    if (stacked) {
+        CGFloat stackedBarH = MAX(kTopBarHeight, searchY + searchH);
+        _topBar.frame = CGRectMake(contentLeft,
+                                   inset.top + kTopBarTopGap,
+                                   contentWidth,
+                                   stackedBarH);
+    }
+
+    UIView *veil = [_searchFieldHost.contentView viewWithTag:9101];
+    veil.frame = _searchFieldHost.bounds;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _searchSheenLayer.frame = _searchFieldHost.bounds;
+    // 描边路径贴边内缩 0.5pt，1pt 线宽才不会溢到圆角外面
+    CGRect rimRect = CGRectInset(_searchFieldHost.bounds, 0.5, 0.5);
+    _searchRimLayer.path = [UIBezierPath bezierPathWithRoundedRect:rimRect
+                                                      cornerRadius:(searchH * 0.5 - 0.5)].CGPath;
+    [CATransaction commit];
+
+    // 批次四：胶囊收窄后内边距同步收紧，窄屏（13/15 窄机、iPad）才不会把输入区挤没
+    BOOL narrow = (searchW < 140.0);
+    CGFloat searchIconX = narrow ? 6.0 : 10.0;
+    CGFloat searchLeftPad = narrow ? 22.0 : 26.0;
+    CGFloat searchRightPad = narrow ? 14.0 : 26.0;
+    _searchIconView.frame = CGRectMake(searchIconX, floor((searchH - 14.0) * 0.5), 14.0, 14.0);
+    _searchField.frame = CGRectMake(searchLeftPad, 0.0,
+                                    MAX(40.0, searchW - searchLeftPad - searchRightPad), searchH);
+
+    CGFloat titleMaxW = MAX(60.0, MIN(contentWidth * 0.5, _searchFieldHost.frame.origin.x - 12.0));
+    // 批次二：标题文字已删，标题位留着当 logo 容器（尺寸不变，日后放图直接用）。
+    _titleLabel.frame = CGRectMake(0.0, -3.0, 28.0, 28.0);
+    // 没有标题压着，副标题改为在顶栏内垂直居中，左上角不再空一截。
+    _subtitleLabel.frame = CGRectMake(0.0, floor((kTopBarHeight - 16.0) * 0.5), titleMaxW, 16.0);
+
+    // 标签栏：横向居中，底部让开 Home 指示条
+    CGFloat barW = MAX(280.0, W - inset.left - inset.right - kSideMargin * 2.0);
+    CGFloat barX = inset.left + kSideMargin + floor((W - inset.left - inset.right - kSideMargin * 2.0 - barW) * 0.5);
+    CGFloat barY = H - inset.bottom - kTabBarBottomGap - kTabBarHeight;
+
+    _tabBarHost.frame = CGRectMake(barX, barY, barW, kTabBarHeight);
+    _tabBarHost.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_tabBarHost.bounds
+                                                              cornerRadius:kTabBarCorner].CGPath;
+    _tabBar.frame = _tabBarHost.bounds;
+    _tabVeil.frame = _tabBar.bounds;
+
+    CGFloat itemW = floor(_tabBarHost.bounds.size.width / (CGFloat)MenuTabIndexCount);
+    for (NSUInteger i = 0; i < _tabItems.count; i++) {
+        _tabItems[i].frame = CGRectMake(itemW * (CGFloat)i, 0.0, itemW, kTabBarHeight);
+    }
+
+    // 内容区：顶栏下沿到标签栏上沿；搜索态标签栏隐藏，内容区顺势下探
+    CGFloat contentTop = inset.top + kContentTopGap;
+    if (stacked && _searchFieldHost.superview) {
+        // 胶囊下移到灯架下方时，内容区跟着让出这一行，卡片不会被胶囊压住
+        CGRect searchInView = [_searchFieldHost convertRect:_searchFieldHost.bounds toView:self.view];
+        contentTop = MAX(contentTop, CGRectGetMaxY(searchInView) + 12.0);
+    }
+    CGFloat contentBottom = _searching ? (H - inset.bottom - kContentBottomGap)
+                                       : (barY - kContentBottomGap);
+    _pageContainer.frame = CGRectMake(contentLeft,
+                                      contentTop,
+                                      contentWidth,
+                                      MAX(0.0, contentBottom - contentTop));
+
+    for (NSUInteger i = 0; i < (NSUInteger)MenuTabIndexCount; i++) {
+        id page = _pageViews[i];
+        if ([page isKindOfClass:[UIView class]]) {
+            ((UIView *)page).frame = _pageContainer.bounds;
+        }
+    }
+
+    // 布局变化后重申一次可见性，保证当前选中页处于可见态
+    id active = _pageViews[(NSUInteger)_selectedTab];
+    if ([active isKindOfClass:[UIView class]]) {
+        [(UIView *)active setHidden:NO];
+    }
+
+    _collectionView.frame = _collectionView.superview ? _collectionView.superview.bounds : CGRectZero;
+    if (_searchEmptyView.superview) {
+        _searchEmptyView.frame = _searchEmptyView.superview.bounds;
+    }
+    [self layoutGridItemSize];
+
+    if (_doorHost) {
+        [self layoutGlassDoorsWithProgress:_doorProgress];
+    }
+
+    // 批次三：日夜图层与灯命中区跟随布局（旋转、分屏、安全区变化都要重新摆）
+    [self layoutThemeLayers];
+
+    // 批次五：旋转/分屏/灯架避让都会改胶囊位置，几何一变就得重烘。
+    // refresh 内部按"矩形 + 日夜值"去重，没变就直接返回，不会每次布局都算
+    [self refreshGlassRefractionForce:NO];
+}
+
+#pragma mark - 批次六：真帧动效驱动（全库共用一个 CADisplayLink）
+
+- (void)startFrameEffectsDriver {
+    if (_frameLink != nil) return;
+    if (_frameEpoch <= 0.0) _frameEpoch = CACurrentMediaTime();
+    _frameEffectsAllowed = YES;
+    _frameLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleFrameTick:)];
+    [_frameLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    [self scheduleFrameResume];
+}
+
+- (void)stopFrameEffectsDriver {
+    [_frameLink invalidate];
+    _frameLink = nil;
+    _frameSettleAt = 0.0;
+    _frameScrolling = NO;
+    for (GameCell *cell in [_collectionView visibleCells]) {
+        [cell setFrameEffectsActive:NO];
+    }
+}
+
+/// 停稳 150ms 后才统一开播：滚动中不动画面，停下来再动，避免边滑边抖的廉价感
+- (void)scheduleFrameResume {
+    if (!_frameEffectsAllowed) return;
+    _frameSettleAt = CACurrentMediaTime();
+}
+
+- (void)pauseFrameEffects {
+    _frameEffectsAllowed = NO;
+    _frameSettleAt = 0.0;
+    for (GameCell *cell in [_collectionView visibleCells]) {
+        [cell setFrameEffectsActive:NO];
+    }
+}
+
+- (void)resumeFrameEffects {
+    _frameEffectsAllowed = YES;
+    [self scheduleFrameResume];
+}
+
+- (void)handleFrameTick:(CADisplayLink *)link {
+    if (!_frameEffectsAllowed) return;
+    CFTimeInterval now = link.timestamp;
+
+    if (_frameScrolling) return;
+
+    if (_frameSettleAt > 0.0) {
+        if (now - _frameSettleAt < kFrameStartDelay) return;
+        _frameSettleAt = 0.0;
+    }
+
+    CFTimeInterval t = now - _frameEpoch;
+    for (GameCell *cell in [_collectionView visibleCells]) {
+        if (!cell.frameEffectsActive) [cell setFrameEffectsActive:YES];
+        [cell updateFrameEffectsAtTime:t];
+    }
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    _frameScrolling = YES;
+    _frameSettleAt = 0.0;
+    for (GameCell *cell in [_collectionView visibleCells]) {
+        [cell setFrameEffectsActive:NO];
+    }
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (!decelerate) {
+        _frameScrolling = NO;
+        [self scheduleFrameResume];
+    }
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    _frameScrolling = NO;
+    [self scheduleFrameResume];
+}
+
+/// 离屏即释放：cell 划出可视区立刻停播，不在后台空转
+- (void)collectionView:(UICollectionView *)collectionView
+  didEndDisplayingCell:(UICollectionViewCell *)cell
+    forItemAtIndexPath:(NSIndexPath *)indexPath {
+    if ([cell isKindOfClass:[GameCell class]]) {
+        [(GameCell *)cell setFrameEffectsActive:NO];
+    }
+}
+
+#pragma mark - 数据源
+
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
+    return _displayGames ? (NSInteger)_displayGames.count : (NSInteger)_games.count;
+}
+
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView
+                  cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    GameCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"GameCell" forIndexPath:indexPath];
+
+    NSUInteger gameIndex = (NSUInteger)indexPath.item;
+    if (_displayGames) {
+        if ((NSUInteger)indexPath.item >= _displayGames.count) return cell;
+        gameIndex = _displayGames[(NSUInteger)indexPath.item].unsignedIntegerValue;
+    }
+    if (gameIndex >= _games.count) return cell;
+
+    NSDictionary *g = _games[gameIndex];
+    id rawId = [g isKindOfClass:[NSDictionary class]] ? g[@"id"] : nil;
+    NSString *ident = [rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : nil;
+    [cell configureWithGame:g ordinal:(NSUInteger)indexPath.item hasSave:HasSaveForIdentifier(ident)];
+    // 批次三：新出笼的 cell 立刻补上当前日夜配色，滚动时不会闪一下日间色
+    [cell setFavoriteMarked:[[NESGameArchiveStore sharedStore] isFavorite:ident]];
+    [cell applyThemeNight:_themeNight animated:NO];
+    return cell;
+}
+
+#pragma mark - 选中
+
+- (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    [collectionView deselectItemAtIndexPath:indexPath animated:NO];
+
+    if (gMenuSuppressSelectionUntil > 0.0 && CACurrentMediaTime() < gMenuSuppressSelectionUntil) {
+        return;
+    }
+
+    NSUInteger gameIndex = (NSUInteger)indexPath.item;
+    if (_displayGames) {
+        if (gameIndex >= _displayGames.count) return;
+        gameIndex = _displayGames[gameIndex].unsignedIntegerValue;
+    }
+    if (gameIndex >= _games.count) return;
+
+    [self launchGameAtIndex:gameIndex pendingStatePath:nil];
+}
+
+#pragma mark - 启动游戏（库页 / 收藏页共用）
+
+- (void)launchGameAtIndex:(NSUInteger)gameIndex pendingStatePath:(NSString *)statePath {
+    if (gameIndex >= _games.count) return;
+    NSDictionary *g = _games[gameIndex];
+    if (![g isKindOfClass:[NSDictionary class]]) return;
+
+    id rawId = g[@"id"];
+    NSString *ident = [rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : nil;
+
+    NSString *file = g[@"file"];
+    if (![file isKindOfClass:[NSString class]] || file.length == 0) return;
+
+    NSString *romPath = [_romDirectory stringByAppendingPathComponent:file];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:romPath]) {
+        NSLog(@"[菜单] ROM 不存在: %@", romPath);
+        return;
+    }
+
+    // 访问计数：每天开一次都算一次，收藏页「经常访问」按它排序
+    if (ident.length > 0) {
+        [[NESGameArchiveStore sharedStore] recordOpenForIdentifier:ident];
+    }
+
+    [NESCardActionMenu dismissFromView:self.view animated:NO];
+    [_searchField resignFirstResponder];
+    // 批次二修复：选中游戏即视为「搜完了」，退出搜索态，返回菜单时标签栏已经回来，
+    // 不会出现「进了游戏再退出来才见到四页」的错觉。
+    [self endSearchingAndRestoreTabs];
+
+    PlayViewController *vc = [[PlayViewController alloc] init];
+    vc.romPath = romPath;
+    vc.romIdentifier = ident;
+    vc.pendingStatePath = (statePath.length > 0) ? statePath : nil;
+    id rawTitle = g[@"title"];
+    vc.romTitle = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : nil;
+    vc.delegate = self;
+    vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+#pragma mark - PlayViewControllerDelegate
+
+- (void)playViewControllerDidRequestExit:(PlayViewController *)controller {
+    [controller dismissViewControllerAnimated:YES completion:^{
+        [self.collectionView reloadData];
+        [self refreshFavoritesPageAnimated:NO];
+    }];
+}
+
+#pragma mark - UITextFieldDelegate
+
+- (BOOL)textFieldShouldBeginEditing:(UITextField *)textField {
+    if (!_searching) {
+        [self applySearchingState:YES];
+    }
+    return YES;
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    // 批次二修复：S5 删掉右侧红按钮后，回车就是「搜完了」的主路径，
+    // 必须在这里结束搜索，否则标签栏留在隐藏态，四页再也唤不起来。
+    [self endSearchingAndRestoreTabs];
+    return YES;
+}
+
+- (BOOL)textFieldShouldClear:(UITextField *)textField {
+    // 点清除按钮同样算结束搜索：清空关键字并把标签栏与完整列表恢复回来
+    [self performSearchWithKeyword:@""];
+    [self endSearchingAndRestoreTabs];
+    return YES;
+}
+
+/// 兜底：键盘因任何原因收起、且框里已经没字时，不要继续把标签栏留在隐藏态
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    if (textField.text.length == 0) {
+        [self endSearchingAndRestoreTabs];
+    }
+}
+
+#pragma mark - S4 玻璃门开启动效
+
+- (void)playGlassDoorIfNeeded {
+    [self playGlassDoorForForegroundEntry];
+}
+
+/// 冷启动：didBecomeActive 早于 viewDidAppear，此时 window 还是 nil，只复位标记；
+/// 后台切回：控制器一直在层级里，viewDidAppear 不会再触发，由这里直接播。
+- (void)handleAppDidBecomeActive:(NSNotification *)note {
+    if (!self.isViewLoaded || self.view.window == nil) {
+        _doorPlayedInForeground = NO;
+        return;
+    }
+    [self playGlassDoorForForegroundEntry];
+}
+
+/// 本次前台唯一播放闸门：进游戏返回、切标签都不会把标记复位，所以不重播
+- (void)playGlassDoorForForegroundEntry {
+    if (_doorPlayedInForeground) return;
+    _doorPlayedInForeground = YES;
+    [self startGlassDoorAnimation];
+}
+
+#pragma mark - 批次八：门板毛玻璃底图
+
+/// 抓当前菜单画面（此时门板还没上屏，拍到的就是门后真实内容）→ 降采样到 1pt=1px → 高斯模糊。
+/// 降采样是为省时间：1pt=1px 足够喂高斯，模糊半径 14 等效屏幕半径 40 以上，
+/// 这一步从上百毫秒压到十几毫秒，开门第一帧不会卡。
+- (UIImage *)bakeGlassDoorBackdrop {
+    CGSize size = self.view.bounds.size;
+    if (size.width < 8.0 || size.height < 8.0) return nil;
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+
+    CGRect rect = CGRectMake(0.0, 0.0, size.width, size.height);
+    // afterScreenUpdates:NO 不阻塞；万一抓到空图再退一步用 YES 强制同步渲染
+    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [self.view drawViewHierarchyInRect:rect afterScreenUpdates:NO];
+    }];
+    if (!snapshot) {
+        snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [self.view drawViewHierarchyInRect:rect afterScreenUpdates:YES];
+        }];
+    }
+    if (!snapshot) return nil;
+
+    UIImage *blurred = MenuBakeBlurredImage(snapshot, kGlassDoorBlurRadius);
+    // CI 万一不可用就退回未模糊的快照：宁可清晰，也不要门后一片空
+    return blurred ?: snapshot;
+}
+
+
+- (void)startGlassDoorAnimation {
+    if (_doorHost) return;
+    // 门板压在最上层且全屏拦截触摸，这 3 秒里没有任何卡片是真能被看到的，动效直接停掉
+    [self pauseFrameEffects];
+
+    // 批次八：门板改毛玻璃后得知道门后面是什么。这里在门板上屏之前把当前菜单画面
+    // 抓成快照再高斯模糊，作为两扇门的底图（必须赶在 addSubview:_doorHost 之前）。
+    UIImage *backdrop = [self bakeGlassDoorBackdrop];
+
+    _doorHost = [[UIView alloc] initWithFrame:self.view.bounds];
+    _doorHost.backgroundColor = [UIColor clearColor];
+    _doorHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _doorHost.userInteractionEnabled = YES;   // 播放期间拦截触摸，避免误触卡片
+    [self.view addSubview:_doorHost];
+
+    _doorLeft = [[MenuGlassDoorView alloc] initWithSide:MenuDoorSideLeft];
+    _doorRight = [[MenuGlassDoorView alloc] initWithSide:MenuDoorSideRight];
+    [_doorHost addSubview:_doorLeft];
+    [_doorHost addSubview:_doorRight];
+
+    // 批次八：把整屏模糊图按世界坐标铺到两扇门下（图跟着屏幕固定，只有门在动）
+    if (backdrop) {
+        CGSize hostSize = self.view.bounds.size;
+        [_doorLeft applyBackdropImage:backdrop hostSize:hostSize];
+        [_doorRight applyBackdropImage:backdrop hostSize:hostSize];
+    }
+
+    _doorProgress = 0.0;
+    _doorStartTime = 0.0;
+    [self layoutGlassDoorsWithProgress:0.0];
+
+    // S5 兜底：万一 displaylink 回调没送达（来电、强制旋转、被系统抢帧），
+    // 也必须在整段时长后把全屏拦截拆掉，否则整个界面永远点不动。
+    [_doorWatchdog invalidate];
+    _doorWatchdog = [NSTimer scheduledTimerWithTimeInterval:kGlassDoorWatchdog
+                                                     target:self
+                                                   selector:@selector(handleDoorWatchdog:)
+                                                   userInfo:nil
+                                                    repeats:NO];
+
+    _doorLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleGlassDoorTick:)];
+    [_doorLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+- (void)handleDoorWatchdog:(NSTimer *)timer {
+    _doorWatchdog = nil;
+    if (!_doorHost) return;
+    [self finishGlassDoorAnimation];
+}
+
+- (void)handleGlassDoorTick:(CADisplayLink *)link {
+    if (_doorStartTime <= 0.0) {
+        _doorStartTime = link.timestamp;
+    }
+    CGFloat t = (CGFloat)((link.timestamp - _doorStartTime) / kGlassDoorDuration);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+
+    // 时间线：前 3200ms 把门滑开，后 800ms 保持全开定格，整段 4 秒后才解除拦截
+    CGFloat moveT = t / kGlassDoorSlidePhase;
+    if (moveT > 1.0) moveT = 1.0;
+
+    // ease-out cubic：p = 1 - (1 - t)^3
+    CGFloat p = 1.0 - pow(1.0 - moveT, 3.0);
+    _doorProgress = p;
+    [self layoutGlassDoorsWithProgress:p];
+
+    if (t >= 1.0) {
+        [self finishGlassDoorAnimation];
+    }
+}
+
+/// 连续进度 p∈[0,1] 直接驱动门缝宽度：p=0 双门闭合，p=1 完全滑出屏幕
+- (void)layoutGlassDoorsWithProgress:(CGFloat)p {
+    if (!_doorLeft || !_doorRight) return;
+
+    CGRect bounds = self.view.bounds;
+    CGFloat W = bounds.size.width;
+    CGFloat H = bounds.size.height;
+    CGFloat half = floor(W * 0.5);
+
+    _doorHost.frame = bounds;
+    _doorLeft.frame = CGRectMake(-p * half, 0.0, half + 1.0, H);
+    _doorRight.frame = CGRectMake(half - 1.0 + p * half, 0.0, half + 1.0, H);
+
+    // 批次八：门板位置变了，毛玻璃底图要跟着重新对齐（只改 frame.origin 不会触发 layoutSubviews）
+    [_doorLeft syncBackdropLayout];
+    [_doorRight syncBackdropLayout];
+
+    // 门板全程保持毛玻璃（半透明 + 模糊底图），只在最后 14% 行程里整体收掉。
+    // 原实现一开始就按 1-0.88p 整体淡出，滑到一半门就变半透，正是「看不清」的主因。
+    CGFloat fade = 1.0;
+    if (p > kGlassDoorFadeStart) {
+        CGFloat k = (p - kGlassDoorFadeStart) / (1.0 - kGlassDoorFadeStart);
+        fade = 1.0 - k * k;
+    }
+    _doorLeft.alpha = fade;
+    _doorRight.alpha = fade;
+}
+
+- (void)finishGlassDoorAnimation {
+    [_doorLink invalidate];
+    _doorLink = nil;
+    [_doorWatchdog invalidate];
+    _doorWatchdog = nil;
+    _doorStartTime = 0.0;
+    _doorProgress = 0.0;
+
+    _doorLeft.hidden = YES;
+    _doorRight.hidden = YES;
+
+    UIView *host = _doorHost;
+    _doorHost = nil;
+    _doorLeft = nil;
+    _doorRight = nil;
+
+    // 整段动画结束，解除全屏拦截，界面恢复可交互
+    host.userInteractionEnabled = NO;
+    [host removeFromSuperview];
+
+    // 门开完再等 150ms 起播，第一帧动效不会和门缝收口撞在一起
+    [self resumeFrameEffects];
+}
+
+/// 中途退出（弹游戏 / 切后台）时立即拆除门板，不留残影
+- (void)stopGlassDoorAnimation {
+    if (!_doorHost && !_doorLink) return;
+    [_doorLink invalidate];
+    _doorLink = nil;
+    [_doorWatchdog invalidate];
+    _doorWatchdog = nil;
+    _doorStartTime = 0.0;
+    _doorProgress = 0.0;
+    [_doorHost removeFromSuperview];
+    _doorHost = nil;
+    _doorLeft = nil;
+    _doorRight = nil;
+    [self resumeFrameEffects];
+}
+
+#pragma mark - 日夜主题（批次三：灯本身就是开关）
+
+/// 装主题：夜间底图 + 两层遮罩 + 灯命中区，最后把持久化的状态直接落到终态。
+- (void)setupThemeSystem {
+    // 灯：命中区直接盖在底图灯架位置，控件全透明，画面上不多出任何按钮
+    _lampControl = [[MenuLampControl alloc] initWithFrame:CGRectZero];
+    [_lampControl addTarget:self
+                     action:@selector(handleLampTouch)
+           forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_lampControl];
+
+    // 冷启动直接落到上次的状态，不跑 2 秒过渡。
+    // 过渡是「人按了灯」的反馈，开机自己渐一遍会让人以为动画没播完就进来了。
+    BOOL savedNight = [[NSUserDefaults standardUserDefaults] boolForKey:kThemeNightDefaultsKey];
+    _themeIsNight = savedNight;
+    _themeNight = savedNight ? 1.0 : 0.0;
+    _themeAnimFrom = _themeNight;
+    _themeTarget = _themeNight;
+    _themeAnimating = NO;
+    _themeCardNight = savedNight;
+    _themeMaterialNight = !savedNight;   // 反向初值，逼首帧把材质/文字/图标落一次
+    _lastLampTapTime = 0.0;
+
+    [self applyThemeNightFraction:_themeNight];
+    [self refreshVisibleCellsThemeAnimated:NO];
+    [self applyThemeToAllPageViews];
+    [self layoutThemeLayers];
+}
+
+/// 日夜图层与灯命中区跟随布局：旋转、分屏、安全区变化都要重新摆一遍
+- (void)layoutThemeLayers {
+    CGRect bounds = self.view.bounds;
+    if (CGRectIsEmpty(bounds)) return;
+
+    _nightImageView.frame = bounds;
+    _dayShadeView.frame = bounds;
+    _nightShadeView.frame = bounds;
+
+    CGRect lampRect = [self lampRectInView];
+    if (CGRectIsEmpty(lampRect)) {
+        _lampControl.hidden = YES;
+        return;
+    }
+    _lampControl.hidden = NO;
+    _lampControl.frame = lampRect;
+    // 灯必须留在最上层：顶栏、卡片区、标签栏都是透明容器，压在灯上面会把点击吃掉。
+    // 但门在播时绝不能提到门上，否则双扇门会被从里面戳穿。
+    if (!_doorHost) {
+        [self.view bringSubviewToFront:_lampControl];
+    }
+}
+
+/// 灯架在底图上是固定位置，这里把归一化框换算成屏幕坐标（纯换算，不含任何避让）。
+/// 底图 3840×1600（2.4:1）按 ScaleAspectFill 铺满，所以要先还原「实际显示尺寸 + 两侧裁切量」，
+/// iPhone 横屏（约 2.16:1）与 iPad 横屏（4:3）都能落在同一盏灯上。
+- (CGRect)rawLampRectInBounds:(CGRect)bounds {
+    CGFloat W = CGRectGetWidth(bounds);
+    CGFloat H = CGRectGetHeight(bounds);
+    if (W <= 0.0 || H <= 0.0) return CGRectZero;
+
+    const CGFloat kImageAspect = 3840.0 / 1600.0;
+    CGFloat shownW = MAX(W, H * kImageAspect);
+    CGFloat shownH = MAX(H, W / kImageAspect);
+    CGFloat offsetX = (shownW - W) * 0.5;
+    CGFloat offsetY = (shownH - H) * 0.5;
+
+    CGFloat x0 = kLampNormX0 * shownW - offsetX;
+    CGFloat x1 = kLampNormX1 * shownW - offsetX;
+    CGFloat y0 = kLampNormY0 * shownH - offsetY;
+    CGFloat y1 = kLampNormY1 * shownH - offsetY;
+    return CGRectMake(x0, y0, x1 - x0, y1 - y0);
+}
+
+- (CGRect)lampRectInView {
+    CGRect bounds = self.view.bounds;
+    CGFloat W = CGRectGetWidth(bounds);
+    CGFloat H = CGRectGetHeight(bounds);
+    if (W <= 0.0 || H <= 0.0) return CGRectZero;
+
+    CGRect raw = [self rawLampRectInBounds:bounds];
+    CGFloat x0 = CGRectGetMinX(raw);
+    CGFloat x1 = CGRectGetMaxX(raw);
+    CGFloat y0 = CGRectGetMinY(raw);
+    CGFloat y1 = CGRectGetMaxY(raw);
+
+    // 与搜索胶囊错开，别把输入框的点击吃掉
+    CGFloat searchLeft = W;
+    CGFloat searchTop = H;
+    BOOL searchOnSameRow = NO;
+    if (_searchFieldHost.superview) {
+        CGRect f = [_searchFieldHost convertRect:_searchFieldHost.bounds toView:self.view];
+        if (CGRectGetWidth(f) > 0.0) {
+            searchLeft = CGRectGetMinX(f) - 8.0;
+            searchTop = CGRectGetMinY(f) - 8.0;
+            // 只有胶囊与灯在同一水平带上才需要横向让位；错开一整行时不必裁灯
+            searchOnSameRow = (CGRectGetMinY(f) < y1) && (CGRectGetMaxY(f) > y0);
+        }
+    }
+
+    // iPad 横屏是 4:3，同一盏灯换算出来会横跨近乎整屏；夹一个上限并保持居中，
+    // 免得命中区顺带把左半屏的卡片一起遮住。
+    CGFloat maxWidth = W * 0.52;
+    CGFloat centerX = (x0 + x1) * 0.5;
+    if (x1 - x0 > maxWidth) {
+        x0 = centerX - maxWidth * 0.5;
+        x1 = centerX + maxWidth * 0.5;
+    }
+    if (searchOnSameRow) {
+        x1 = MIN(x1, searchLeft);
+    }
+    if (_searchStacked) {
+        // 胶囊整条落在灯架下方：横向保留整盏灯，只把下沿收在胶囊上沿之上
+        y1 = MIN(y1, searchTop);
+    }
+    x0 = MAX(0.0, x0);
+    x1 = MIN(W, x1);
+
+    // 下沿绝不越过内容区顶部：卡片从顶栏下沿开始，灯不能吃掉第一行卡片的点击
+    y0 = MAX(0.0, y0);
+    y1 = MIN(H, y1);
+    if (_collectionView && _collectionView.superview) {
+        CGRect cv = [_collectionView convertRect:_collectionView.bounds toView:self.view];
+        if (CGRectGetHeight(cv) > 0.0) y1 = MIN(y1, CGRectGetMinY(cv));
+    }
+
+    // 触摸目标不低于 44pt：窄屏上灯罩只有 40pt 出头，太细点不住
+    if (y1 - y0 < 44.0) y0 = MAX(0.0, y1 - 44.0);
+    if (x1 - x0 < 44.0 || y1 - y0 < 44.0) return CGRectZero;
+
+    return CGRectMake(x0, y0, x1 - x0, y1 - y0);
+}
+
+- (void)handleLampTouch {
+    // 渐变进行中：按无响应处理，不排队、不反向，用户连点只认第一下
+    if (_themeAnimating) return;
+    // 开门期间不做主题动画，门开完再进正确主题态（门本身拦触摸，这里再兜一层）
+    if (_doorHost) return;
+
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_lastLampTapTime > 0.0 && (now - _lastLampTapTime) < kLampTapCooldown) return;
+    _lastLampTapTime = now;
+
+    [_lampControl playHint];
+    [self startThemeTransitionToNight:!_themeIsNight];
+}
+
+- (void)startThemeTransitionToNight:(BOOL)night {
+    if (_themeAnimating) return;
+
+    CGFloat target = night ? 1.0 : 0.0;
+    if (fabs(_themeNight - target) < 0.001) {
+        _themeIsNight = night;
+        _themeTarget = target;
+        return;
+    }
+
+    _themeIsNight = night;
+    _themeAnimFrom = _themeNight;
+    _themeTarget = target;
+    _themeAnimStart = CACurrentMediaTime();
+    _themeAnimating = YES;
+
+    // 一次轻震，只在这一下给；中途和收尾都不再补，避免连震
+    UIImpactFeedbackGenerator *feedback =
+        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback prepare];
+    [feedback impactOccurred];
+
+    // 状态先落盘：过渡到一半被切后台或强杀，下次进来仍是用户点出来的那个状态
+    [[NSUserDefaults standardUserDefaults] setBool:night forKey:kThemeNightDefaultsKey];
+
+    if (_themeLink) {
+        [_themeLink invalidate];
+        _themeLink = nil;
+    }
+    _themeLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleThemeTick:)];
+    if (@available(iOS 15.0, *)) {
+        _themeLink.preferredFrameRateRange = CAFrameRateRangeMake(30.0, 60.0, 60.0);
+    }
+    [_themeLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+#pragma mark - 批次五：液态玻璃折射（路线 B 最小验证）
+
+/// 折射采样用的日间底图：直接用屏幕上那张，保证折出来的像跟背景严丝合缝
+- (UIImage *)glassDayImage {
+    if (_backgroundView2.image) return _backgroundView2.image;
+    return [self loadBackgroundImage];
+}
+
+/// 折射采样用的夜间底图：日夜叠化时夜色是按 alpha 压上去的，这里也照同一路径复算
+- (UIImage *)glassNightImage {
+    if (_nightImageView.image) return _nightImageView.image;
+    return [self loadThemeImageNamed:@"menu_bg_night"];
+}
+
+- (void)refreshGlassRefractionForce:(BOOL)force {
+    [self refreshSearchRefractionForce:force];
+    [self refreshTabRefractionForce:force];
+}
+
+/// 搜索胶囊折射。矩形/日夜都没变就直接返回，所以挂在 viewDidLayoutSubviews 上也不怕
+- (void)refreshSearchRefractionForce:(BOOL)force {
+    if (!_searchRefractionView || !_searchFieldHost || !_searchFieldHost.superview) return;
+
+    CGRect hostRect = [_searchFieldHost convertRect:_searchFieldHost.bounds toView:self.view];
+    if (hostRect.size.width < 8.0 || hostRect.size.height < 8.0) {
+        _searchRefractionView.hidden = YES;
+        return;
+    }
+
+    BOOL sameRect = MenuRectNearlyEqual(hostRect, _searchBakedRect);
+    BOOL sameNight = (fabs(_themeNight - _searchBakedNight) < kRefractionRebakeDelta);
+    if (!force && sameRect && sameNight && _searchRefractionView.image) return;
+
+    UIImage *image = MenuBakeRefractionImage([self glassDayImage], [self glassNightImage],
+                                             _themeNight, self.view.bounds.size, hostRect,
+                                             hostRect.size.height * 0.5,
+                                             kSearchRefractionEdge, kSearchRefractionDisp,
+                                             kRefractionZoom,
+                                             [UIColor whiteColor], 0.06,
+                                             0.94,   // 边缘那圈给足，折射才看得见
+                                             0.72);  // 内部留三分透明，毛玻璃与白纱仍压在上面
+    if (!image) {
+        _searchRefractionView.hidden = YES;
+        return;
+    }
+
+    _searchBakedRect = hostRect;
+    _searchBakedNight = _themeNight;
+    _searchRefractionView.image = image;
+    _searchRefractionView.frame = _searchFieldHost.bounds;
+    _searchRefractionView.hidden = NO;
+}
+
+/// 标签栏药丸折射。只烘当前选中的那一颗——四颗全烘没必要，未选中的药丸本来就被 hidden
+- (void)refreshTabRefractionForce:(BOOL)force {
+    if (!_tabItems.count || !self.view) return;
+
+    UIImage *day = [self glassDayImage];
+    UIImage *night = [self glassNightImage];
+    CGSize viewSize = self.view.bounds.size;
+
+    for (MenuTabItem *item in _tabItems) {
+        if (![item isKindOfClass:[MenuTabItem class]]) continue;
+        if (!item.selectedState || item.superview == nil) {
+            [item applyRefractionImage:nil];
+            continue;
+        }
+        [item layoutIfNeeded];
+        // 用 item 而非 pillView 换算：弹簧期间 pillView 带 transform，换算出来的矩形会缩水
+        CGRect pillRect = [item convertRect:CGRectInset(item.bounds, kTabItemInset, kTabItemInset)
+                                     toView:self.view];
+        if (pillRect.size.width < 8.0 || pillRect.size.height < 8.0) {
+            [item applyRefractionImage:nil];
+            continue;
+        }
+
+        BOOL sameRect = MenuRectNearlyEqual(pillRect, item.bakedRect);
+        BOOL sameNight = (fabs(_themeNight - item.bakedNight) < kRefractionRebakeDelta);
+        if (!force && sameRect && sameNight && item.refractionView.image) continue;
+
+        UIImage *image = MenuBakeRefractionImage(day, night, _themeNight, viewSize, pillRect,
+                                                 pillRect.size.height * 0.5,
+                                                 kPillRefractionEdge, kPillRefractionDisp,
+                                                 kRefractionZoom,
+                                                 MenuAccentRed(), 0.20,
+                                                 0.97,   // 边缘折射几乎实心
+                                                 0.04);  // 内部近乎全透，红色药丸原样透出来
+        item.bakedRect = pillRect;
+        item.bakedNight = _themeNight;
+        [item applyRefractionImage:image];
+    }
+}
+
+- (void)handleThemeTick:(CADisplayLink *)link {
+    CFTimeInterval elapsed = CACurrentMediaTime() - _themeAnimStart;
+    CGFloat t = (CGFloat)(elapsed / kThemeFadeDuration);
+
+    if (t >= 1.0) {
+        _themeNight = _themeTarget;
+        [self applyThemeNightFraction:_themeTarget];
+        [self finishThemeTransition];
+        return;
+    }
+
+    // smoothstep：起手和收尾都慢、中间快，像灯丝慢慢烧起来，不是线性拉帘
+    CGFloat p = t * t * (3.0 - 2.0 * t);
+    _themeNight = _themeAnimFrom + (_themeTarget - _themeAnimFrom) * p;
+    [self applyThemeNightFraction:_themeNight];
+}
+
+- (void)finishThemeTransition {
+    [_themeLink invalidate];
+    _themeLink = nil;
+    _themeAnimating = NO;
+    _themeNight = _themeTarget;
+
+    [self applyThemeNightFraction:_themeNight];
+    [self refreshVisibleCellsThemeAnimated:YES];
+    // 批次五：夜色定了才重烘一次折射图，过渡中间那 2 秒不做逐帧重算
+    [self refreshGlassRefractionForce:YES];
+}
+
+/// 唯一的总入口：底图叠化 → 两层遮罩错相位 → 顶栏/搜索框/标签栏/灯 → 材质与卡片
+- (void)applyThemeNightFraction:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+
+    _nightImageView.alpha = night;
+
+    // 两层遮罩错开相位：前 52% 只退白，后 52% 才压黑，
+    // 中间不会出现「白遮罩没退完黑遮罩又压上」那种整屏糊成一块灰的死色。
+    CGFloat dayPhase = 1.0 - MIN(1.0, night / 0.52);
+    CGFloat nightPhase = MAX(0.0, (night - 0.48) / 0.52);
+    dayPhase = dayPhase * dayPhase * (3.0 - 2.0 * dayPhase);
+    nightPhase = nightPhase * nightPhase * (3.0 - 2.0 * nightPhase);
+    _dayShadeView.alpha = kDayShadeAlpha * dayPhase;
+    _nightShadeView.alpha = kNightShadeAlpha * nightPhase;
+
+    [self applyChromeThemeNight:night];
+    [self syncThemeMaterialsIfNeeded];
+    [self applyThemeToAllPageViews];
+
+    // 卡片开了 shouldRasterize，不逐帧改色；只在跨越中点时整体落一次
+    BOOL nowNight = (night >= 0.5);
+    if (_collectionView && nowNight != _themeCardNight) {
+        _themeCardNight = nowNight;
+        [self refreshVisibleCellsThemeAnimated:YES];
+    }
+
+    // 批次五：过渡这 2 秒里底图正在叠化，旧折射图必然偏色，索性把它压到几乎看不见；
+    // 这比每帧重烘便宜几个数量级，过渡结束后 finishThemeTransition 重烘再淡回
+    CGFloat refAlpha = _themeAnimating ? 0.20 : 1.0;
+    _searchRefractionView.alpha = refAlpha;
+    for (MenuTabItem *item in _tabItems) {
+        item.refractionView.alpha = refAlpha;
+    }
+}
+
+/// 顶栏文字、搜索框底衬与描边、标签栏描边与白纱、灯圈颜色：这些量少，跟 2 秒渐变逐帧走
+- (void)applyChromeThemeNight:(CGFloat)night {
+    _subtitleLabel.textColor = MenuThemeSubInk(night);
+
+    // 搜索框：底衬、液面高光、描边、图标、正文
+    BOOL focus = _searching;
+    CGFloat veilBase = focus ? 0.20 : 0.10;
+    UIView *veil = [_searchFieldHost.contentView viewWithTag:9101];
+    veil.backgroundColor =
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:veilBase],
+                      [UIColor colorWithWhite:1.0 alpha:veilBase * 0.55], night);
+
+    UIColor *rimDay = [UIColor colorWithWhite:1.0 alpha:(focus ? 0.92 : 0.58)];
+    UIColor *rimNight = [UIColor colorWithWhite:1.0 alpha:(focus ? 0.72 : 0.38)];
+    UIColor *rim = MenuLerpColor(rimDay, rimNight, night);
+
+    // CALayer 属性不走 UIView 隐式动画，逐帧设值也不会叠加一堆 0.25s 动画
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _searchRimLayer.strokeColor = rim.CGColor;
+    _searchSheenLayer.opacity = (float)(1.0 - 0.45 * night);   // 夜间液面高光收一点，别抢灯的亮
+    _tabBar.layer.borderColor =
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.55],
+                      [UIColor colorWithWhite:1.0 alpha:0.22], night).CGColor;
+    [CATransaction commit];
+
+    _searchField.textColor = MenuThemeInk(night);
+    _searchField.tintColor = MenuThemeSubInk(night);
+
+    _tabVeil.backgroundColor =
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.16],
+                      [UIColor colorWithWhite:1.0 alpha:0.05], night);
+    _tabBarHost.layer.shadowOpacity = (float)(0.14 + 0.12 * night);
+
+    for (MenuTabItem *item in _tabItems) {
+        [item applyThemeNight:night];
+    }
+
+    _collectionView.indicatorStyle = (night > 0.5) ? UIScrollViewIndicatorStyleWhite
+                                                   : UIScrollViewIndicatorStyleBlack;
+    [_lampControl applyThemeNight:night];
+}
+
+/// 毛玻璃材质只有浅/深两档，跨中点时整体换一次（换材质不能插值，逐帧换会闪）
+- (void)syncThemeMaterialsIfNeeded {
+    BOOL wantNight = (_themeNight >= 0.5);
+    if (wantNight == _themeMaterialNight) return;
+    _themeMaterialNight = wantNight;
+
+    if (@available(iOS 13.0, *)) {
+        UIBlurEffectStyle style = wantNight ? UIBlurEffectStyleSystemUltraThinMaterialDark
+                                            : UIBlurEffectStyleSystemUltraThinMaterialLight;
+        UIBlurEffect *effect = [UIBlurEffect effectWithStyle:style];
+        _searchFieldHost.effect = effect;
+        _tabBar.effect = effect;
+    }
+
+    // 放大镜图标与占位文字跟着材质一起换，否则深色玻璃上会出现一枚看不见的深红图标
+    UIColor *iconColor = wantNight ? [UIColor colorWithWhite:0.96 alpha:0.88] : MenuDeepRed();
+    _searchIconView.image = [MenuMagnifierImage(12.0, iconColor)
+                             imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+
+    UIColor *placeholderColor = wantNight
+        ? [UIColor colorWithWhite:0.95 alpha:0.55]
+        : [MenuDeepRed() colorWithAlphaComponent:0.55];
+    _searchField.attributedPlaceholder = [[NSAttributedString alloc]
+        initWithString:@"找游戏"
+            attributes:@{NSForegroundColorAttributeName: placeholderColor,
+                         NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular]}];
+
+    // 材质换完 contentView 里的子视图要重新压一遍边界
+    [self.view setNeedsLayout];
+}
+
+/// 可见卡片落地当前日夜配色（新出笼的 cell 在 cellForItem 里单独补，见数据源）
+- (void)refreshVisibleCellsThemeAnimated:(BOOL)animated {
+    if (!_collectionView) return;
+    for (UICollectionViewCell *cell in _collectionView.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+        [(GameCell *)cell applyThemeNight:_themeNight animated:animated];
+    }
+}
+
+#pragma mark - 收藏框架：长按 / 收藏 / 快速读档
+
+/// 收藏页长按：弹同一套玻璃菜单，只有点「取消收藏」才真的删，避免长按即消失
+- (void)presentFavoritesLongPressMenuForIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    NSString *saveDesc = [store latestSaveDescriptionForIdentifier:identifier];
+    NSDictionary *item = [self favoriteItemForIdentifier:identifier];
+    NSString *title = [item[@"title"] isKindOfClass:[NSString class]] ? item[@"title"] : @"未命名";
+    BOOL favOn = [store isFavorite:identifier];
+
+    gMenuSuppressSelectionUntil = CACurrentMediaTime() + 1.0;
+
+    __weak typeof(self) weakSelf = self;
+    [NESCardActionMenu showInView:self.view
+                            title:title
+                       quickTitle:@"快速读档"
+                     quickEnabled:(saveDesc.length > 0)
+                    quickSubtitle:(saveDesc.length > 0 ? saveDesc : @"暂无即时存档")
+                          favIsOn:favOn
+                            night:_themeNight
+                          onQuick:^{
+        [weakSelf quickLoadStateForIdentifier:identifier];
+    }
+                            onFav:^{
+        if (favOn) {
+            [weakSelf handleUnfavoriteRequest:identifier];
+        } else {
+            [weakSelf toggleFavoriteForIdentifier:identifier sourceCell:nil];
+        }
+    }];
+}
+
+/// 长按库页卡带：弹「快速读档 + 收藏」，短按仍由 didSelect 负责进游戏
+- (void)handleLibraryLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    if (!_collectionView) return;
+
+    // 弹层一出现就把「选中」锁住，松手不会直接进游戏
+    gMenuSuppressSelectionUntil = CACurrentMediaTime() + 1.0;
+
+    CGPoint point = [gesture locationInView:_collectionView];
+    NSIndexPath *indexPath = [_collectionView indexPathForItemAtPoint:point];
+    if (!indexPath) return;
+
+    NSUInteger gameIndex = (NSUInteger)indexPath.item;
+    if (_displayGames) {
+        if ((NSUInteger)indexPath.item >= _displayGames.count) return;
+        gameIndex = _displayGames[(NSUInteger)indexPath.item].unsignedIntegerValue;
+    }
+    if (gameIndex >= _games.count) return;
+
+    NSDictionary *g = _games[gameIndex];
+    if (![g isKindOfClass:[NSDictionary class]]) return;
+
+    id rawId = g[@"id"];
+    NSString *ident = [rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : nil;
+    if (ident.length == 0) return;
+
+    GameCell *cell = (GameCell *)[_collectionView cellForItemAtIndexPath:indexPath];
+
+    UIImpactFeedbackGenerator *generator = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [generator impactOccurred];
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    NSString *saveDesc = [store latestSaveDescriptionForIdentifier:ident];
+    id rawTitle = g[@"title"];
+    NSString *title = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : @"未命名";
+    BOOL favOn = [store isFavorite:ident];
+
+    __weak typeof(self) weakSelf = self;
+    [NESCardActionMenu showInView:self.view
+                            title:title
+                       quickTitle:@"快速读档"
+                     quickEnabled:(saveDesc.length > 0)
+                    quickSubtitle:(saveDesc.length > 0 ? saveDesc : @"暂无即时存档")
+                          favIsOn:favOn
+                            night:_themeNight
+                          onQuick:^{
+        [weakSelf quickLoadStateForIdentifier:ident];
+    }
+                            onFav:^{
+        [weakSelf toggleFavoriteForIdentifier:ident sourceCell:cell];
+    }];
+}
+
+/// 快速读档：取六个槽位里最新的那份存档，直接带着它进游戏
+- (void)quickLoadStateForIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return;
+
+    NSString *statePath = [[NESGameArchiveStore sharedStore] latestSavePathForIdentifier:identifier];
+    if (statePath.length == 0) {
+        NSLog(@"[收藏] 快速读档放弃：没有找到即时存档 %@", identifier);
+        return;
+    }
+
+    NSNumber *index = _gameIndexById[identifier];
+    if (!index) return;
+
+    NSLog(@"[收藏] 快速读档 %@ -> %@", identifier, statePath);
+    [self launchGameAtIndex:index.unsignedIntegerValue pendingStatePath:statePath];
+}
+
+/// 收藏 / 取消收藏：刷新星标，收藏时让卡带飞进底部标签，1 秒内震三下
+- (void)toggleFavoriteForIdentifier:(NSString *)identifier sourceCell:(GameCell *)cell {
+    if (identifier.length == 0) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    BOOL nowFavorite = [store toggleFavorite:identifier];
+    NSLog(@"[收藏] %@ %@", identifier, nowFavorite ? @"已收藏" : @"已取消收藏");
+
+    [self refreshFavoriteMarks];
+
+    if (nowFavorite) {
+        [self flyCardToFavoritesTabFromCell:cell];
+    }
+
+    if (_selectedTab == MenuTabIndexFavorites) {
+        [self refreshFavoritesPageAnimated:YES];
+    }
+}
+
+/// 只对可见卡片刷新星标，屏幕外的交给 cellForItem 自己补
+- (void)refreshFavoriteMarks {
+    if (!_collectionView) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    for (UICollectionViewCell *cell in _collectionView.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+
+        NSIndexPath *indexPath = [_collectionView indexPathForCell:cell];
+        if (!indexPath) continue;
+
+        NSUInteger gameIndex = (NSUInteger)indexPath.item;
+        if (_displayGames) {
+            if ((NSUInteger)indexPath.item >= _displayGames.count) continue;
+            gameIndex = _displayGames[(NSUInteger)indexPath.item].unsignedIntegerValue;
+        }
+        if (gameIndex >= _games.count) continue;
+
+        NSDictionary *g = _games[gameIndex];
+        if (![g isKindOfClass:[NSDictionary class]]) continue;
+        id rawId = g[@"id"];
+        NSString *ident = [rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : nil;
+
+        [(GameCell *)cell setFavoriteMarked:[store isFavorite:ident]];
+    }
+}
+
+/// 收藏动效：卡带副本整体旋转、慢慢缩小，最终飞进底部「收藏」页签（全程 1.15s，期间可继续操作）
+- (void)flyCardToFavoritesTabFromCell:(GameCell *)cell {
+    UIView *host = self.view;
+    if (!host) return;
+
+    CGRect startRect = CGRectMake(CGRectGetMidX(host.bounds) - 30.0,
+                                  CGRectGetMidY(host.bounds) - 27.0, 60.0, 54.0);
+    UIView *flying = nil;
+
+    if (cell && cell.cardView && cell.cardView.window == host.window) {
+        flying = [cell.cardView snapshotViewAfterScreenUpdates:NO];
+        startRect = [cell.cardView convertRect:cell.cardView.bounds toView:host];
+    }
+    if (!flying) {
+        flying = [[UIView alloc] initWithFrame:startRect];
+        flying.backgroundColor = MenuCoverColor(0);
+    }
+
+    flying.frame = startRect;
+    flying.transform = CGAffineTransformIdentity;
+    flying.userInteractionEnabled = NO;
+    flying.alpha = 1.0;
+    flying.layer.shadowColor = [UIColor blackColor].CGColor;
+    flying.layer.shadowOpacity = 0.26;
+    flying.layer.shadowRadius = 10.0;
+    flying.layer.shadowOffset = CGSizeMake(0.0, 6.0);
+    [host addSubview:flying];
+
+    // 终点：底部「收藏」页签中心
+    MenuTabItem *favItem = nil;
+    for (MenuTabItem *item in _tabItems) {
+        if (item.tabIndex == MenuTabIndexFavorites) { favItem = item; break; }
+    }
+    CGPoint target = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMaxY(host.bounds) - 40.0);
+    if (favItem && favItem.superview) {
+        target = [favItem.superview convertPoint:favItem.center toView:host];
+    }
+
+    CGPoint start = flying.center;
+    const CFTimeInterval duration = 1.15;   // 主人要求：动效至少一秒
+
+    // 位移：先轻轻抛起，再沿弧线俯冲进收藏页签
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, start.x, start.y);
+    CGPoint lift = CGPointMake(start.x + (target.x - start.x) * 0.10, start.y - 86.0);
+    CGPoint drift = CGPointMake(start.x + (target.x - start.x) * 0.52, start.y - 58.0);
+    CGPathAddQuadCurveToPoint(path, NULL, lift.x, lift.y, drift.x, drift.y);
+    CGPathAddQuadCurveToPoint(path, NULL, target.x, drift.y + 30.0, target.x, target.y);
+
+    CAKeyframeAnimation *move = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    move.path = path;
+    move.duration = duration;
+    move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+    move.fillMode = kCAFillModeForwards;
+    move.removedOnCompletion = NO;
+
+    // 整体旋转 + 慢慢缩小：起飞就疯狂自转，整整 6 圈（约 5.2 圈/秒）同时把卡带收到页签那么大
+    NSArray *angles = @[@0.0, @5.00, @10.60, @16.20, @21.80, @27.20, @32.00, @35.40, @(M_PI * 12.0)];
+    NSArray *scales = @[@1.0, @0.98, @0.92, @0.84, @0.74, @0.62, @0.48, @0.32, @0.14];
+    NSMutableArray *transforms = [NSMutableArray arrayWithCapacity:angles.count];
+    for (NSUInteger i = 0; i < angles.count; i++) {
+        CATransform3D t = CATransform3DMakeRotation([angles[i] doubleValue], 0.0, 0.0, 1.0);
+        CGFloat sc = [scales[i] doubleValue];
+        t = CATransform3DScale(t, sc, sc, 1.0);
+        [transforms addObject:[NSValue valueWithCATransform3D:t]];
+    }
+    CAKeyframeAnimation *spin = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+    spin.values = transforms;
+    spin.keyTimes = @[@0.0, @0.12, @0.24, @0.36, @0.48, @0.60, @0.72, @0.84, @1.0];
+    spin.duration = duration;
+    NSMutableArray *spinTimings = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 8; i++) {
+        // 匀速线性：全程恒速狂转，不做缓入缓出，才够快够夸张
+        [spinTimings addObject:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear]];
+    }
+    spin.timingFunctions = spinTimings;
+    spin.fillMode = kCAFillModeForwards;
+    spin.removedOnCompletion = NO;
+
+    // 淡出：最后三成才化进页签，保证飞行过程看得清
+    CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    fade.values = @[@1.0, @1.0, @0.88, @0.38, @0.0];
+    fade.keyTimes = @[@0.0, @0.64, @0.80, @0.93, @1.0];
+    fade.duration = duration;
+    fade.fillMode = kCAFillModeForwards;
+    fade.removedOnCompletion = NO;
+
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        [flying removeFromSuperview];
+        // 落袋后收藏页签轻轻一跳
+        if (favItem) {
+            [UIView animateWithDuration:0.10 animations:^{
+                favItem.transform = CGAffineTransformMakeScale(1.08, 1.08);
+            } completion:^(BOOL finished) {
+                [UIView animateWithDuration:0.18 animations:^{
+                    favItem.transform = CGAffineTransformIdentity;
+                }];
+            }];
+        }
+    }];
+    [flying.layer addAnimation:move forKey:@"nesFlyPosition"];
+    [flying.layer addAnimation:spin forKey:@"nesFlySpin"];
+    [flying.layer addAnimation:fade forKey:@"nesFlyFade"];
+    flying.layer.position = target;
+    [CATransaction commit];
+    CGPathRelease(path);
+
+    // 一秒内三次轻震：起飞、途中、落袋
+    UIImpactFeedbackGenerator *h1 = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [h1 impactOccurred];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.42 * (double)NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIImpactFeedbackGenerator *h2 = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [h2 impactOccurred];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * (double)NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIImpactFeedbackGenerator *h3 = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [h3 impactOccurred];
+    });
+}
+
+#pragma mark - 收藏页数据
+
+/// 收藏页重建：上区收藏、下区经常访问（打开 ≥2 次，收藏过的游戏也照样出现在经常访问里）
+- (void)refreshFavoritesPageAnimated:(BOOL)animated {
+    id page = _pageViews[(NSUInteger)MenuTabIndexFavorites];
+    if (![page isKindOfClass:[NESFavoritesPageView class]]) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+
+    NSMutableArray<NSString *> *favIdents = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *favItems = [NSMutableArray array];
+    for (NSString *ident in [store favoriteIdentifiers]) {
+        NSDictionary *item = [self favoriteItemForIdentifier:ident];
+        if (!item) continue;                 // 脏 id：静默忽略
+        [favItems addObject:item];
+        [favIdents addObject:ident];
+    }
+
+    // 经常访问独立统计：收藏过的游戏照样要出现，否则「玩两次」永远看不到它
+    NSMutableArray<NSDictionary *> *visitItems = [NSMutableArray array];
+    for (NSString *ident in [store frequentIdentifiersLimitedTo:40]) {
+        NSDictionary *item = [self favoriteItemForIdentifier:ident];
+        if (!item) continue;
+        [visitItems addObject:item];
+    }
+
+    [(NESFavoritesPageView *)page reloadWithFavorites:favItems visits:visitItems night:_themeNight animated:animated];
+}
+
+/// id 换成收藏页要的展示数据；库里查不到直接返回 nil，不造幽灵条目
+- (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return nil;
+
+    NSNumber *index = _gameIndexById[identifier];
+    if (!index) return nil;
+
+    NSUInteger i = index.unsignedIntegerValue;
+    if (i >= _games.count) return nil;
+
+    NSDictionary *g = _games[i];
+    if (![g isKindOfClass:[NSDictionary class]]) return nil;
+
+    id rawTitle = g[@"title"];
+    NSString *title = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : @"未命名";
+    return @{ @"id": identifier, @"title": title, @"cover": @(i) };
+}
+
+- (void)openGameWithIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return;
+    NSNumber *index = _gameIndexById[identifier];
+    if (!index) return;
+    [self launchGameAtIndex:index.unsignedIntegerValue pendingStatePath:nil];
+}
+
+/// 收藏页长按取消收藏：先播「跳起后慢慢消失」动效，动效结束再刷新列表
+- (void)handleUnfavoriteRequest:(NSString *)identifier {
+    if (identifier.length == 0) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    if (![store isFavorite:identifier]) return;
+
+    [store setFavorite:NO forIdentifier:identifier];
+    NSLog(@"[收藏] %@ 已取消收藏（收藏页长按）", identifier);
+
+    [self refreshFavoriteMarks];
+
+    NESFavoritesPageView *favPage = nil;
+    id favPageObj = _pageViews[(NSUInteger)MenuTabIndexFavorites];
+    if ([favPageObj isKindOfClass:[NESFavoritesPageView class]]) {
+        favPage = (NESFavoritesPageView *)favPageObj;
+    }
+    if (!favPage) {
+        for (UIView *sub in self.view.subviews) {
+            if ([sub isKindOfClass:[NESFavoritesPageView class]]) {
+                favPage = (NESFavoritesPageView *)sub;
+                break;
+            }
+        }
+    }
+    if (!favPage) {
+        [self refreshFavoritesPageAnimated:YES];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    __block BOOL refreshed = NO;
+    void (^refreshOnce)(void) = ^{
+        if (refreshed) return;
+        refreshed = YES;
+        [weakSelf refreshFavoritesPageAnimated:NO];
+    };
+    [favPage playUnfavoriteAnimationForIdentifier:identifier completion:^{
+        refreshOnce();
+    }];
+    // 兜底：动效若被打断，也要把列表刷掉
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.20 * (double)NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        refreshOnce();
+    });
+}
+
+/// 批量取消收藏：勾选确认后统一落库，只刷一次页面（不逐款播跳跳动效）
+- (void)handleBulkUnfavoriteWithIdentifiers:(NSArray<NSString *> *)idents {
+    if (![idents isKindOfClass:[NSArray class]] || idents.count == 0) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    NSUInteger removed = 0;
+    for (id ident in idents) {
+        if (![ident isKindOfClass:[NSString class]] || ((NSString *)ident).length == 0) continue;
+        if (![store isFavorite:(NSString *)ident]) continue;
+        [store setFavorite:NO forIdentifier:(NSString *)ident];
+        removed++;
+    }
+    if (removed == 0) return;
+
+    NSLog(@"[收藏] 批量取消 %lu 款收藏", (unsigned long)removed);
+
+    UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+    [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
+
+    [self refreshFavoriteMarks];
+    [self refreshFavoritesPageAnimated:YES];
+}
+
+/// 批量清除经常访问记录：确认弹窗按勾选条数写清范围，并重申「不会删除游戏」
+- (void)presentClearVisitsConfirmForIdentifiers:(NSArray<NSString *> *)identifiers totalCount:(NSInteger)totalCount {
+    NSMutableArray<NSString *> *snapshot = [NSMutableArray array];
+    for (id ident in identifiers) {
+        if (![ident isKindOfClass:[NSString class]]) continue;
+        if (((NSString *)ident).length == 0) continue;
+        if ([snapshot containsObject:(NSString *)ident]) continue;
+        [snapshot addObject:(NSString *)ident];
+    }
+    NSInteger selectedCount = (NSInteger)snapshot.count;
+    if (selectedCount == 0) return;
+
+    // 勾满当前全部访问卡（含「全选」）：走全清路径，文案也按「全部」写
+    BOOL clearAll = (totalCount > 0 && selectedCount >= totalCount);
+    NSString *note = clearAll
+        ? [NSString stringWithFormat:@"将清除全部 %ld 条访问记录，不会删除游戏", (long)totalCount]
+        : [NSString stringWithFormat:@"将清除选中的 %ld 条访问记录，不会删除游戏", (long)selectedCount];
+
+    // 弹窗回调读的是这份冻结快照，异步期间页面再怎么刷也不会改到删除范围
+    NSArray<NSString *> *frozen = [snapshot copy];
+    __weak typeof(self) weakSelf = self;
+    [NESGlassConfirmView presentInView:self.view
+                                 title:@"清除经常访问记录？"
+                                  note:note
+                                 night:_themeNight
+                          confirmTitle:(clearAll ? @"清除全部" : @"清除选中")
+                             onConfirm:^{
+        [weakSelf commitClearVisitRecords:frozen clearAll:clearAll];
+    }];
+}
+
+/// 落地清除：全选走整表清空，否则只摘勾选的那几条，其余次数与打开时间原样保留
+- (void)commitClearVisitRecords:(NSArray<NSString *> *)identifiers clearAll:(BOOL)clearAll {
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    if (clearAll) {
+        [store clearVisitRecords];
+        NSLog(@"[收藏] 已清空经常访问记录（全选清除 %lu 条）", (unsigned long)identifiers.count);
+    } else {
+        NSUInteger removed = [store removeVisitRecordsForIdentifiers:identifiers];
+        if (removed == 0) return;
+        NSLog(@"[收藏] 已清除 %lu 条经常访问记录", (unsigned long)removed);
+    }
+
+    [self refreshFavoritesPageAnimated:YES];
+}
+
+/// 四页统一：存档 / 收藏 / 设置的空态卡与搜索无结果卡都跟同一套日夜走
+- (void)applyThemeToAllPageViews {
+    for (id page in _pageViews) {
+        if ([page isKindOfClass:[NESFavoritesPageView class]]) {
+            [(NESFavoritesPageView *)page applyThemeNight:_themeNight];
+            continue;
+        }
+        if (![page isKindOfClass:[MenuEmptyStateView class]]) continue;
+        [(MenuEmptyStateView *)page applyThemeNight:_themeNight];
+    }
+    if (_searchEmptyView) {
+        [_searchEmptyView applyThemeNight:_themeNight];
+    }
+}
+
+@end
