@@ -45,8 +45,6 @@ typedef NS_ENUM(NSInteger, PadButtonShape) {
 @property (nonatomic, copy, nullable) void (^onLayoutChanged)(void);
 /// 按下 / 抬起状态变化（VC 据此维护按键状态并驱动核心）
 @property (nonatomic, copy, nullable) void (^onPressChanged)(BOOL pressed);
-/// 收到触摸时回调（用于按键自检统计）
-@property (nonatomic, copy, nullable) void (^onTouchActivity)(void);
 
 + (instancetype)buttonWithShape:(PadButtonShape)shape;
 

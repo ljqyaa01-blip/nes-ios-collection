@@ -10,6 +10,7 @@
 #import "PadButton.h"
 
 #import <math.h>
+#import <QuartzCore/QuartzCore.h>
 
 static NSString *const kROMFileName = @"game.nes";
 static NSString *const kSaveFileName = @"tunshi2.sav";
@@ -50,7 +51,6 @@ static NSString *const kQuickButtonKeys[kQuickButtonCount] = {@"qsave", @"qload"
 static NSString *const kQuickButtonTitles[kQuickButtonCount] = {@"快存", @"快读", @"加速", @"减速", @"复位"};
 
 /// 面板内「一键隐藏全部按键」格子标识
-static NSString *const kAllHideToggleName = @"__all__";
 /// 按键显隐表（name -> @(hidden)）
 static NSString *const kPrefPadHideMap = @"nespad.hidemap";
 /// 一键全隐前的显隐快照
@@ -68,6 +68,16 @@ static const CGFloat kPadOpacityMin = 0.15;
 static const CGFloat kPadScaleMin = 0.45;
 static const CGFloat kPadScaleMax = 1.60;
 static const CGFloat kPadScaleStep = 0.05;
+
+/// 游戏内底排五图标（速加 / 声音 / 存档 / 读档 / 菜单）
+static const NSInteger kPadToolCount = 5;
+static const CGFloat kPadToolIconBaseSide = 28.0;   // 图标视觉基准尺寸
+static const CGFloat kPadToolHitMinSide = 44.0;     // 命中区基准尺寸
+static NSString *const kPrefMuted = @"nespad.muted";
+/// 主界面主题（与 MenuViewController 共用同一持久化键，用于日夜双配色）
+static NSString *const kPrefMenuThemeNight = @"nesmenu.theme.night";
+static NSString *const kPadToolTitles[5] = {@"速加", @"声音", @"存档", @"读档", @"菜单"};
+static NSString *const kPadToolIconBase[5] = {@"pad_speed", @"pad_sound", @"pad_save", @"pad_load", @"pad_menu"};
 
 /// 摇杆标识
 static NSString *const kPadStickName = @"stick";
@@ -110,8 +120,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 方向位变化回调（0 表示回到中心）
 @property (nonatomic, copy, nullable) void (^onDirectionMask)(NSInteger mask);
-/// 收到触摸时回调（用于按键自检统计）
-@property (nonatomic, copy, nullable) void (^onTouchActivity)(void);
 /// 编辑模式下被按下（设为当前选中项）
 @property (nonatomic, copy, nullable) void (^onSelectRequested)(void);
 /// 编辑模式下拖动松手（持久化位置）
@@ -134,10 +142,58 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+#pragma mark - 底排工具图标按钮
+
+@interface PadToolButton : UIButton
+/// 静音斜线（仅声音图标使用）
+@property (nonatomic, strong, nullable) CAShapeLayer *muteSlash;
+/// 图标视觉尺寸占按钮边长的比例
+@property (nonatomic, assign) CGFloat iconRatio;
+@end
+
+@implementation PadToolButton
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.adjustsImageWhenHighlighted = NO;
+        self.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        self.iconRatio = 0.62;
+    }
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.alpha = highlighted ? 0.55 : 1.0;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w < 2.0 || h < 2.0) return;
+    CGFloat visual = MIN(w, h) * self.iconRatio;
+    CGFloat dx = floor(MAX(0.0, (w - visual) * 0.5));
+    CGFloat dy = floor(MAX(0.0, (h - visual) * 0.5));
+    self.imageEdgeInsets = UIEdgeInsetsMake(dy, dx, dy, dx);
+
+    if (self.muteSlash) {
+        UIBezierPath *slash = [UIBezierPath bezierPath];
+        [slash moveToPoint:CGPointMake(dx + visual * 0.10, dy + visual * 0.90)];
+        [slash addLineToPoint:CGPointMake(dx + visual * 0.90, dy + visual * 0.10)];
+        self.muteSlash.frame = self.bounds;
+        self.muteSlash.path = slash.CGPath;
+    }
+}
+
+@end
+
 #pragma mark - 全屏权威输入层（通道 B）
 
 /// 置顶的全屏透明视图：不依赖任何子视图命中链，直接用 self.view 绝对坐标命中按键矩形与摇杆圆域，
-/// 从根本上消除"按键可见但触摸到不了"的隐患。菜单按钮 / 编辑工具条 / 自检面板所在区域自动放行。
+/// 从根本上消除"按键可见但触摸到不了"的隐患。菜单按钮 / 编辑工具条 / 底排五图标所在区域自动放行。
 @interface PadInputLayer : UIView
 
 @property (nonatomic, weak, nullable) PlayViewController *controller;
@@ -195,15 +251,10 @@ NS_ASSUME_NONNULL_BEGIN
     NSUInteger _turboAFrames;
     NSUInteger _turboBFrames;
 
-    /// 按键自检统计
-    NSUInteger _touchCountA;
-    NSUInteger _touchCountB;
-    NSString *_lastHitName;
 
-    /// 自检面板
-    UIView *_selfCheckPanel;
-    UILabel *_selfCheckLabel;
 
+    UIView *_padToolBar;
+    NSMutableArray<PadToolButton *> *_padToolButtons;
     UIButton *_menuButton;
     UILabel *_hintLabel;
     UILabel *_pauseLabel;
@@ -306,6 +357,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // 自绘存档面板
 - (void)showSaveSlotsPanel;
+- (void)showSaveSlotsPanelPreferRead:(BOOL)preferRead;
 - (void)closeSaveSlotsPanel;
 - (NSString *)savePanelPathForTag:(NSInteger)tag;
 - (void)savePanelReadTapped:(UIButton *)sender;
@@ -391,6 +443,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)buildMenuButton;
 - (void)buildLabels;
 - (void)layoutPadControls;
+- (void)buildPadTools;
+- (void)layoutPadTools;
+- (void)refreshPadToolIcons;
+- (CGFloat)padToolIconSide;
+- (CGFloat)padToolHitSide;
+- (NSString *)padToolIconNameForIndex:(NSInteger)index;
+- (BOOL)isDayTheme;
+- (void)loadMutedPreference;
+- (void)setMuted:(BOOL)muted announce:(BOOL)announce;
+- (void)padToolTapped:(PadToolButton *)sender;
+- (void)padHideAllTapped:(UIButton *)sender;
 - (UIFont *)titleFontForControlNamed:(NSString *)name side:(CGFloat)side;
 - (void)enforceViewOrder;
 - (NSString *)resolveROMPath;
@@ -416,7 +479,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setHeld:(BOOL)held forKey:(nullable NSString *)key;
 - (void)updateOutputForKey:(NSString *)key;
 - (void)applyStickMask:(NSInteger)mask;
-- (void)noteTouchActivityOnChannelA;
 - (BOOL)isPointInInteractiveChrome:(CGPoint)point;
 - (void)syncTouchesFromEvent:(UIEvent *)event;
 - (void)authoritativeTouchBeganAtPoint:(CGPoint)point ref:(nullable NSValue *)ref;
@@ -425,10 +487,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)releaseAllPadButtons;
 - (nullable PadButton *)padButtonAtPoint:(CGPoint)point;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer;
-- (void)showSelfCheckPanel;
-- (void)hideSelfCheckPanel;
-- (void)layoutSelfCheckPanel;
-- (void)refreshSelfCheckPanel;
 - (void)showMenu;
 - (void)presentSheet:(UIAlertController *)sheet attempt:(NSInteger)attempt;
 - (void)presentMainMenu;
@@ -471,7 +529,7 @@ NS_ASSUME_NONNULL_END
 }
 
 /// 自己承接命中：只要点在自身上，就由本层统一分发；
-/// 落在交互控件（菜单 / 工具条 / 自检面板）区域时返回 nil，让父视图继续命中下层控件。
+/// 落在交互控件（菜单 / 工具条 / 底排五图标）区域时返回 nil，让父视图继续命中下层控件。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || !self.userInteractionEnabled || self.alpha <= 0.01) {
         return nil;
@@ -626,7 +684,6 @@ NS_ASSUME_NONNULL_END
 #pragma mark 触摸
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.onTouchActivity) self.onTouchActivity();
 
     UITouch *touch = touches.anyObject;
     if (_editingLayout) {
@@ -976,9 +1033,6 @@ NS_ASSUME_NONNULL_END
     _turboBPhase = NO;
     _turboAFrames = 0;
     _turboBFrames = 0;
-    _touchCountA = 0;
-    _touchCountB = 0;
-    _lastHitName = @"无";
     _stickRadiusNormalized = 0.0;
     _fallbackStickOrigin = CGPointZero;
     _fallbackStickActive = NO;
@@ -1016,13 +1070,14 @@ NS_ASSUME_NONNULL_END
 
     // 所有控件直接挂在 self.view 上：不再有任何中间容器参与命中链
     [self buildPadControls];
+    [self buildPadTools];
     [self buildQuickButtons];
     [self buildMenuButton];
     [self buildLabels];
 
     // 通道 B：置顶全屏权威输入层。
     // 它自己按 self.view 绝对坐标做命中（摇杆圆域 / 按键矩形），不经过任何子视图的命中链，
-    // 因此不存在"某个视图吞掉触摸"的可能；只有菜单按钮 / 工具条 / 自检面板区域会放行给下层。
+    // 因此不存在"某个视图吞掉触摸"的可能；只有菜单按钮 / 工具条 / 底排五图标区域会放行给下层。
     _inputLayer = [[PadInputLayer alloc] initWithFrame:self.view.bounds];
     _inputLayer.controller = self;
     __weak PlayViewController *weakSelfForInputLayer = self;
@@ -1034,6 +1089,7 @@ NS_ASSUME_NONNULL_END
     [self.view addSubview:_inputLayer];
 
     [self loadPreferences];
+    [self loadMutedPreference];
 
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *saveName = kSaveFileName;
@@ -1058,6 +1114,8 @@ NS_ASSUME_NONNULL_END
     // 第二次强制重排：等视图真正上屏后按最终尺寸再算一遍，避免首帧 bounds 未定
     _screenView.frame = self.view.bounds;
     [self layoutPadControls];
+    [self layoutPadTools];
+    [self refreshPadToolIcons];
     [self enforceViewOrder];
 }
 
@@ -1079,6 +1137,9 @@ NS_ASSUME_NONNULL_END
     // 摇杆 + 按键：默认布局 + 自定义归一化位置 + 单控件尺寸倍率
     [self layoutPadControls];
 
+    // 底排五图标：随按键大小缩放并居中
+    [self layoutPadTools];
+
     // 菜单按钮（右上）
     _menuButton.frame = CGRectMake(W - inset.right - margin - 64.0, inset.top + 14.0, 64.0, 34.0);
 
@@ -1093,7 +1154,6 @@ NS_ASSUME_NONNULL_END
     _hintLabel.frame = CGRectInset(bounds, 60.0, 60.0);
     _pauseLabel.frame = bounds;
 
-    [self layoutSelfCheckPanel];
     [self enforceViewOrder];
 
     // 仅在屏幕尺寸真正变化时清空按下态：避免常规布局回调把正按住的键误复位
@@ -1273,10 +1333,6 @@ NS_ASSUME_NONNULL_END
         __strong PlayViewController *s = weakSelf;
         if (s) [s applyStickMask:mask];
     };
-    _stick.onTouchActivity = ^{
-        __strong PlayViewController *s = weakSelf;
-        if (s) [s noteTouchActivityOnChannelA];
-    };
     _stick.onSelectRequested = ^{
         __strong PlayViewController *s = weakSelf;
         if (s) [s selectPadControlAtIndex:0];
@@ -1297,10 +1353,6 @@ NS_ASSUME_NONNULL_END
         button.onPressChanged = ^(BOOL pressed) {
             __strong PlayViewController *s = weakSelf;
             if (s) [s setHeld:pressed forKey:name];
-        };
-        button.onTouchActivity = ^{
-            __strong PlayViewController *s = weakSelf;
-            if (s) [s noteTouchActivityOnChannelA];
         };
         button.onSelectRequested = ^{
             __strong PlayViewController *s = weakSelf;
@@ -1327,12 +1379,6 @@ NS_ASSUME_NONNULL_END
             __strong PlayViewController *strongSelf = weakAB;
             if (!strongSelf) return;
             [strongSelf setHeld:pressed forKey:@"ab"];
-        };
-        _btnAB.onTouchActivity = ^{
-            __strong PlayViewController *strongSelf = weakAB;
-            if (!strongSelf) return;
-            strongSelf->_touchCountA += 1;
-            [strongSelf refreshSelfCheckPanel];
         };
         _btnAB.onSelectRequested = ^{
             __strong PlayViewController *strongSelf = weakAB;
@@ -1402,6 +1448,8 @@ NS_ASSUME_NONNULL_END
     }
 
     CGFloat margin = 22.0;
+    // D 批：底排五图标占位，摇杆与右侧按键整体上抬，避免压住工具条
+    CGFloat toolLift = [self padToolHitSide] * 0.55;
     BOOL compactPreset = [_padPreset isEqualToString:kPadPresetCompact];
 
     CGFloat baseSide = MIN(H * 0.30, 104.0);
@@ -1430,7 +1478,7 @@ NS_ASSUME_NONNULL_END
     // 摇杆半径硬下限 30pt（原 46pt）
     if (radius < 30.0) radius = 30.0;
 
-    CGPoint stickCenter = CGPointMake(inset.left + margin + radius, H - inset.bottom - margin - radius);
+    CGPoint stickCenter = CGPointMake(inset.left + margin + radius, H - inset.bottom - margin - radius - toolLift);
     NSValue *stickCustom = _customCenters[kPadStickName];
     if (stickCustom) {
         CGPoint n = stickCustom.CGPointValue;
@@ -1444,7 +1492,7 @@ NS_ASSUME_NONNULL_END
     _stick.center = stickCenter;
 
     // ---- 按键默认位置（AB 居右下，开始/选择居中偏下）----
-    CGFloat by = H - inset.bottom - margin - side * 0.62;
+    CGFloat by = H - inset.bottom - margin - side * 0.62 - toolLift;
     CGFloat bx = W - inset.right - margin - side * 0.62;
 
     // 预设差异：经典家用机 A 斜向 1.02s / 0.55s；掌机紧凑更贴近、开始选择更低
@@ -1464,7 +1512,8 @@ NS_ASSUME_NONNULL_END
     defaultCenters[3] = CGPointMake(bx + side * 0.12, by - side * 1.08);                              // B＋
     baseSizes[3] = CGSizeMake(side * 0.70, side * 0.70);
 
-    CGFloat midY = H - inset.bottom - (compactPreset ? 12.0 : 20.0) - side * (compactPreset ? 0.26 : 0.31);
+    // D 批：底排交给五图标工具条，select / start 上移到工具条之上居中
+    CGFloat midY = H - inset.bottom - 8.0 - [self padToolHitSide] - 6.0 - side * (compactPreset ? 0.28 : 0.32);
     CGFloat midDx = side * (compactPreset ? 0.54 : 0.68);
     defaultCenters[4] = CGPointMake(W * 0.5 + midDx, midY);          // 开始
     baseSizes[4] = CGSizeMake(side * 1.16, side * 0.62);
@@ -1517,6 +1566,192 @@ NS_ASSUME_NONNULL_END
                                     MAX(abW * 0.5 + 2.0, MIN(abCenter.y, abViewSize.height - abW * 0.5 - 2.0)));
         _btnAB.titleLabel.font = [UIFont systemFontOfSize:MAX(12.0, abW * 0.34) weight:UIFontWeightHeavy];
     }
+
+    // D 批：底排五图标与按键共用同一套缩放几何
+    [self layoutPadTools];
+}
+
+#pragma mark - 游戏内底排五图标（速加 / 声音 / 存档 / 读档 / 菜单）
+
+/// 底排图标视觉尺寸：28pt 基准，随按键大小整体缩放
+- (CGFloat)padToolIconSide {
+    CGFloat side = kPadToolIconBaseSide * _padScale;
+    if (side < 16.0) side = 16.0;
+    return side;
+}
+
+/// 底排图标命中区：44pt 基准，随按键大小缩放，且始终包住图标
+- (CGFloat)padToolHitSide {
+    CGFloat hit = kPadToolHitMinSide * _padScale;
+    CGFloat iconSide = [self padToolIconSide];
+    if (hit < iconSide + 6.0) hit = iconSide + 6.0;
+    if (hit < 24.0) hit = 24.0;
+    return hit;
+}
+
+/// 是否处于日间主题（与主界面共用 nesmenu.theme.night，未设置时沿用夜间皮肤）
+- (BOOL)isDayTheme {
+    NSNumber *flag = [[NSUserDefaults standardUserDefaults] objectForKey:kPrefMenuThemeNight];
+    if (!flag) return NO;
+    return !flag.boolValue;
+}
+
+/// 图标素材名：夜间用基名，日间用 "_day" 变体，日间素材缺失时回退原图
+- (NSString *)padToolIconNameForIndex:(NSInteger)index {
+    if (index < 0 || index >= kPadToolCount) return nil;
+    NSString *base = kPadToolIconBase[index];
+    if ([self isDayTheme]) {
+        NSString *dayName = [base stringByAppendingString:@"_day"];
+        if ([UIImage imageNamed:dayName] != nil) return dayName;
+    }
+    return base;
+}
+
+- (void)buildPadTools {
+    if (_padToolBar) return;
+    _padToolBar = [[UIView alloc] initWithFrame:CGRectZero];
+    _padToolBar.backgroundColor = [UIColor clearColor];
+    _padToolBar.userInteractionEnabled = YES;
+    [self.view addSubview:_padToolBar];
+
+    if (!_padToolButtons) _padToolButtons = [NSMutableArray arrayWithCapacity:kPadToolCount];
+    [_padToolButtons removeAllObjects];
+    for (NSInteger i = 0; i < kPadToolCount; i++) {
+        PadToolButton *button = [[PadToolButton alloc] initWithFrame:CGRectZero];
+        button.tag = i;
+        button.iconRatio = 0.62;
+        button.accessibilityLabel = kPadToolTitles[i];
+        [button addTarget:self action:@selector(padToolTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [_padToolBar addSubview:button];
+        [_padToolButtons addObject:button];
+    }
+    [self refreshPadToolIcons];
+    [self applyPadOpacity:_padOpacity];
+}
+
+- (void)layoutPadTools {
+    if (!_padToolBar || _padToolButtons.count == 0) return;
+    CGFloat W = self.view.bounds.size.width;
+    CGFloat H = self.view.bounds.size.height;
+    if (W < 10.0 || H < 10.0) return;
+
+    UIEdgeInsets inset = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) inset = self.view.safeAreaInsets;
+
+    CGFloat hit = [self padToolHitSide];
+    CGFloat gap = MAX(6.0, hit * 0.16);
+    CGFloat totalW = hit * (CGFloat)kPadToolCount + gap * (CGFloat)(kPadToolCount - 1);
+
+    // 窄屏保护：整排装不下时等比收小
+    CGFloat maxW = W - 24.0;
+    if (totalW > maxW && totalW > 1.0) {
+        CGFloat k = maxW / totalW;
+        hit *= k;
+        gap *= k;
+        totalW = hit * (CGFloat)kPadToolCount + gap * (CGFloat)(kPadToolCount - 1);
+    }
+
+    // 垂直位置：优先贴屏幕底部，但必须让开摇杆与 A/B 等按键的顶边，避免压到手柄区
+    CGFloat padTop = H - inset.bottom;
+    UIView *bottomViews[6] = {_stick, _btnA, _btnB, _btnTurboA, _btnTurboB, _btnAB};
+    for (NSInteger vi = 0; vi < 6; vi++) {
+        UIView *v = bottomViews[vi];
+        if (!v || v.hidden || v.bounds.size.height < 1.0) continue;
+        CGFloat top = CGRectGetMinY(v.frame);
+        if (top > 0.0 && top < padTop) padTop = top;
+    }
+    CGFloat barY = MIN(H - inset.bottom - 8.0 - hit, padTop - 8.0 - hit);
+    if (barY < inset.top + 8.0) barY = inset.top + 8.0;
+    _padToolBar.frame = CGRectMake(floor((W - totalW) * 0.5), floor(barY), ceil(totalW), ceil(hit));
+
+    CGFloat iconSide = [self padToolIconSide];
+    CGFloat ratio = MIN(1.0, iconSide / MAX(hit, 1.0));
+    for (NSInteger i = 0; i < (NSInteger)_padToolButtons.count; i++) {
+        PadToolButton *button = _padToolButtons[(NSUInteger)i];
+        button.iconRatio = ratio;
+        button.frame = CGRectMake((CGFloat)i * (hit + gap), 0.0, hit, hit);
+    }
+}
+
+- (void)refreshPadToolIcons {
+    if (_padToolButtons.count == 0) return;
+    for (NSInteger i = 0; i < (NSInteger)_padToolButtons.count && i < kPadToolCount; i++) {
+        PadToolButton *button = _padToolButtons[(NSUInteger)i];
+        NSString *name = [self padToolIconNameForIndex:i];
+        UIImage *icon = name.length > 0 ? [UIImage imageNamed:name] : nil;
+        if (icon) [button setImage:icon forState:UIControlStateNormal];
+        button.accessibilityLabel = kPadToolTitles[i];
+        button.accessibilityValue = (_muted && i == 1) ? @"已静音" : nil;
+
+        // 声音图标按静音状态叠加禁用斜线
+        if (i == 1) {
+            if (_muted) {
+                if (!button.muteSlash) {
+                    CAShapeLayer *slash = [CAShapeLayer layer];
+                    slash.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.95].CGColor;
+                    slash.lineWidth = 2.0;
+                    slash.lineCap = kCALineCapRound;
+                    slash.fillColor = [UIColor clearColor].CGColor;
+                    [button.layer addSublayer:slash];
+                    button.muteSlash = slash;
+                }
+                button.muteSlash.hidden = NO;
+            } else if (button.muteSlash) {
+                button.muteSlash.hidden = YES;
+            }
+        }
+        [button setNeedsLayout];
+    }
+    [self layoutPadTools];
+}
+
+
+- (void)padToolTapped:(PadToolButton *)sender {
+    switch (sender.tag) {
+        case 0:     // 速加：循环切换变速档位
+            [self setSpeedIndex:(_speedIndex + 1) % 8 announce:YES];
+            [self refreshPadToolIcons];
+            break;
+        case 1:     // 声音：静音开关（持久化到 nespad.muted）
+            [self setMuted:!_muted announce:YES];
+            break;
+        case 2:     // 存档
+            [self showSaveSlotsPanelPreferRead:NO];
+            break;
+        case 3:     // 读档
+            [self showSaveSlotsPanelPreferRead:YES];
+            break;
+        case 4:     // 菜单
+            [self showMenu];
+            break;
+        default:
+            break;
+    }
+}
+
+- (void)loadMutedPreference {
+    NSNumber *saved = [[NSUserDefaults standardUserDefaults] objectForKey:kPrefMuted];
+    _muted = saved ? saved.boolValue : NO;
+    if (_core) [_core setMuted:_muted];
+}
+
+- (void)setMuted:(BOOL)muted announce:(BOOL)announce {
+    _muted = muted;
+    [[NSUserDefaults standardUserDefaults] setBool:muted forKey:kPrefMuted];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    if (_core) [_core setMuted:muted];
+    [self refreshPadToolIcons];
+    if (announce) {
+        [self flashTip:(muted ? @"已静音" : @"声音已开启") resumeAfter:NO];
+    }
+}
+
+/// 「按键大小」二级页里的一键隐藏入口
+- (void)padHideAllTapped:(UIButton *)sender {
+    [self applyPadAllHidden:!_padAllHidden];
+    [sender setTitle:(_padAllHidden ? @"已隐藏全部（点按恢复）" : @"一键隐藏全部按键")
+            forState:UIControlStateNormal];
+    [self flashTip:(_padAllHidden ? @"已隐藏全部按键，点此可恢复" : @"已显示全部按键") resumeAfter:NO];
 }
 
 /// 按控件类型给出随尺寸变化的字号
@@ -1530,7 +1765,7 @@ NS_ASSUME_NONNULL_END
     return [UIFont systemFontOfSize:MAX(15.0, side * 0.42) weight:UIFontWeightSemibold];
 }
 
-/// 强制层级：屏幕最底 → 摇杆 → 按键 → 菜单 → 提示 → 暂停 → 自检面板
+/// 强制层级：屏幕最底 → 摇杆 → 按键 → 菜单 → 提示 → 暂停 → 底排五图标 → 输入层
 - (void)enforceViewOrder {
     if (_screenView.superview == self.view) {
         [self.view sendSubviewToBack:_screenView];
@@ -1543,7 +1778,7 @@ NS_ASSUME_NONNULL_END
     if (_hintLabel) [self.view bringSubviewToFront:_hintLabel];
     if (_pauseLabel) [self.view bringSubviewToFront:_pauseLabel];
     if (_layoutBar) [self.view bringSubviewToFront:_layoutBar];
-    if (_selfCheckPanel) [self.view bringSubviewToFront:_selfCheckPanel];
+    if (_padToolBar) [self.view bringSubviewToFront:_padToolBar];
     // 全屏输入层永远位于最上层：保证触摸先到达它，再由它统一分发到摇杆/按键
     if (_inputLayer) [self.view bringSubviewToFront:_inputLayer];
 
@@ -1603,7 +1838,6 @@ NS_ASSUME_NONNULL_END
     [self.view layoutIfNeeded];
     [self layoutPadControls];
     [self enforceViewOrder];
-    [self refreshSelfCheckPanel];
 
     [self startLoop];
 
@@ -1800,6 +2034,8 @@ NS_ASSUME_NONNULL_END
 
 - (void)handleBecomeActive {
     [self setPaused:NO];
+    // 从菜单返回后主题可能变化，底排图标与 select/start 需按日夜配色重取
+    [self refreshPadToolIcons];
 }
 
 - (void)setPaused:(BOOL)paused {
@@ -1819,7 +2055,6 @@ NS_ASSUME_NONNULL_END
         [self releaseAllPadButtons];
         if (_core) [_core releaseAllButtons];
     }
-    [self refreshSelfCheckPanel];
 }
 
 - (void)saveBattery {
@@ -1882,9 +2117,7 @@ NS_ASSUME_NONNULL_END
         _turboBFrames = 0;
     }
 
-    _lastHitName = key;
     [self updateOutputForKey:key];
-    [self refreshSelfCheckPanel];
 }
 
 /// 把某个键的当前状态写到核心（位运算置位/清位，幂等）
@@ -1918,8 +2151,7 @@ NS_ASSUME_NONNULL_END
 /// 摇杆方向位 -> 四个方向键（对角线同时置位两个方向）
 - (void)applyStickMask:(NSInteger)mask {
     _stickMask = mask;
-    if (mask != 0) {
-        _lastHitName = @"摇杆";   // 通道 A 也参与自检显示
+    if (mask != 0) {   // 通道 A 命中的按键同样并入本帧输入
     }
     if (_core) {
         [_core setButton:NESButtonUp pressed:(mask & kNESDirUp) != 0];
@@ -1927,12 +2159,6 @@ NS_ASSUME_NONNULL_END
         [_core setButton:NESButtonLeft pressed:(mask & kNESDirLeft) != 0];
         [_core setButton:NESButtonRight pressed:(mask & kNESDirRight) != 0];
     }
-    [self refreshSelfCheckPanel];
-}
-
-- (void)noteTouchActivityOnChannelA {
-    _touchCountA++;
-    [self refreshSelfCheckPanel];
 }
 
 - (void)releaseAllPadButtons {
@@ -1956,7 +2182,6 @@ NS_ASSUME_NONNULL_END
         [_core setButton:NESButtonStart pressed:NO];
         [_core setButton:NESButtonSelect pressed:NO];
     }
-    [self refreshSelfCheckPanel];
 }
 
 #pragma mark 通道 B：自行命中
@@ -1975,11 +2200,8 @@ NS_ASSUME_NONNULL_END
 
 - (void)fallbackTouchBeganAtPoint:(CGPoint)point ref:(NSValue *)ref {
     if (!ref) return;
-    _touchCountB++;
 
     if (_paused || !_romReady || _layoutEditing) {
-        _lastHitName = @"未启用";
-        [self refreshSelfCheckPanel];
         return;
     }
 
@@ -1988,13 +2210,11 @@ NS_ASSUME_NONNULL_END
         NSString *name = [self nameForPadButton:button];
         if (name.length > 0) {
             _fallbackTargets[ref] = name;
-            _lastHitName = name;
             button.pressed = YES;      // 同步外观，同时触发统一状态入口
             [self setHeld:YES forKey:name];
         }
     } else if (_stick.inputEnabled && [_stick containsGlobalPoint:point]) {
         _fallbackTargets[ref] = kPadStickName;
-        _lastHitName = @"摇杆";
         if (!_fallbackStickActive) {
             _fallbackStickActive = YES;
             _fallbackStickOrigin = [self stickFixedCenterPoint];
@@ -2002,9 +2222,7 @@ NS_ASSUME_NONNULL_END
             [self applyStickMask:[NESStickView directionMaskForOffset:[self normalizedStickOffset:fallbackDelta] radius:_stick.radius]];
         }
     } else {
-        _lastHitName = @"空白";
     }
-    [self refreshSelfCheckPanel];
 }
 
 - (void)fallbackTouchMovedAtPoint:(CGPoint)point ref:(NSValue *)ref {
@@ -2037,7 +2255,6 @@ NS_ASSUME_NONNULL_END
             break;
         }
     }
-    [self refreshSelfCheckPanel];
 }
 
 - (void)fallbackTouchCancelledWithRef:(NSValue *)ref {
@@ -2123,7 +2340,7 @@ NS_ASSUME_NONNULL_END
 - (BOOL)isPointInInteractiveChrome:(CGPoint)point {
     if (_menuButton && !_menuButton.hidden && CGRectContainsPoint(_menuButton.frame, point)) return YES;
     if (_layoutBar && !_layoutBar.hidden && CGRectContainsPoint(_layoutBar.frame, point)) return YES;
-    if (_selfCheckPanel && !_selfCheckPanel.hidden && CGRectContainsPoint(_selfCheckPanel.frame, point)) return YES;
+    if (_padToolBar && !_padToolBar.hidden && CGRectContainsPoint(_padToolBar.frame, point)) return YES;
     if (_savePanel && !_savePanel.hidden && CGRectContainsPoint(_savePanel.frame, point)) return YES;
     if (_tunePanel && !_tunePanel.hidden && CGRectContainsPoint(_tunePanel.frame, point)) return YES;
     if (_quickPanel && !_quickPanel.hidden && CGRectContainsPoint(_quickPanel.frame, point)) return YES;
@@ -2166,7 +2383,7 @@ NS_ASSUME_NONNULL_END
             continue;
         }
 
-        // 起手阶段：菜单键 / 布局工具条 / 自检面板 / 存档面板区域不放行
+        // 起手阶段：菜单键 / 布局工具条 / 底排五图标 / 存档面板区域不放行
         if ([self isPointInInteractiveChrome:point]) {
             [_fallbackTargets removeObjectForKey:ref];
             [_stickOrigins removeObjectForKey:ref];
@@ -2225,19 +2442,14 @@ NS_ASSUME_NONNULL_END
         [self setHeld:pressed forKey:name];
     }
 
-    if (counts.count > 0) _lastHitName = counts.allKeys.firstObject;
-    [self refreshSelfCheckPanel];
 }
 
 - (void)authoritativeTouchBeganAtPoint:(CGPoint)point ref:(nullable NSValue *)ref {
     if (!ref) return;
 
-    _touchCountB += 1;
 
-    // 暂停 / 编辑布局：只记录自检信息，不驱动游戏输入
+    // 暂停 / 编辑布局：只记录触摸状态，不驱动游戏输入
     if (_paused || _layoutEditing) {
-        _lastHitName = @"未启用";
-        [self refreshSelfCheckPanel];
         return;
     }
 
@@ -2247,31 +2459,26 @@ NS_ASSUME_NONNULL_END
     NSString *buttonName = [self nameForPadButton:[self padButtonAtPoint:point]];
     if (buttonName.length > 0) {
         _fallbackTargets[ref] = buttonName;
-        _lastHitName = buttonName;
         PadButton *button = [self padButtonAtPoint:point];
         button.pressed = YES;
         [self setHeld:YES forKey:buttonName];
-        [self refreshSelfCheckPanel];
         return;
     }
 
     if ([self isPointInStickZone:point] && ![self hasActiveStickRefExcluding:ref]) {
         _fallbackTargets[ref] = kPadStickName;
         _stickOrigins[ref] = [NSValue valueWithCGPoint:[self stickFixedCenterPoint]];
-        _lastHitName = @"摇杆";
         _fallbackStickActive = YES;
         _fallbackStickOrigin = [self stickFixedCenterPoint];
         // 按下即按“该点相对圆心”的方向立即输出，无需先点住圆心再拖动
         CGPoint stickStartDelta = CGPointMake(point.x - _fallbackStickOrigin.x, point.y - _fallbackStickOrigin.y);
         [_stick applyExternalOffset:stickStartDelta pressed:YES];
         [self applyStickMask:[NESStickView directionMaskForOffset:[self normalizedStickOffset:stickStartDelta] radius:_stick.radius]];
-        [self refreshSelfCheckPanel];
         return;
     }
 
     [_fallbackTargets removeObjectForKey:ref];
     [_stickOrigins removeObjectForKey:ref];
-    [self refreshSelfCheckPanel];
 }
 
 - (void)authoritativeTouchMovedAtPoint:(CGPoint)point ref:(nullable NSValue *)ref {
@@ -2305,7 +2512,6 @@ NS_ASSUME_NONNULL_END
                 break;
             }
         }
-        [self refreshSelfCheckPanel];
         return;
     }
 
@@ -2318,10 +2524,8 @@ NS_ASSUME_NONNULL_END
             }
         }
         _fallbackTargets[ref] = hitName;
-        _lastHitName = hitName;
         hit.pressed = YES;
         [self setHeld:YES forKey:hitName];
-        [self refreshSelfCheckPanel];
     }
 }
 
@@ -2335,7 +2539,6 @@ NS_ASSUME_NONNULL_END
         _fallbackStickActive = NO;
         [_stick applyExternalOffset:CGPointZero pressed:NO];
         [self applyStickMask:0];
-        [self refreshSelfCheckPanel];
         return;
     }
 
@@ -2346,7 +2549,6 @@ NS_ASSUME_NONNULL_END
             break;
         }
     }
-    [self refreshSelfCheckPanel];
 }
 
 #pragma mark - UIGestureRecognizerDelegate
@@ -2358,110 +2560,6 @@ NS_ASSUME_NONNULL_END
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     return YES;   // 任何触摸都进入通道 B
 }
-
-#pragma mark - 按键自检面板
-
-- (void)showSelfCheckPanel {
-    if (!_selfCheckPanel) {
-        UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 372.0, 108.0)];
-        panel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.74];
-        panel.layer.cornerRadius = 12.0;
-        panel.layer.borderWidth = 1.0;
-        panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-        panel.userInteractionEnabled = YES;
-
-        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12.0, 10.0, 372.0 - 84.0, 108.0 - 20.0)];
-        label.numberOfLines = 0;
-        label.textAlignment = NSTextAlignmentLeft;
-        label.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
-        label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-        label.userInteractionEnabled = NO;
-        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [panel addSubview:label];
-        _selfCheckLabel = label;
-
-        UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-        close.frame = CGRectMake(372.0 - 62.0, 6.0, 54.0, 28.0);
-        [close setTitle:@"关闭" forState:UIControlStateNormal];
-        close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-        [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.82] forState:UIControlStateNormal];
-        close.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-        [close addTarget:self action:@selector(hideSelfCheckPanel) forControlEvents:UIControlEventTouchUpInside];
-        [panel addSubview:close];
-
-        _selfCheckPanel = panel;
-        [self.view addSubview:panel];
-    }
-
-    _selfCheckPanel.hidden = NO;
-    [self layoutSelfCheckPanel];
-    [self refreshSelfCheckPanel];
-    [self.view bringSubviewToFront:_selfCheckPanel];
-}
-
-- (void)hideSelfCheckPanel {
-    _selfCheckPanel.hidden = YES;
-}
-
-- (void)layoutSelfCheckPanel {
-    if (!_selfCheckPanel) return;
-    CGRect bounds = self.view.bounds;
-    UIEdgeInsets inset = UIEdgeInsetsZero;
-    if (@available(iOS 11.0, *)) {
-        inset = self.view.safeAreaInsets;
-    }
-    CGSize size = _selfCheckPanel.bounds.size;
-    _selfCheckPanel.frame = CGRectMake((bounds.size.width - size.width) * 0.5,
-                                       inset.top + 54.0,
-                                       size.width,
-                                       size.height);
-}
-
-- (void)refreshSelfCheckPanel {
-    if (!_selfCheckLabel) return;
-
-    NSString *coreState = nil;
-    if (!_core) {
-        coreState = @"空";
-    } else if (_romReady) {
-        coreState = @"就绪";
-    } else {
-        coreState = @"已创建（ROM 未就绪）";
-    }
-
-    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
-    if (_stickMask & kNESDirUp) [dirs addObject:@"上"];
-    if (_stickMask & kNESDirDown) [dirs addObject:@"下"];
-    if (_stickMask & kNESDirLeft) [dirs addObject:@"左"];
-    if (_stickMask & kNESDirRight) [dirs addObject:@"右"];
-    NSString *dirText = dirs.count ? [dirs componentsJoinedByString:@"+"] : @"中位";
-
-    NSString *heldText = @"无";
-    if (_heldKeys.count > 0) {
-        NSArray<NSString *> *sorted = [_heldKeys.allObjects sortedArrayUsingSelector:@selector(compare:)];
-        heldText = [sorted componentsJoinedByString:@"、"];
-    }
-
-    NSString *portText = @"-";
-    if (_core) {
-        unsigned dev = _core.controllerPortDevice;
-        portText = (dev == 0)
-            ? @"未注册"
-            : [NSString stringWithFormat:@"0x%X%@", dev, (dev == 0x101 ? @"" : @"(异常)")];
-    }
-
-    _selfCheckLabel.text = [NSString stringWithFormat:
-                            @"累计触摸：A 通道 %lu / B 通道 %lu\n最近命中：%@\n核心：%@  方向：%@\n端口设备：%@\n按住：%@\n输入开关：%@",
-                            (unsigned long)_touchCountA,
-                            (unsigned long)_touchCountB,
-                            _lastHitName.length > 0 ? _lastHitName : @"无",
-                            coreState,
-                            dirText,
-                            portText,
-                            heldText,
-                            (_paused ? @"已暂停" : (_layoutEditing ? @"编辑布局" : @"开启"))];
-}
-
 
 #pragma mark - 菜单
 
@@ -2565,16 +2663,6 @@ NS_ASSUME_NONNULL_END
         if (s) [s showPadLayoutPanel];
     }]];
 
-    // 触摸链路自检：用于实证控件是否收到触摸、核心是否就绪
-    [sheet addAction:[UIAlertAction actionWithTitle:@"按键自检（触摸诊断）"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *a) {
-        __strong PlayViewController *s = weakSelf;
-        if (!s) return;
-        [s showSelfCheckPanel];
-        [s setPaused:NO];
-    }]];
-
     NSString *smoothTitle = _smooth ? @"画质：平滑缩放" : @"画质：像素清晰";
     [sheet addAction:[UIAlertAction actionWithTitle:smoothTitle
                                               style:UIAlertActionStyleDefault
@@ -2583,17 +2671,6 @@ NS_ASSUME_NONNULL_END
         if (!s) return;
         s->_smooth = !s->_smooth;
         s->_screenView.smoothScaling = s->_smooth;
-        [s presentMainMenu];
-    }]];
-
-    NSString *soundTitle = _muted ? @"声音：已关闭" : @"声音：已开启";
-    [sheet addAction:[UIAlertAction actionWithTitle:soundTitle
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *a) {
-        __strong PlayViewController *s = weakSelf;
-        if (!s) return;
-        s->_muted = !s->_muted;
-        [s->_core setMuted:s->_muted];
         [s presentMainMenu];
     }]];
 
@@ -2709,6 +2786,10 @@ NS_ASSUME_NONNULL_END
 }
 
 - (void)showSaveSlotsPanel {
+    [self showSaveSlotsPanelPreferRead:NO];
+}
+
+- (void)showSaveSlotsPanelPreferRead:(BOOL)preferRead {
     [self closeSaveSlotsPanel];
     if (!_paused) [self setPaused:YES];
 
@@ -2746,7 +2827,7 @@ NS_ASSUME_NONNULL_END
     [panel addSubview:titleBar];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 0, panelW - 32.0, headerH)];
-    title.text = @"存档槽 · 直接读 / 存";
+    title.text = preferRead ? @"存档槽 · 点「读」载入存档" : @"存档槽 · 点「存」保存进度";
     title.textColor = [UIColor colorWithWhite:1.0 alpha:0.97];
     title.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBold];
     [titleBar addSubview:title];
@@ -3292,6 +3373,8 @@ NS_ASSUME_NONNULL_END
     _stick.alpha = v;
     for (PadButton *b in [self padButtons]) b.alpha = v;
     for (PadButton *b in _quickButtons) b.alpha = v;
+    // D 批：底排五图标纳入透明度作用范围（不参与拖动）
+    _padToolBar.alpha = _padAllHidden ? MIN(v, 0.45) : v;
 }
 
 /// 全部模拟按键（摇杆方向键 + AB 等功能键）整体隐藏/显示
@@ -3307,7 +3390,6 @@ NS_ASSUME_NONNULL_END
     [list addObjectsFromArray:@[kPadStickName, @"a", @"b", @"aturbo", @"bturbo", @"ab", @"start"]];
     [list addObject:@"select"];
     for (NSInteger i = 0; i < kQuickButtonCount; i++) [list addObject:kQuickButtonKeys[i]];
-    [list addObject:kAllHideToggleName];
     return list;
 }
 
@@ -3325,7 +3407,6 @@ NS_ASSUME_NONNULL_END
     if ([name isEqualToString:@"speedup"]) return @"加速";
     if ([name isEqualToString:@"speeddown"]) return @"减速";
     if ([name isEqualToString:@"reset"]) return @"复位";
-    if ([name isEqualToString:kAllHideToggleName]) return @"一键隐藏全部按键";
     return name;
 }
 
@@ -3390,6 +3471,15 @@ NS_ASSUME_NONNULL_END
     _stick.hidden = stickHidden;
     _stick.inputEnabled = (allowInput && !stickHidden);
     if (!_stick.inputEnabled) [_stick releaseIfNeeded];
+
+    // D 批：底排五图标是工具入口，不随「一键隐藏」消失；全部隐藏时降低不透明度提示当前无键可点
+    if (_padToolBar) {
+        _padToolBar.hidden = NO;
+        _padToolBar.userInteractionEnabled = YES;
+        _padToolBar.alpha = _padAllHidden ? MIN(_padOpacity, 0.45) : _padOpacity;
+        for (PadToolButton *tb in _padToolButtons) tb.userInteractionEnabled = YES;
+    }
+    [self layoutPadTools];
 
     if (!_quickVisible) _quickVisible = [NSMutableDictionary dictionary];
     for (NSUInteger i = 0; i < _quickButtons.count && i < kQuickButtonCount; i++) {
@@ -3675,6 +3765,18 @@ NS_ASSUME_NONNULL_END
     resetSize.layer.cornerRadius = 8.0;
     [resetSize addTarget:self action:@selector(padSizeResetTapped:) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:resetSize];
+
+    // D 批：一键隐藏并入「按键大小」二级页（原独立入口取消）
+    UIButton *hideAll = [UIButton buttonWithType:UIButtonTypeSystem];
+    hideAll.tag = 814;
+    hideAll.frame = CGRectMake(136.0, panelH - 46.0, MAX(72.0, panelW - 248.0), 34.0);
+    [hideAll setTitle:(_padAllHidden ? @"已隐藏全部（点按恢复）" : @"一键隐藏全部按键") forState:UIControlStateNormal];
+    [hideAll setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.92] forState:UIControlStateNormal];
+    hideAll.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    hideAll.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    hideAll.layer.cornerRadius = 8.0;
+    [hideAll addTarget:self action:@selector(padHideAllTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:hideAll];
 
     UIButton *done = [UIButton buttonWithType:UIButtonTypeSystem];
     done.tag = 808;
@@ -4008,10 +4110,6 @@ NS_ASSUME_NONNULL_END
             __strong PlayViewController *s = weakSelf;
             if (s) [s triggerQuickActionForKey:key];
         };
-        btn.onTouchActivity = ^{
-            __strong PlayViewController *s = weakSelf;
-            if (s) [s noteTouchActivityOnChannelA];
-        };
         btn.onLayoutChanged = ^{
             __strong PlayViewController *s = weakSelf;
             PadButton *strongButton = weakButton;
@@ -4291,12 +4389,7 @@ NS_ASSUME_NONNULL_END
         UIButton *toggle = [UIButton buttonWithType:UIButtonTypeSystem];
         toggle.frame = CGRectMake(x + colW - toggleW, y + floor((rowH - 30.0) * 0.5), toggleW, 30.0);
         toggle.tag = i;
-        NSString *stateTitle;
-        if ([name isEqualToString:kAllHideToggleName]) {
-            stateTitle = (_padAllHidden ? @"已全隐" : @"全部显示");
-        } else {
-            stateTitle = ([self isPadControlHidden:name] ? @"已隐藏" : @"显示中");
-        }
+        NSString *stateTitle = [self isPadControlHidden:name] ? @"已隐藏" : @"显示中";
         [toggle setTitle:stateTitle forState:UIControlStateNormal];
         [toggle setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
         toggle.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
@@ -4338,12 +4431,6 @@ NS_ASSUME_NONNULL_END
     NSInteger idx = sender.tag;
     if (idx < 0 || idx >= (NSInteger)names.count) return;
     NSString *name = names[(NSUInteger)idx];
-
-    if ([name isEqualToString:kAllHideToggleName]) {
-        [self applyPadAllHidden:!_padAllHidden];
-        [self showQuickButtonsPanel];
-        return;
-    }
 
     if (_padAllHidden) {
         _padAllHidden = NO;

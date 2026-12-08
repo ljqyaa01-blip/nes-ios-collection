@@ -258,10 +258,6 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
 #pragma mark - 触摸（通道 A：控件自主接收）
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_onTouchActivity) {
-        _onTouchActivity();
-    }
-
     if (_editingLayout) {
         UITouch *touch = touches.anyObject;
         [self beginDragWithTouch:touch];
