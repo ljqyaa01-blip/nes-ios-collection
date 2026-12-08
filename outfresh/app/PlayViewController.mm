@@ -42,13 +42,16 @@ static const CGFloat kStickZoneTopGuard = 64.0;
 static NSString *const kPadPresetClassic = @"classic";
 static NSString *const kPadPresetCompact = @"compact";
 
-/// 快捷按钮数量（v1.0.8 起撤销第 6 颗「隐藏按键」浮动按钮，恢复 5 颗）
-#define kQuickButtonCount 5
+/// 快捷按钮数量（v1.0.8 起撤销第 6 颗「隐藏按键」浮动按钮，恢复 5 颗；
+/// 批次44：删除 speeddown「减速」整条，收敛为 4 颗纯图标键）
+#define kQuickButtonCount 4
 
 /// 快捷按钮标识（顺序与 _quickButtons 一致）
-static NSString *const kQuickButtonKeys[kQuickButtonCount] = {@"qsave", @"qload", @"speedup", @"speeddown", @"reset"};
-/// 快捷按钮标题
-static NSString *const kQuickButtonTitles[kQuickButtonCount] = {@"快存", @"快读", @"加速", @"减速", @"复位"};
+static NSString *const kQuickButtonKeys[kQuickButtonCount] = {@"qsave", @"qload", @"speedup", @"reset"};
+/// 快捷按钮标题（仅用于无障碍标签，浮层上不再显示文字）
+static NSString *const kQuickButtonTitles[kQuickButtonCount] = {@"快存", @"快读", @"加速", @"复位"};
+/// 快捷按钮图标（沿用底排 pad_save / pad_load / pad_speed 素材，复位复用面板 panel_restart）
+static NSString *const kQuickButtonIcons[kQuickButtonCount] = {@"pad_save", @"pad_load", @"pad_speed", @"panel_restart"};
 
 /// 面板内「一键隐藏全部按键」格子标识
 /// 按键显隐表（name -> @(hidden)）
@@ -69,22 +72,47 @@ static const CGFloat kPadScaleMin = 0.45;
 static const CGFloat kPadScaleMax = 1.60;
 static const CGFloat kPadScaleStep = 0.05;
 
-/// 游戏内底排五图标（速加 / 声音 / 存档 / 读档 / 菜单）
-static const NSInteger kPadToolCount = 5;
+/// 游戏内底排七项（SELECT / 快进 / 声音 / 快速存档 / 快速读档 / START / 菜单）
+/// 批次十九：旧五图标（速加 / 声音 / 存档 / 读档 / 菜单）替换式重排，
+/// 存档与读档由"打开存档面板"改为直连快速存读，存档面板入口移入玻璃菜单面板。
+static const NSInteger kPadToolCount = 7;
+static const NSInteger kPadToolSelectIndex = 0;     // SELECT 胶囊（无素材，文字绘制）
+static const NSInteger kPadToolSpeedIndex = 1;      // 快进：循环切换变速档位
+static const NSInteger kPadToolSoundIndex = 2;      // 声音：静音开关
+static const NSInteger kPadToolQuickSaveIndex = 3;  // 快速存档：直连写 .quick.sta
+static const NSInteger kPadToolQuickLoadIndex = 4;  // 快速读档：直连读，无二次确认
+static const NSInteger kPadToolStartIndex = 5;      // START 胶囊（无素材，文字绘制）
+static const NSInteger kPadToolMenuIndex = 6;       // 菜单：玻璃面板
 static const CGFloat kPadToolIconBaseSide = 28.0;   // 图标视觉基准尺寸
 static const CGFloat kPadToolHitMinSide = 44.0;     // 命中区基准尺寸
 static NSString *const kPrefMuted = @"nespad.muted";
 /// 主界面主题（与 MenuViewController 共用同一持久化键，用于日夜双配色）
 static NSString *const kPrefMenuThemeNight = @"nesmenu.theme.night";
-static NSString *const kPadToolTitles[5] = {@"速加", @"声音", @"存档", @"读档", @"菜单"};
-static NSString *const kPadToolIconBase[5] = {@"pad_speed", @"pad_sound", @"pad_save", @"pad_load", @"pad_menu"};
+static NSString *const kPadToolTitles[7] = {@"SELECT", @"快进", @"声音", @"快速存档", @"快速读档", @"START", @"菜单"};
+/// 空串表示该位置无图标素材，按胶囊文字绘制；快速存读沿用 pad_save / pad_load，不新增资源
+static NSString *const kPadToolIconBase[7] = {@"", @"pad_speed", @"pad_sound", @"pad_save", @"pad_load", @"", @"pad_menu"};
 
 /// 摇杆标识
 static NSString *const kPadStickName = @"stick";
 /// 全部可编辑控件标识（顺序与 padControls 一致）
 static NSString *const kPadControlNames[8] = {@"stick", @"a", @"b", @"aturbo", @"bturbo", @"start", @"select", @"ab"};
+/// 批次44：手柄区旧「开始 / 选择」只隐藏不再显示，也不能再被选进「按键位置 / 按键大小」，
+/// 因此面板里改用它这张白名单：下标是本面板顺序，值是该控件在 padControls 里的真实下标。
+/// 不能直接把 start / select 从 kPadControlNames 删掉——padControls 是 8 项，删名字会让索引错位。
+static const NSInteger kPadEditableControlIndex[6] = {0, 1, 2, 3, 4, 7};
+static const NSInteger kPadEditableControlCount = 6;
+/// 面板顺序 -> 控件真实下标（越界回落到 0，调用方仍会再校验）
+static NSInteger PadControlIndexForEditable(NSInteger editableIndex) {
+    if (editableIndex < 0 || editableIndex >= kPadEditableControlCount) return NSNotFound;
+    return kPadEditableControlIndex[editableIndex];
+}
 /// 按键标识（顺序与 padButtons 一致）
 static NSString *const kPadButtonNames[7] = {@"a", @"b", @"aturbo", @"bturbo", @"start", @"select", @"ab"};
+/// 批次44：手柄区旧「开始 / 选择」永久隐藏（入口只在底排胶囊），显隐逻辑每次都要尊重这个结论，
+/// 否则「按键显隐」读取旧持久化表时会把它们重新显示出来。
+static BOOL PadNameIsRetiredCoreKey(NSString *name) {
+    return [name isEqualToString:@"start"] || [name isEqualToString:@"select"];
+}
 /// 单控件尺寸档位：小 / 中 / 大 / 超大
 static const CGFloat kPadKeySizeOptions[4] = {0.75, 1.0, 1.25, 1.5};
 
@@ -95,7 +123,7 @@ static const NSInteger kNESDirLeft = 1 << 2;
 static const NSInteger kNESDirRight = 1 << 3;
 
 static const NSInteger kSaveSlotCount = 5;
-static const double kAutoSaveIntervalSeconds = 30.0;
+static const double kAutoSaveIntervalSeconds = 5.0;
 static const double kPadScaleOptions[4] = {0.75, 1.0, 1.25, 1.5};
 
 @class PlayViewController;
@@ -149,6 +177,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, nullable) CAShapeLayer *muteSlash;
 /// 图标视觉尺寸占按钮边长的比例
 @property (nonatomic, assign) CGFloat iconRatio;
+/// 图标下方文字；SELECT / START 胶囊仅显示文字，不显示图标
+@property (nonatomic, copy, nullable) NSString *captionText;
+/// YES：无素材的胶囊按键，整块按钮即胶囊底 + 居中文字
+@property (nonatomic, assign) BOOL pillStyle;
+@property (nonatomic, strong, nullable) CAShapeLayer *pillLayer;
+@property (nonatomic, strong, nullable) UILabel *captionLabel;
+@property (nonatomic, strong, nullable) UIColor *pillFillColor;
+@property (nonatomic, strong, nullable) UIColor *pillStrokeColor;
+@property (nonatomic, strong, nullable) UIColor *captionColor;
 @end
 
 @implementation PadToolButton
@@ -160,8 +197,60 @@ NS_ASSUME_NONNULL_BEGIN
         self.adjustsImageWhenHighlighted = NO;
         self.imageView.contentMode = UIViewContentModeScaleAspectFit;
         self.iconRatio = 0.62;
+        _pillFillColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        _pillStrokeColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        _captionColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        _captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _captionLabel.textAlignment = NSTextAlignmentCenter;
+        _captionLabel.backgroundColor = [UIColor clearColor];
+        _captionLabel.numberOfLines = 1;
+        _captionLabel.adjustsFontSizeToFitWidth = YES;
+        _captionLabel.minimumScaleFactor = 0.6;
+        _captionLabel.userInteractionEnabled = NO;
+        [self addSubview:_captionLabel];
     }
     return self;
+}
+
+- (void)setCaptionText:(nullable NSString *)captionText {
+    _captionText = [captionText copy];
+    _captionLabel.text = _captionText;
+    [self setNeedsLayout];
+}
+
+- (void)setPillStyle:(BOOL)pillStyle {
+    _pillStyle = pillStyle;
+    if (pillStyle) {
+        if (!_pillLayer) {
+            CAShapeLayer *layer = [CAShapeLayer layer];
+            layer.fillColor = _pillFillColor.CGColor;
+            layer.strokeColor = _pillStrokeColor.CGColor;
+            layer.lineWidth = 1.0;
+            [self.layer insertSublayer:layer atIndex:0];
+            _pillLayer = layer;
+        }
+        self.imageView.hidden = YES;
+    } else if (_pillLayer) {
+        [_pillLayer removeFromSuperlayer];
+        _pillLayer = nil;
+        self.imageView.hidden = NO;
+    }
+    [self setNeedsLayout];
+}
+
+- (void)setPillFillColor:(nullable UIColor *)pillFillColor {
+    _pillFillColor = pillFillColor;
+    if (_pillLayer) _pillLayer.fillColor = pillFillColor.CGColor;
+}
+
+- (void)setPillStrokeColor:(nullable UIColor *)pillStrokeColor {
+    _pillStrokeColor = pillStrokeColor;
+    if (_pillLayer) _pillLayer.strokeColor = pillStrokeColor.CGColor;
+}
+
+- (void)setCaptionColor:(nullable UIColor *)captionColor {
+    _captionColor = captionColor;
+    _captionLabel.textColor = captionColor;
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -174,12 +263,60 @@ NS_ASSUME_NONNULL_BEGIN
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     if (w < 2.0 || h < 2.0) return;
-    CGFloat visual = MIN(w, h) * self.iconRatio;
-    CGFloat dx = floor(MAX(0.0, (w - visual) * 0.5));
-    CGFloat dy = floor(MAX(0.0, (h - visual) * 0.5));
-    self.imageEdgeInsets = UIEdgeInsetsMake(dy, dx, dy, dx);
+
+    BOOL hasIcon = (self.currentImage != nil) && !self.pillStyle;
+    BOOL hasCaption = (self.captionText.length > 0);
+
+    if (self.pillStyle) {
+        // 胶囊键：整块按钮就是胶囊底，文字水平垂直居中
+        self.imageEdgeInsets = UIEdgeInsetsZero;
+        CGFloat fontSize = MAX(11.0, MIN(15.0, h * 0.34));
+        self.captionLabel.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightSemibold];
+        self.captionLabel.textColor = self.captionColor;
+        self.captionLabel.frame = CGRectMake(6.0, floor((h - fontSize * 1.5) * 0.5), MAX(1.0, w - 12.0), ceil(fontSize * 1.5));
+        if (self.pillLayer) {
+            self.pillLayer.frame = self.bounds;
+            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.5, 0.5)
+                                                           cornerRadius:(h - 1.0) * 0.5];
+            self.pillLayer.path = path.CGPath;
+            self.pillLayer.fillColor = self.pillFillColor.CGColor;
+            self.pillLayer.strokeColor = self.pillStrokeColor.CGColor;
+        }
+    } else if (hasIcon) {
+        // 图标在上、文字在下：文字占按钮底部 24%，图标在剩余空间内居中
+        CGFloat captionH = hasCaption ? MAX(11.0, h * 0.24) : 0.0;
+        CGFloat visual = MIN(w, h - captionH) * self.iconRatio;
+        if (visual < 8.0) visual = 8.0;
+        CGFloat dx = floor(MAX(0.0, (w - visual) * 0.5));
+        CGFloat dy = floor(MAX(0.0, (h - captionH - visual) * 0.5));
+        self.imageEdgeInsets = UIEdgeInsetsMake(dy, dx, MAX(0.0, h - dy - visual), dx);
+        if (hasCaption) {
+            CGFloat fontSize = MAX(9.0, MIN(12.0, h * 0.20));
+            self.captionLabel.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightMedium];
+            self.captionLabel.textColor = self.captionColor;
+            self.captionLabel.frame = CGRectMake(0.0, h - captionH, w, captionH);
+        } else {
+            self.captionLabel.frame = CGRectZero;
+        }
+    } else if (hasCaption) {
+        // 无图标但有文字（玻璃面板下部选项）：文字水平垂直居中
+        self.imageEdgeInsets = UIEdgeInsetsZero;
+        CGFloat fontSize = MAX(11.0, MIN(14.0, h * 0.32));
+        self.captionLabel.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightMedium];
+        self.captionLabel.textColor = self.captionColor;
+        CGFloat lineH = ceil(fontSize * 1.5);
+        self.captionLabel.frame = CGRectMake(2.0, floor((h - lineH) * 0.5), MAX(1.0, w - 4.0), lineH);
+    } else {
+        self.imageEdgeInsets = UIEdgeInsetsZero;
+        self.captionLabel.frame = CGRectZero;
+    }
 
     if (self.muteSlash) {
+        CGFloat captionH = hasCaption ? MAX(11.0, h * 0.24) : 0.0;
+        CGFloat visual = MIN(w, h - captionH) * self.iconRatio;
+        if (visual < 8.0) visual = 8.0;
+        CGFloat dx = floor(MAX(0.0, (w - visual) * 0.5));
+        CGFloat dy = floor(MAX(0.0, (h - captionH - visual) * 0.5));
         UIBezierPath *slash = [UIBezierPath bezierPath];
         [slash moveToPoint:CGPointMake(dx + visual * 0.10, dy + visual * 0.90)];
         [slash addLineToPoint:CGPointMake(dx + visual * 0.90, dy + visual * 0.10)];
@@ -212,6 +349,202 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 #pragma mark - PlayViewController
+
+#pragma mark - 批次十九：玻璃面板材质（可移植组件）
+
+/// 暂停来源位：任一位存在即表示"暂停由面板造成"，此时不显示"暂停"角标
+typedef NS_OPTIONS(NSUInteger, NESPauseSource) {
+    NESPauseSourceNone       = 0,
+    NESPauseSourceGlassPanel = 1 << 0,   // 底排菜单玻璃面板
+    NESPauseSourceSlotPanel  = 1 << 1,   // 存档槽面板
+    NESPauseSourceLayoutEdit = 1 << 2,   // 按键位置编辑
+    NESPauseSourceExternal   = 1 << 3,   // 切后台等外部原因
+};
+
+static const CGFloat kNESGlassCornerRadius = 20.0;
+/// 批次44：面板本体要有可见的深色层次——夜 0.58 / 日 0.52，背景透出但不透色
+static const CGFloat kNESGlassFillAlphaNight = 0.58;
+static const CGFloat kNESGlassFillAlphaDay = 0.52;
+/// 面板外遮罩：0.26 黑，把背景压暗一档，面板才立得起来
+static const CGFloat kNESGlassDimAlpha = 0.26;
+/// 面板内容底部内边距
+static const CGFloat kNESGlassBottomPadding = 14.0;
+
+/// 可移植玻璃面板：纯代码绘制（半透明渐变填充 + 1pt 亮上暗下描边），
+/// 底部升起 / 收起，点面板外收起。
+/// 只依赖宿主 view 与回调 block，不读取 PlayViewController 任何私有变量，
+/// 可直接复制进设置页复用。
+@interface NESGlassPanelView : UIView
+/// YES 浅色玻璃（日间），NO 深色玻璃（夜间）
+@property (nonatomic, assign) BOOL dayTheme;
+/// 点面板外（遮罩）回调
+@property (nonatomic, copy, nullable) void (^onOutsideTap)(void);
+/// 内容容器：调用方把控件加到这里
+@property (nonatomic, strong, readonly) UIView *contentView;
+/// 呈现：size 为面板尺寸，bottomInset 为面板底边距宿主底边的距离
+- (void)presentInView:(UIView *)host size:(CGSize)size bottomInset:(CGFloat)bottomInset widthInset:(CGFloat)widthInset;
+/// 收起；completion 在移除动画结束后回调
+- (void)dismissAnimated:(BOOL)animated completion:(nullable void (^)(void))completion;
+@end
+
+@interface NESGlassPanelView ()
+- (void)refreshGlassColors;
+- (void)handleOutsideTap:(UITapGestureRecognizer *)recognizer;
+@end
+
+@implementation NESGlassPanelView {
+    UIView *_dimView;
+    CAGradientLayer *_fillLayer;
+    CAGradientLayer *_strokeLayer;
+    CAShapeLayer *_strokeMask;
+    BOOL _dismissing;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.clipsToBounds = NO;
+        _contentView = [[UIView alloc] initWithFrame:CGRectZero];
+        _contentView.backgroundColor = [UIColor clearColor];
+
+        _fillLayer = [CAGradientLayer layer];
+        _fillLayer.startPoint = CGPointMake(0.5, 0.0);
+        _fillLayer.endPoint = CGPointMake(0.5, 1.0);
+        _fillLayer.masksToBounds = YES;
+        [self.layer addSublayer:_fillLayer];
+
+        _strokeMask = [CAShapeLayer layer];
+        _strokeMask.fillRule = kCAFillRuleEvenOdd;
+        _strokeMask.fillColor = [UIColor blackColor].CGColor;
+
+        _strokeLayer = [CAGradientLayer layer];
+        _strokeLayer.startPoint = CGPointMake(0.5, 0.0);
+        _strokeLayer.endPoint = CGPointMake(0.5, 1.0);
+        _strokeLayer.mask = _strokeMask;
+        [self.layer addSublayer:_strokeLayer];
+
+        [self addSubview:_contentView];
+        _dayTheme = NO;
+        [self refreshGlassColors];
+    }
+    return self;
+}
+
+- (void)setDayTheme:(BOOL)dayTheme {
+    _dayTheme = dayTheme;
+    [self refreshGlassColors];
+}
+
+- (void)refreshGlassColors {
+    BOOL day = _dayTheme;
+    // 批次44：夜 白0.14 → 黑0.10 的深灰玻璃；日 白0.98 → 0.86 的浅灰玻璃。
+    // 上下两色都带 0.5+ 的 alpha，得到"背景透出但不透色"的实体感，而不是一层描边加透明洞。
+    UIColor *fillTop = day ? [UIColor colorWithWhite:0.98 alpha:kNESGlassFillAlphaDay]
+                           : [UIColor colorWithWhite:0.14 alpha:kNESGlassFillAlphaNight];
+    UIColor *fillBottom = day ? [UIColor colorWithWhite:0.86 alpha:kNESGlassFillAlphaDay]
+                              : [UIColor colorWithWhite:0.10 alpha:kNESGlassFillAlphaNight];
+    _fillLayer.colors = @[(id)fillTop.CGColor, (id)fillBottom.CGColor];
+
+    // 描边保留 1pt：夜 白0.46 → 0.24，日 白0.66 → 0.10
+    UIColor *strokeTop = day ? [UIColor colorWithWhite:1.0 alpha:0.66]
+                             : [UIColor colorWithWhite:1.0 alpha:0.46];
+    UIColor *strokeBottom = day ? [UIColor colorWithWhite:0.0 alpha:0.10]
+                                : [UIColor colorWithWhite:0.0 alpha:0.24];
+    _strokeLayer.colors = @[(id)strokeTop.CGColor, (id)strokeBottom.CGColor];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (b.size.width < 1.0 || b.size.height < 1.0) return;
+    CGFloat r = MIN(kNESGlassCornerRadius, MIN(b.size.width, b.size.height) * 0.5);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _fillLayer.frame = b;
+    _fillLayer.cornerRadius = r;
+    _strokeLayer.frame = b;
+    _strokeMask.frame = b;
+    UIBezierPath *outer = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r];
+    UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 1.0, 1.0)
+                                                    cornerRadius:MAX(0.0, r - 1.0)];
+    [outer appendPath:inner];
+    _strokeMask.path = outer.CGPath;
+    _contentView.frame = b;
+    if (_dimView.superview) _dimView.frame = _dimView.superview.bounds;
+    [CATransaction commit];
+}
+
+- (void)presentInView:(UIView *)host size:(CGSize)size bottomInset:(CGFloat)bottomInset widthInset:(CGFloat)widthInset {
+    if (!host) return;
+    [self removeFromSuperview];
+    if (_dimView) {
+        [_dimView removeFromSuperview];
+        _dimView = nil;
+    }
+
+    _dimView = [[UIView alloc] initWithFrame:host.bounds];
+    // 批次44：面板外的遮罩由全透明改为 0.26 黑，面板升起时背景压暗一档
+    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:kNESGlassDimAlpha];
+    _dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleOutsideTap:)];
+    [_dimView addGestureRecognizer:tap];
+    [host addSubview:_dimView];
+
+    CGFloat w = MAX(1.0, MIN(size.width, host.bounds.size.width - widthInset * 2.0));
+    CGFloat h = MAX(1.0, size.height);
+    CGFloat x = floor((host.bounds.size.width - w) * 0.5);
+    CGFloat endY = host.bounds.size.height - bottomInset - h;
+
+    self.alpha = 1.0;
+    self.frame = CGRectMake(x, host.bounds.size.height + 8.0, w, h);
+    [host addSubview:self];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+
+    [UIView animateWithDuration:0.26 delay:0.0 usingSpringWithDamping:0.9 initialSpringVelocity:0.2
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self.frame = CGRectMake(x, endY, w, h);
+    } completion:nil];
+}
+
+- (void)handleOutsideTap:(UITapGestureRecognizer *)recognizer {
+    if (self.onOutsideTap) self.onOutsideTap();
+}
+
+- (void)dismissAnimated:(BOOL)animated completion:(nullable void (^)(void))completion {
+    if (_dismissing) return;
+    _dismissing = YES;
+    __weak typeof(self) weakSelf = self;
+    void (^finish)(void) = ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) {
+            if (completion) completion();
+            return;
+        }
+        strongSelf->_dismissing = NO;
+        [strongSelf removeFromSuperview];
+        [strongSelf->_dimView removeFromSuperview];
+        strongSelf->_dimView = nil;
+        if (completion) completion();
+    };
+
+    if (!animated) {
+        finish();
+        return;
+    }
+    CGRect f = self.frame;
+    [UIView animateWithDuration:0.2 delay:0.0 options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+        self.frame = CGRectMake(f.origin.x, f.origin.y + f.size.height + 16.0, f.size.width, f.size.height);
+    } completion:^(BOOL finished) {
+        if (finished) finish();
+    }];
+}
+
+@end
 
 @interface PlayViewController () <UIGestureRecognizerDelegate> {
     NESCore *_core;
@@ -336,9 +669,15 @@ NS_ASSUME_NONNULL_BEGIN
     UISlider *_keyScaleSlider;
     UILabel *_padScaleValueLabel;
     UILabel *_keyScaleValueLabel;
-    /// 快捷读档二次确认：待确认的按键与时间戳
-    NSString *_pendingQuickLoadKey;
-    CFTimeInterval _pendingQuickLoadTime;
+    /// 批次十九：暂停来源位（玻璃面板 / 存档槽 / 布局编辑 / 外部）
+    NSUInteger _pauseSources;
+    /// 批次十九：底排菜单玻璃面板
+    NESGlassPanelView *_glassPanel;
+    UILabel *_glassOpacityValueLabel;
+    UILabel *_glassSpeedValueLabel;
+    /// 批次44：面板高度受限时的行距压缩系数（1.0 表示不压缩）
+    CGFloat _glassRowScale;
+    UILabel *_glassAutoSaveValueLabel;
 }
 
 // 通道 B 回调（由 PadFallbackRecognizer 调用）
@@ -419,7 +758,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)layoutQuickButtons;
 - (nullable PadButton *)quickButtonAtPoint:(CGPoint)point;
 - (nullable NSString *)quickKeyForButton:(nullable PadButton *)button;
+/// 批次44：判断某个持久化键是否仍是受支持的快捷按键（speeddown 已删除）
+- (BOOL)isQuickKeySupported:(NSString *)key;
 - (void)triggerQuickActionForKey:(NSString *)key;
+- (void)quickSaveDirect;
+- (void)quickLoadDirect;
 - (void)persistQuickCenterForButton:(PadButton *)button;
 - (void)showQuickButtonsPanel;
 - (void)closeQuickPanel;
@@ -488,6 +831,22 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable PadButton *)padButtonAtPoint:(CGPoint)point;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer;
 - (void)showMenu;
+- (void)presentGlassPanel;
+- (void)dismissGlassPanelAndResume:(BOOL)resume;
+- (CGFloat)buildGlassPanelContentWithWidth:(CGFloat)width;
+- (void)applyGlassChromeToPanel:(UIView *)panel;
+- (UIButton *)glassTextButtonTitle:(NSString *)title color:(UIColor *)color;
+- (UILabel *)glassLabelWithText:(NSString *)text color:(UIColor *)color size:(CGFloat)size weight:(UIFontWeight)weight;
+- (void)glassOptionTapped:(UIButton *)sender;
+- (void)glassOpacityChanged:(UISlider *)slider;
+- (void)glassOpacityCommitted:(UISlider *)slider;
+- (void)glassSpeedChanged:(UISlider *)slider;
+- (void)glassRestartTapped:(UIButton *)sender;
+- (void)glassExitTapped:(UIButton *)sender;
+- (void)acquirePauseSource:(NESPauseSource)source;
+- (void)releasePauseSource:(NESPauseSource)source;
+- (void)refreshPauseLabelState;
+- (void)refreshGlassPanelDynamicLabels;
 - (void)presentSheet:(UIAlertController *)sheet attempt:(NSInteger)attempt;
 - (void)presentMainMenu;
 - (void)presentSlotListMenu;
@@ -1065,8 +1424,6 @@ NS_ASSUME_NONNULL_END
     _quickVisible = [NSMutableDictionary dictionary];
     _quickCenters = [NSMutableDictionary dictionary];
     _quickScales = [NSMutableDictionary dictionary];
-    _pendingQuickLoadKey = nil;
-    _pendingQuickLoadTime = 0.0;
 
     // 所有控件直接挂在 self.view 上：不再有任何中间容器参与命中链
     [self buildPadControls];
@@ -1318,6 +1675,14 @@ NS_ASSUME_NONNULL_END
     _btnStart.titleLabel.text = @"开始";
     _btnSelect.titleLabel.text = @"选择";
 
+    // 批次44：手柄区旧「开始 / 选择」不再显示，SELECT / START 只保留底排玻璃胶囊这一条入口。
+    // 不能删除这两个对象——_padButtons 与 kPadButtonNames[7] 按序对应，删对象会让 start/select/ab 全部错位，
+    // 这里只做"隐藏 + 不接收输入"，对象仍在，索引关系不变。
+    _btnStart.hidden = YES;
+    _btnStart.inputEnabled = NO;
+    _btnSelect.hidden = YES;
+    _btnSelect.inputEnabled = NO;
+
     // 连发键外观与普通键区分：虚线描边 + 角标
     _btnTurboA.emphasized = YES;
     _btnTurboB.emphasized = YES;
@@ -1448,8 +1813,9 @@ NS_ASSUME_NONNULL_END
     }
 
     CGFloat margin = 22.0;
-    // D 批：底排五图标占位，摇杆与右侧按键整体上抬，避免压住工具条
-    CGFloat toolLift = [self padToolHitSide] * 0.55;
+    // 批次十九：底排改七项并真正贴底，摇杆与 A/B 需完整让出底排高度（命中区 + 底部间距），
+    // 旧值 0.55 倍只让出一半，贴底后会被底排压住
+    CGFloat toolLift = [self padToolHitSide] + 12.0;
     BOOL compactPreset = [_padPreset isEqualToString:kPadPresetCompact];
 
     CGFloat baseSide = MIN(H * 0.30, 104.0);
@@ -1512,7 +1878,7 @@ NS_ASSUME_NONNULL_END
     defaultCenters[3] = CGPointMake(bx + side * 0.12, by - side * 1.08);                              // B＋
     baseSizes[3] = CGSizeMake(side * 0.70, side * 0.70);
 
-    // D 批：底排交给五图标工具条，select / start 上移到工具条之上居中
+    // 批次十九：底排交给七项工具条，select / start 上移到工具条之上居中
     CGFloat midY = H - inset.bottom - 8.0 - [self padToolHitSide] - 6.0 - side * (compactPreset ? 0.28 : 0.32);
     CGFloat midDx = side * (compactPreset ? 0.54 : 0.68);
     defaultCenters[4] = CGPointMake(W * 0.5 + midDx, midY);          // 开始
@@ -1621,6 +1987,11 @@ NS_ASSUME_NONNULL_END
         button.tag = i;
         button.iconRatio = 0.62;
         button.accessibilityLabel = kPadToolTitles[i];
+        // 批次十九：SELECT / START 无图标素材，改为玻璃胶囊 + 英文文字；
+        // 批次44：其余五项改为纯图标，不再挂中文字幕（只有胶囊保留英文 SELECT / START）
+        BOOL pill = (i == kPadToolSelectIndex || i == kPadToolStartIndex);
+        button.pillStyle = pill;
+        button.captionText = pill ? kPadToolTitles[i] : nil;
         [button addTarget:self action:@selector(padToolTapped:) forControlEvents:UIControlEventTouchUpInside];
         [_padToolBar addSubview:button];
         [_padToolButtons addObject:button];
@@ -1629,6 +2000,8 @@ NS_ASSUME_NONNULL_END
     [self applyPadOpacity:_padOpacity];
 }
 
+/// 批次十九：底排改为"贴安全区底边 + 两端分布"
+/// 左端 SELECT 贴左、右端菜单贴右，中间五项均分剩余宽度；窄屏时整排等比收缩，菜单键仍保 44pt 命中
 - (void)layoutPadTools {
     if (!_padToolBar || _padToolButtons.count == 0) return;
     CGFloat W = self.view.bounds.size.width;
@@ -1639,89 +2012,110 @@ NS_ASSUME_NONNULL_END
     if (@available(iOS 11.0, *)) inset = self.view.safeAreaInsets;
 
     CGFloat hit = [self padToolHitSide];
-    CGFloat gap = MAX(6.0, hit * 0.16);
-    CGFloat totalW = hit * (CGFloat)kPadToolCount + gap * (CGFloat)(kPadToolCount - 1);
+    CGFloat edge = MAX(6.0, hit * 0.16);              // 与屏幕左右边缘的间距
+    CGFloat capW = MAX(hit, hit * 1.55);              // SELECT / START 胶囊键宽度
+    CGFloat availW = W - inset.left - inset.right - edge * 2.0;
 
-    // 窄屏保护：整排装不下时等比收小
-    CGFloat maxW = W - 24.0;
-    if (totalW > maxW && totalW > 1.0) {
-        CGFloat k = maxW / totalW;
-        hit *= k;
-        gap *= k;
-        totalW = hit * (CGFloat)kPadToolCount + gap * (CGFloat)(kPadToolCount - 1);
+    NSInteger count = MIN((NSInteger)_padToolButtons.count, 8);
+    CGFloat widths[8] = {0};
+    CGFloat sumW = 0.0;
+    for (NSInteger i = 0; i < count; i++) {
+        PadToolButton *b = _padToolButtons[(NSUInteger)i];
+        widths[i] = b.pillStyle ? capW : hit;
+        sumW += widths[i];
     }
 
-    // 垂直位置：优先贴屏幕底部，但必须让开摇杆与 A/B 等按键的顶边，避免压到手柄区
-    CGFloat padTop = H - inset.bottom;
-    UIView *bottomViews[6] = {_stick, _btnA, _btnB, _btnTurboA, _btnTurboB, _btnAB};
-    for (NSInteger vi = 0; vi < 6; vi++) {
-        UIView *v = bottomViews[vi];
-        if (!v || v.hidden || v.bounds.size.height < 1.0) continue;
-        CGFloat top = CGRectGetMinY(v.frame);
-        if (top > 0.0 && top < padTop) padTop = top;
+    CGFloat minGap = MAX(4.0, hit * 0.12);
+    CGFloat gap = (availW - sumW) / (CGFloat)MAX((NSInteger)1, count - 1);
+    if (gap < minGap) {
+        gap = minGap;
+        CGFloat k = (availW - gap * (CGFloat)(count - 1)) / MAX(sumW, 1.0);
+        if (k < 1.0) {
+            for (NSInteger i = 0; i < count; i++) widths[i] *= k;
+        }
     }
-    CGFloat barY = MIN(H - inset.bottom - 8.0 - hit, padTop - 8.0 - hit);
-    if (barY < inset.top + 8.0) barY = inset.top + 8.0;
-    _padToolBar.frame = CGRectMake(floor((W - totalW) * 0.5), floor(barY), ceil(totalW), ceil(hit));
 
+    // 真正贴底：底排底边距安全区底边 6pt；手柄区（摇杆 / A / B）在 layoutPadControls 中整体上移让位
+    CGFloat barH = hit;
+    CGFloat barY = H - inset.bottom - 6.0 - barH;
+    if (barY < inset.top + 4.0) barY = inset.top + 4.0;
+    _padToolBar.frame = CGRectMake(inset.left + edge, floor(barY), ceil(availW), ceil(barH));
+
+    // 批次44：五项已去中文字，不能再为文字预留一行，否则图标被压小约 24%
     CGFloat iconSide = [self padToolIconSide];
-    CGFloat ratio = MIN(1.0, iconSide / MAX(hit, 1.0));
-    for (NSInteger i = 0; i < (NSInteger)_padToolButtons.count; i++) {
+    CGFloat fullIconRatio = MIN(1.0, iconSide / MAX(barH, 1.0));
+    CGFloat cursor = 0.0;
+    for (NSInteger i = 0; i < count; i++) {
         PadToolButton *button = _padToolButtons[(NSUInteger)i];
-        button.iconRatio = ratio;
-        button.frame = CGRectMake((CGFloat)i * (hit + gap), 0.0, hit, hit);
+        CGFloat w = widths[i];
+        button.frame = CGRectMake(floor(cursor), 0.0, ceil(w), ceil(barH));
+        button.iconRatio = button.pillStyle ? 1.0 : fullIconRatio;
+        cursor += w + gap;
     }
 }
 
 - (void)refreshPadToolIcons {
     if (_padToolButtons.count == 0) return;
+    // 批次十九：胶囊与文字配色跟随日夜主题，与自绘玻璃保持同一套灰阶
+    BOOL day = [self isDayTheme];
+    UIColor *pillFill = day ? [UIColor colorWithWhite:0.0 alpha:0.08] : [UIColor colorWithWhite:1.0 alpha:0.12];
+    UIColor *pillStroke = day ? [UIColor colorWithWhite:0.0 alpha:0.38] : [UIColor colorWithWhite:1.0 alpha:0.58];
+    UIColor *captionColor = day ? [UIColor colorWithWhite:0.12 alpha:0.92] : [UIColor colorWithWhite:1.0 alpha:0.94];
+
     for (NSInteger i = 0; i < (NSInteger)_padToolButtons.count && i < kPadToolCount; i++) {
         PadToolButton *button = _padToolButtons[(NSUInteger)i];
         NSString *name = [self padToolIconNameForIndex:i];
         UIImage *icon = name.length > 0 ? [UIImage imageNamed:name] : nil;
-        if (icon) [button setImage:icon forState:UIControlStateNormal];
+        [button setImage:icon forState:UIControlStateNormal];
         button.accessibilityLabel = kPadToolTitles[i];
-        button.accessibilityValue = (_muted && i == 1) ? @"已静音" : nil;
+        button.pillFillColor = pillFill;
+        button.pillStrokeColor = pillStroke;
+        button.captionColor = captionColor;
 
-        // 声音图标按静音状态叠加禁用斜线
-        if (i == 1) {
-            if (_muted) {
-                if (!button.muteSlash) {
-                    CAShapeLayer *slash = [CAShapeLayer layer];
-                    slash.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.95].CGColor;
-                    slash.lineWidth = 2.0;
-                    slash.lineCap = kCALineCapRound;
-                    slash.fillColor = [UIColor clearColor].CGColor;
-                    [button.layer addSublayer:slash];
-                    button.muteSlash = slash;
-                }
-                button.muteSlash.hidden = NO;
-            } else if (button.muteSlash) {
-                button.muteSlash.hidden = YES;
-            }
+        // 批次44：五项纯图标，不再有中文字幕；静音的动态文字与斜线标记一并去掉，
+        // 静音状态只通过无障碍值向旁白系统说明，视觉上不做叠层。
+        button.captionText = button.pillStyle ? kPadToolTitles[i] : nil;
+        button.accessibilityValue = (i == kPadToolSoundIndex && _muted) ? @"已静音" : nil;
+        if (button.muteSlash) {
+            [button.muteSlash removeFromSuperlayer];
+            button.muteSlash = nil;
         }
         [button setNeedsLayout];
     }
     [self layoutPadTools];
 }
 
+/// 批次十九：底排 SELECT / START 单击注入，按下后约 80ms 自动抬起
+- (void)tapCoreButton:(NESButton)button {
+    if (!_core) return;
+    [_core setButton:button pressed:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self->_core) [self->_core setButton:button pressed:NO];
+    });
+}
 
 - (void)padToolTapped:(PadToolButton *)sender {
     switch (sender.tag) {
-        case 0:     // 速加：循环切换变速档位
+        case kPadToolSelectIndex:   // SELECT：直连注入核心按键
+            [self tapCoreButton:NESButtonSelect];
+            break;
+        case kPadToolSpeedIndex:    // 快进：循环切换变速档位
             [self setSpeedIndex:(_speedIndex + 1) % 8 announce:YES];
             [self refreshPadToolIcons];
             break;
-        case 1:     // 声音：静音开关（持久化到 nespad.muted）
+        case kPadToolSoundIndex:    // 声音：静音开关（持久化到 nespad.muted）
             [self setMuted:!_muted announce:YES];
             break;
-        case 2:     // 存档
-            [self showSaveSlotsPanelPreferRead:NO];
+        case kPadToolQuickSaveIndex:    // 快速存档：直接落盘，不弹面板
+            [self quickSaveDirect];
             break;
-        case 3:     // 读档
-            [self showSaveSlotsPanelPreferRead:YES];
+        case kPadToolQuickLoadIndex:    // 快速读档：直接读取，无二次确认
+            [self quickLoadDirect];
             break;
-        case 4:     // 菜单
+        case kPadToolStartIndex:    // START：直连注入核心按键
+            [self tapCoreButton:NESButtonStart];
+            break;
+        case kPadToolMenuIndex:     // 菜单：玻璃面板
             [self showMenu];
             break;
         default:
@@ -1971,8 +2365,11 @@ NS_ASSUME_NONNULL_END
 
         if (_autoSaveEnabled) {
             _frameCount++;
-            if (_frameCount >= _autoSaveFrameInterval) {
-                _frameCount = 0;
+            // 批次十九：自动存档改为按真实时间计时（5 秒），不再依赖帧计数，
+            // 变速、掉帧、后台恢复都不会让实际间隔漂移
+            CFTimeInterval autoNow = CACurrentMediaTime();
+            if ((autoNow - _lastAutoSaveTime) >= kAutoSaveIntervalSeconds) {
+                _lastAutoSaveTime = autoNow;
                 [self performAutoSave];
             }
         }
@@ -2025,6 +2422,7 @@ NS_ASSUME_NONNULL_END
 #pragma mark - 前后台
 
 - (void)handleResignActive {
+    [self acquirePauseSource:NESPauseSourceExternal];
     [self setPaused:YES];
     [self saveBattery];
     if (_autoSaveEnabled) {
@@ -2033,14 +2431,17 @@ NS_ASSUME_NONNULL_END
 }
 
 - (void)handleBecomeActive {
-    [self setPaused:NO];
+    // 批次十九：面板在场时保持暂停；仅普通暂停在回前台后恢复
+    [self releasePauseSource:NESPauseSourceExternal];
+    if (_pauseSources == 0) [self setPaused:NO];
     // 从菜单返回后主题可能变化，底排图标与 select/start 需按日夜配色重取
     [self refreshPadToolIcons];
 }
 
 - (void)setPaused:(BOOL)paused {
     _paused = paused;
-    _pauseLabel.hidden = !paused;
+    // 批次十九：面板来源（玻璃面板 / 存档槽 / 布局编辑）在场时不显示"暂停"角标
+    [self refreshPauseLabelState];
 
     // 暂停、编辑布局或整体隐藏按键时，控件不再驱动游戏输入
     BOOL inputOn = (!paused && !_layoutEditing && !_padAllHidden);
@@ -2341,6 +2742,7 @@ NS_ASSUME_NONNULL_END
     if (_menuButton && !_menuButton.hidden && CGRectContainsPoint(_menuButton.frame, point)) return YES;
     if (_layoutBar && !_layoutBar.hidden && CGRectContainsPoint(_layoutBar.frame, point)) return YES;
     if (_padToolBar && !_padToolBar.hidden && CGRectContainsPoint(_padToolBar.frame, point)) return YES;
+    if (_glassPanel && _glassPanel.superview && CGRectContainsPoint(_glassPanel.frame, point)) return YES;
     if (_savePanel && !_savePanel.hidden && CGRectContainsPoint(_savePanel.frame, point)) return YES;
     if (_tunePanel && !_tunePanel.hidden && CGRectContainsPoint(_tunePanel.frame, point)) return YES;
     if (_quickPanel && !_quickPanel.hidden && CGRectContainsPoint(_quickPanel.frame, point)) return YES;
@@ -2564,8 +2966,391 @@ NS_ASSUME_NONNULL_END
 #pragma mark - 菜单
 
 - (void)showMenu {
+    // 批次十九：菜单改为"暂停 + 玻璃面板"，不再走 ActionSheet
+    [self presentGlassPanel];
+}
+
+#pragma mark - 批次十九：底排菜单玻璃面板
+
+/// 暂停角标只在"暂停且无面板来源"时出现
+- (void)refreshPauseLabelState {
+    _pauseLabel.hidden = !(_paused && _pauseSources == 0);
+}
+
+- (void)acquirePauseSource:(NESPauseSource)source {
+    _pauseSources |= (NSUInteger)source;
+    [self refreshPauseLabelState];
+}
+
+- (void)releasePauseSource:(NESPauseSource)source {
+    _pauseSources &= ~(NSUInteger)source;
+    [self refreshPauseLabelState];
+}
+
+- (void)presentGlassPanel {
+    if (!self.view || _glassPanel) return;
+    if (!_paused) [self setPaused:YES];
+    [self acquirePauseSource:NESPauseSourceGlassPanel];
+
+    NESGlassPanelView *panel = [[NESGlassPanelView alloc] initWithFrame:CGRectZero];
+    panel.dayTheme = [self isDayTheme];
+    __weak PlayViewController *weakSelf = self;
+    panel.onOutsideTap = ^{
+        [weakSelf dismissGlassPanelAndResume:YES];
+    };
+    _glassPanel = panel;
+
+    CGFloat W = self.view.bounds.size.width;
+    CGFloat panelW = MIN(MAX(260.0, W - 28.0), 460.0);
+
+    UIEdgeInsets inset = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) inset = self.view.safeAreaInsets;
+    // 面板坐在底排之上，底排仍可见；点底排等同点面板外
+    CGFloat bottomInset = inset.bottom + [self padToolHitSide] + 14.0;
+
+    // 批次44：高度必须夹取到 宿主高 - 底部安全区 - 顶部安全区 - 8，超限先压行距再夹取
+    CGFloat maxPanelH = MAX(240.0, self.view.bounds.size.height - bottomInset - inset.top - 8.0);
+    _glassRowScale = 1.0;
+    CGFloat panelH = [self buildGlassPanelContentWithWidth:panelW];
+    if (panelH > maxPanelH) {
+        _glassRowScale = MAX(0.55, (maxPanelH - 120.0) / MAX(1.0, panelH - 120.0));
+        panelH = [self buildGlassPanelContentWithWidth:panelW];
+        _glassRowScale = 1.0;
+    }
+    if (panelH > maxPanelH) panelH = maxPanelH;
+
+    [panel presentInView:self.view
+                    size:CGSizeMake(panelW, panelH)
+             bottomInset:bottomInset
+              widthInset:14.0];
+    [self refreshGlassPanelDynamicLabels];
+}
+
+/// 收起玻璃面板；resume=YES 表示无其他面板来源时恢复运行
+- (void)dismissGlassPanelAndResume:(BOOL)resume {
+    NESGlassPanelView *panel = _glassPanel;
+    _glassPanel = nil;
+    _glassOpacityValueLabel = nil;
+    _glassSpeedValueLabel = nil;
+    [self releasePauseSource:NESPauseSourceGlassPanel];
+    if (panel) [panel dismissAnimated:YES completion:nil];
+    if (resume && _pauseSources == 0) [self setPaused:NO];
+}
+
+/// 批次44：面板素材取图，日间优先 _day 变体，缺图回退基名
+- (UIImage *)glassIconNamed:(NSString *)base {
+    if (!base.length) return nil;
+    UIImage *image = nil;
+    if ([self isDayTheme]) image = [UIImage imageNamed:[base stringByAppendingString:@"_day"]];
+    if (!image) image = [UIImage imageNamed:base];
+    return image;
+}
+
+/// 批次44：12×20 窄滑块，避免细滑轨被大圆滑块淹没
+- (UIImage *)glassSliderThumbImage {
+    CGSize size = CGSizeMake(12.0, 20.0);
+    UIGraphicsBeginImageContextWithOptions(size, NO, [UIScreen mainScreen].scale);
+    CGRect rect = CGRectMake(0.5, 0.5, size.width - 1.0, size.height - 1.0);
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:4.5];
+    [[UIColor colorWithWhite:1.0 alpha:0.92] setFill];
+    [path fill];
+    [[UIColor colorWithWhite:0.0 alpha:0.22] setStroke];
+    path.lineWidth = 1.0;
+    [path stroke];
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
+/// 批次44：面板顶部纯图标胶囊按钮。退出键的红色只放在胶囊上，图标保持素材原色（禁止 template 染平渐变）
+- (UIButton *)glassIconButtonNamed:(NSString *)iconName danger:(BOOL)danger {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    BOOL day = [self isDayTheme];
+    UIColor *stroke = danger ? [UIColor colorWithRed:0.96 green:0.30 blue:0.34 alpha:0.85]
+                             : (day ? [UIColor colorWithWhite:0.0 alpha:0.22]
+                                    : [UIColor colorWithWhite:1.0 alpha:0.38]);
+    UIColor *fill = danger ? [UIColor colorWithRed:0.96 green:0.30 blue:0.34 alpha:0.12]
+                           : (day ? [UIColor colorWithWhite:1.0 alpha:0.35]
+                                  : [UIColor colorWithWhite:1.0 alpha:0.08]);
+    button.backgroundColor = fill;
+    button.layer.cornerRadius = 21.0;      // 42pt 行高 → 全圆角胶囊
+    button.layer.borderWidth = 1.0;
+    button.layer.borderColor = stroke.CGColor;
+
+    UIImageView *iconView = [[UIImageView alloc] initWithImage:[self glassIconNamed:iconName]];
+    iconView.contentMode = UIViewContentModeScaleAspectFit;
+    iconView.userInteractionEnabled = NO;
+    iconView.tag = 5551;
+    iconView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin
+                              | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [button addSubview:iconView];
+    button.accessibilityLabel = danger ? @"退出游戏" : @"重启游戏";
+    return button;
+}
+
+- (UILabel *)glassLabelWithText:(NSString *)text color:(UIColor *)color size:(CGFloat)size weight:(UIFontWeight)weight {
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.text = text;
+    label.textColor = color;
+    label.font = [UIFont systemFontOfSize:size weight:weight];
+    label.backgroundColor = [UIColor clearColor];
+    label.numberOfLines = 1;
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.7;
+    return label;
+}
+
+/// 构建面板内容并返回面板高度
+- (CGFloat)buildGlassPanelContentWithWidth:(CGFloat)width {
+    UIView *content = _glassPanel ? _glassPanel.contentView : nil;
+    if (!content) return 0.0;
+    for (UIView *v in [content.subviews copy]) [v removeFromSuperview];
+
+    BOOL day = [self isDayTheme];
+    UIColor *textColor = day ? [UIColor colorWithWhite:0.10 alpha:0.94] : [UIColor colorWithWhite:1.0 alpha:0.95];
+    UIColor *dimColor = day ? [UIColor colorWithWhite:0.10 alpha:0.60] : [UIColor colorWithWhite:1.0 alpha:0.66];
+    UIColor *lineColor = day ? [UIColor colorWithWhite:0.0 alpha:0.10] : [UIColor colorWithWhite:1.0 alpha:0.12];
+
+    CGFloat pad = 18.0;
+    CGFloat innerW = MAX(120.0, width - pad * 2.0);
+    CGFloat hair = 1.0 / MAX(1.0, [UIScreen mainScreen].scale);
+    // 批次44：行距压缩系数。屏幕矮时只压行距，不裁内容
+    CGFloat rowScale = MAX(0.55, _glassRowScale);
+    CGFloat y = pad;
+
+    // ---- 顶部：重启 / 退出（纯图标，红色只放在退出按钮的胶囊上）----
+    CGFloat topRowH = 42.0;
+    CGFloat gapW = 10.0;
+    CGFloat btnW = floor((innerW - gapW) * 0.5);
+    UIButton *restart = [self glassIconButtonNamed:@"panel_restart" danger:NO];
+    restart.frame = CGRectMake(pad, y, btnW, topRowH);
+    [restart addTarget:self action:@selector(glassRestartTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [content addSubview:restart];
+
+    UIButton *exitGame = [self glassIconButtonNamed:@"panel_exit" danger:YES];
+    exitGame.frame = CGRectMake(pad + btnW + gapW, y, innerW - btnW - gapW, topRowH);
+    [exitGame addTarget:self action:@selector(glassExitTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [content addSubview:exitGame];
+    for (UIButton *topButton in @[restart, exitGame]) {
+        UIView *iconView = [topButton viewWithTag:5551];
+        iconView.frame = CGRectMake(floor((topButton.bounds.size.width - 26.0) * 0.5),
+                                    floor((topButton.bounds.size.height - 26.0) * 0.5),
+                                    26.0, 26.0);
+    }
+    y += topRowH + 14.0 * rowScale;
+
+    UIView *line1 = [[UIView alloc] initWithFrame:CGRectMake(pad, y, innerW, hair)];
+    line1.backgroundColor = lineColor;
+    [content addSubview:line1];
+    y += 16.0;
+
+    // ---- 按键透明度（无级，下限 kPadOpacityMin）----
+    CGFloat rowIconSide = 26.0;
+    CGFloat labelH = 22.0;
+    CGFloat textX = pad + rowIconSide + 10.0;
+    CGFloat valueW = floor(innerW * 0.40);
+
+    UIImageView *opIcon = [[UIImageView alloc] initWithImage:[self glassIconNamed:@"panel_opacity"]];
+    opIcon.contentMode = UIViewContentModeScaleAspectFit;
+    opIcon.userInteractionEnabled = NO;
+    opIcon.frame = CGRectMake(pad, floor(y - 2.0), rowIconSide, rowIconSide);
+    [content addSubview:opIcon];
+
+    UILabel *opTitle = [self glassLabelWithText:@"按键透明度" color:dimColor size:13.0 weight:UIFontWeightMedium];
+    opTitle.frame = CGRectMake(textX, y, floor(innerW * 0.52), labelH);
+    [content addSubview:opTitle];
+    _glassOpacityValueLabel = [self glassLabelWithText:@"" color:textColor size:13.0 weight:UIFontWeightSemibold];
+    _glassOpacityValueLabel.textAlignment = NSTextAlignmentRight;
+    _glassOpacityValueLabel.frame = CGRectMake(width - pad - valueW, y, valueW, labelH);
+    [content addSubview:_glassOpacityValueLabel];
+    y += MAX(labelH, rowIconSide) + 4.0 * rowScale;
+
+    // 批次44：滑轨缩短到行宽 60%，滑块收窄至 12×20，图标后接滑轨
+    CGFloat sliderW = floor(innerW * 0.60);
+    UISlider *opacitySlider = [[UISlider alloc] initWithFrame:CGRectMake(textX, y, sliderW, 30.0)];
+    opacitySlider.minimumValue = (float)kPadOpacityMin;
+    opacitySlider.maximumValue = 1.0f;
+    opacitySlider.value = (float)MAX(kPadOpacityMin, MIN(1.0, _padOpacity));
+    opacitySlider.tag = 901;
+    UIImage *thumb = [self glassSliderThumbImage];
+    [opacitySlider setThumbImage:thumb forState:UIControlStateNormal];
+    [opacitySlider setThumbImage:thumb forState:UIControlStateHighlighted];
+    [opacitySlider addTarget:self action:@selector(glassOpacityChanged:) forControlEvents:UIControlEventValueChanged];
+    [opacitySlider addTarget:self action:@selector(glassOpacityCommitted:)
+                     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [content addSubview:opacitySlider];
+    y += 34.0 + 6.0 * rowScale;
+
+    // ---- 游戏速度（8 档，带进度刻度）----
+    UIImageView *speedIcon = [[UIImageView alloc] initWithImage:[self glassIconNamed:@"panel_speed"]];
+    speedIcon.contentMode = UIViewContentModeScaleAspectFit;
+    speedIcon.userInteractionEnabled = NO;
+    speedIcon.frame = CGRectMake(pad, floor(y - 2.0), rowIconSide, rowIconSide);
+    [content addSubview:speedIcon];
+
+    UILabel *speedTitle = [self glassLabelWithText:@"游戏速度" color:dimColor size:13.0 weight:UIFontWeightMedium];
+    speedTitle.frame = CGRectMake(textX, y, floor(innerW * 0.46), labelH);
+    [content addSubview:speedTitle];
+    _glassSpeedValueLabel = [self glassLabelWithText:@"" color:textColor size:13.0 weight:UIFontWeightSemibold];
+    _glassSpeedValueLabel.textAlignment = NSTextAlignmentRight;
+    _glassSpeedValueLabel.frame = CGRectMake(width - pad - valueW, y, valueW, labelH);
+    [content addSubview:_glassSpeedValueLabel];
+    y += MAX(labelH, rowIconSide) + 4.0 * rowScale;
+
+    NSInteger speedIdx = _speedIndex;
+    if (speedIdx < 0) speedIdx = 0;
+    if (speedIdx > 7) speedIdx = 7;
+    UISlider *speedSlider = [[UISlider alloc] initWithFrame:CGRectMake(textX, y, sliderW, 30.0)];
+    speedSlider.minimumValue = 0.0f;
+    speedSlider.maximumValue = 7.0f;
+    speedSlider.value = (float)speedIdx;
+    speedSlider.tag = 902;
+    [speedSlider setThumbImage:thumb forState:UIControlStateNormal];
+    [speedSlider setThumbImage:thumb forState:UIControlStateHighlighted];
+    [speedSlider addTarget:self action:@selector(glassSpeedChanged:) forControlEvents:UIControlEventValueChanged];
+    [content addSubview:speedSlider];
+    y += 32.0 + 4.0 * rowScale;
+
+    CGFloat tickTrack = MAX(1.0, sliderW - 24.0);
+    CGFloat tickOrigin = textX + 12.0;
+    for (NSInteger i = 0; i < 8; i++) {
+        CGFloat tx = tickOrigin + tickTrack * (CGFloat)i / 7.0;
+        CGFloat th = (i == 0 || i == 7) ? 9.0 : 5.0;
+        UIView *tick = [[UIView alloc] initWithFrame:CGRectMake(floor(tx), y, 1.0, th)];
+        tick.backgroundColor = (i == speedIdx) ? textColor : lineColor;
+        [content addSubview:tick];
+    }
+    y += 12.0 + 14.0 * rowScale;
+
+    UIView *line2 = [[UIView alloc] initWithFrame:CGRectMake(pad, y, innerW, hair)];
+    line2.backgroundColor = lineColor;
+    [content addSubview:line2];
+    y += 14.0 * rowScale;
+
+    // ---- 下部：存档槽 / 自动存档 / 快捷按键 / 按键位置 / 按键大小 ----
+    // 批次44：图标在上、中文在下（与底排纯图标相反）；功能绑定保持原样，一项不丢
+    NSArray<NSString *> *titles = @[@"存档槽", @"自动存档", @"快捷按键", @"按键位置", @"按键大小"];
+    NSArray<NSString *> *iconNames = @[@"panel2_slots", @"panel2_autosave", @"panel2_quickkeys",
+                                       @"panel2_padpos", @"panel2_padsize"];
+    CGFloat optionH = 62.0;
+    CGFloat itemW = floor(innerW / (CGFloat)titles.count);
+    for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
+        PadToolButton *button = [[PadToolButton alloc] initWithFrame:CGRectZero];
+        button.tag = 100 + i;
+        [button setImage:[self glassIconNamed:iconNames[(NSUInteger)i]] forState:UIControlStateNormal];
+        button.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        button.iconRatio = 0.5;                 // 图标占上 3/4 区域的一半，约 24pt
+        button.captionText = titles[(NSUInteger)i];
+        button.captionColor = textColor;
+        button.accessibilityLabel = titles[(NSUInteger)i];
+        [button addTarget:self action:@selector(glassOptionTapped:) forControlEvents:UIControlEventTouchUpInside];
+        button.frame = CGRectMake(floor(pad + itemW * (CGFloat)i), y, floor(itemW), optionH);
+        if (i == 1) button.alpha = _autoSaveEnabled ? 1.0 : 0.45;   // 自动存档开/关用明暗区分
+        [content addSubview:button];
+    }
+    y += optionH + MAX(pad, kNESGlassBottomPadding);
+
+    return ceil(y);
+}
+
+/// 给已有面板（如存档槽）套一层同款玻璃材质：插在最底层，不接管触摸
+- (void)applyGlassChromeToPanel:(UIView *)panel {
+    if (!panel) return;
+    panel.backgroundColor = [UIColor clearColor];
+    panel.layer.borderWidth = 0.0;
+    panel.layer.cornerRadius = kNESGlassCornerRadius;
+    NESGlassPanelView *glass = [[NESGlassPanelView alloc] initWithFrame:panel.bounds];
+    glass.tag = 9871;
+    glass.dayTheme = [self isDayTheme];
+    glass.userInteractionEnabled = NO;
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [panel insertSubview:glass atIndex:0];
+}
+
+- (void)refreshGlassPanelDynamicLabels {
+    if (_glassOpacityValueLabel) {
+        CGFloat shown = MAX(kPadOpacityMin, MIN(1.0, _padOpacity));
+        _glassOpacityValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)lround(shown * 100.0)];
+    }
+    if (_glassSpeedValueLabel) {
+        _glassSpeedValueLabel.text = [NSString stringWithFormat:@"%.1f 倍 · 第 %ld/8 档",
+                                      [self currentSpeed], (long)(_speedIndex + 1)];
+    }
+}
+
+- (void)glassOpacityChanged:(UISlider *)slider {
+    CGFloat v = [self clampedOpacity:(CGFloat)slider.value];
+    [self applyPadOpacity:v];
+    [self refreshGlassPanelDynamicLabels];
+}
+
+- (void)glassOpacityCommitted:(UISlider *)slider {
+    CGFloat v = [self clampedOpacity:(CGFloat)slider.value];
+    [self applyPadOpacity:v];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setDouble:(double)v forKey:kPrefPadOpacity];
+    [defaults synchronize];
+    [self refreshGlassPanelDynamicLabels];
+}
+
+- (void)glassSpeedChanged:(UISlider *)slider {
+    NSInteger idx = (NSInteger)floor((double)slider.value + 0.5);
+    if (idx < 0) idx = 0;
+    if (idx > 7) idx = 7;
+    slider.value = (float)idx;
+    if (idx != _speedIndex) [self setSpeedIndex:idx announce:NO];
+    [self refreshGlassPanelDynamicLabels];
+}
+
+- (void)glassRestartTapped:(UIButton *)sender {
+    [self dismissGlassPanelAndResume:NO];
+    if (_core) [_core reset];
+    [self releaseAllPadButtons];
+    _pauseSources = NESPauseSourceNone;
+    [self setPaused:NO];
+}
+
+- (void)glassExitTapped:(UIButton *)sender {
+    [self dismissGlassPanelAndResume:NO];
+    [self saveBattery];
+    if (_autoSaveEnabled) [self performAutoSave];
     [self setPaused:YES];
-    [self presentMainMenu];
+    [self stopLoop];
+    _pauseSources = NESPauseSourceNone;
+    if ([self.delegate respondsToSelector:@selector(playViewControllerDidRequestExit:)]) {
+        [self.delegate playViewControllerDidRequestExit:self];
+    }
+}
+
+- (void)glassOptionTapped:(UIButton *)sender {
+    NSInteger idx = sender.tag - 100;
+    switch (idx) {
+        case 0:
+            // 存档槽：面板立即收回，游戏仍暂停，交给存档槽继续
+            [self dismissGlassPanelAndResume:NO];
+            [self showSaveSlotsPanelPreferRead:NO];
+            break;
+        case 1:
+            // 自动存档：原地切换，面板不关
+            [self setAutoSaveEnabled:!_autoSaveEnabled];
+            sender.alpha = _autoSaveEnabled ? 1.0 : 0.45;
+            [self flashTip:(_autoSaveEnabled ? @"自动存档已开启" : @"自动存档已关闭") resumeAfter:NO];
+            break;
+        case 2:
+            [self dismissGlassPanelAndResume:YES];
+            [self showQuickButtonsPanel];
+            break;
+        case 3:
+            [self dismissGlassPanelAndResume:YES];
+            [self showPadLayoutPanel];
+            break;
+        case 4:
+            [self dismissGlassPanelAndResume:YES];
+            [self showKeySizePanel];
+            break;
+        default:
+            break;
+    }
 }
 
 /// 安全呈现：等上一个弹窗完全消失后再弹下一个
@@ -2780,9 +3565,12 @@ NS_ASSUME_NONNULL_END
 }
 
 - (void)closeSaveSlotsPanel {
-    if (!_savePanel) return;
-    [_savePanel removeFromSuperview];
-    _savePanel = nil;
+    // 批次十九：存档槽是独立出口，关闭时只释放自己的暂停来源位
+    if (_savePanel) {
+        [_savePanel removeFromSuperview];
+        _savePanel = nil;
+    }
+    [self releasePauseSource:NESPauseSourceSlotPanel];
 }
 
 - (void)showSaveSlotsPanel {
@@ -2798,6 +3586,9 @@ NS_ASSUME_NONNULL_END
     CGFloat H = viewBounds.size.height;
     if (W < 10.0 || H < 10.0) return;
 
+    // 批次十九：存档槽自持暂停来源位（玻璃面板已收回时仍保持暂停）
+    [self acquirePauseSource:NESPauseSourceSlotPanel];
+
     NSInteger rows = kSaveSlotCount + 2;
     CGFloat panelW = MIN(W - 32.0, 620.0);
     CGFloat headerH = 46.0;
@@ -2812,17 +3603,19 @@ NS_ASSUME_NONNULL_END
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(floor((W - panelW) * 0.5),
                                                              floor((H - panelH) * 0.5),
                                                              panelW, panelH)];
-    panel.backgroundColor = [UIColor colorWithRed:0.098 green:0.098 blue:0.118 alpha:0.97];
+    panel.backgroundColor = [UIColor clearColor];
     panel.layer.cornerRadius = 14.0;
     panel.layer.borderWidth = 1.5;
     panel.layer.borderColor = [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:0.85].CGColor;
     panel.clipsToBounds = NO;
     [self.view addSubview:panel];
+    // 批次十九：与底排菜单同款玻璃材质
+    [self applyGlassChromeToPanel:panel];
     _savePanel = panel;
 
     // 标题条：FC 红
     UIView *titleBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, headerH)];
-    titleBar.backgroundColor = [UIColor colorWithRed:0.760 green:0.118 blue:0.157 alpha:0.96];
+    titleBar.backgroundColor = [UIColor colorWithRed:0.760 green:0.118 blue:0.157 alpha:0.34];
     titleBar.layer.cornerRadius = 14.0;
     [panel addSubview:titleBar];
 
@@ -2943,8 +3736,9 @@ NS_ASSUME_NONNULL_END
         [self flashTip:@"保存失败" resumeAfter:NO];
         return;
     }
-    [self flashTip:@"已保存" resumeAfter:NO];
-    [self showSaveSlotsPanel];   // 重新构建以刷新该行时间戳
+    // 批次十九：存盘后直接收面板并恢复运行（不再重建刷新行）
+    [self closeSaveSlotsPanel];
+    [self flashTip:@"已保存" resumeAfter:YES];
 }
 
 - (void)savePanelCloseTapped:(UIButton *)sender {
@@ -3379,16 +4173,16 @@ NS_ASSUME_NONNULL_END
 
 /// 全部模拟按键（摇杆方向键 + AB 等功能键）整体隐藏/显示
 - (NSArray<NSString *> *)hidePadControlNames {
-    return @[kPadStickName,
-             @"a", @"b", @"aturbo", @"bturbo", @"ab", @"start", @"select",
-             kQuickButtonKeys[0], kQuickButtonKeys[1], kQuickButtonKeys[2],
-             kQuickButtonKeys[3], kQuickButtonKeys[4]];
+    NSMutableArray<NSString *> *list = [NSMutableArray arrayWithCapacity:13];
+    [list addObjectsFromArray:@[kPadStickName, @"a", @"b", @"aturbo", @"bturbo", @"ab", @"start", @"select"]];
+    for (NSInteger i = 0; i < kQuickButtonCount; i++) [list addObject:kQuickButtonKeys[i]];
+    return list;
 }
 
 - (NSArray<NSString *> *)hidePadToggleNames {
-    NSMutableArray<NSString *> *list = [NSMutableArray arrayWithCapacity:14];
-    [list addObjectsFromArray:@[kPadStickName, @"a", @"b", @"aturbo", @"bturbo", @"ab", @"start"]];
-    [list addObject:@"select"];
+    NSMutableArray<NSString *> *list = [NSMutableArray arrayWithCapacity:10];
+    // 批次44：start / select 已永久隐藏（入口只在底排胶囊），不再出现在可勾选列表里
+    [list addObjectsFromArray:@[kPadStickName, @"a", @"b", @"aturbo", @"bturbo", @"ab"]];
     for (NSInteger i = 0; i < kQuickButtonCount; i++) [list addObject:kQuickButtonKeys[i]];
     return list;
 }
@@ -3405,7 +4199,6 @@ NS_ASSUME_NONNULL_END
     if ([name isEqualToString:@"qsave"]) return @"快存";
     if ([name isEqualToString:@"qload"]) return @"快读";
     if ([name isEqualToString:@"speedup"]) return @"加速";
-    if ([name isEqualToString:@"speeddown"]) return @"减速";
     if ([name isEqualToString:@"reset"]) return @"复位";
     return name;
 }
@@ -3461,7 +4254,8 @@ NS_ASSUME_NONNULL_END
     NSArray<PadButton *> *buttons = [self padButtons];
     for (NSUInteger i = 0; i < buttons.count && i < 7; i++) {
         PadButton *btn = buttons[i];
-        BOOL hidden = [self isPadControlHidden:kPadButtonNames[i]];
+        // 批次44：start / select 恒隐藏且不接收输入，旧显隐表也翻不回来
+        BOOL hidden = PadNameIsRetiredCoreKey(kPadButtonNames[i]) ? YES : [self isPadControlHidden:kPadButtonNames[i]];
         btn.hidden = hidden;
         btn.inputEnabled = (allowInput && !hidden);
         if (!btn.inputEnabled) [btn releaseIfNeeded];
@@ -3585,6 +4379,7 @@ NS_ASSUME_NONNULL_END
 - (void)showPadLayoutPanel {
     [self closeTunePanel];
     [self setPaused:YES];
+    [self acquirePauseSource:NESPauseSourceLayoutEdit];
 
     CGRect bounds = self.view.bounds;
     if (bounds.size.width < 10.0 || bounds.size.height < 10.0) return;
@@ -3672,6 +4467,7 @@ NS_ASSUME_NONNULL_END
 - (void)showKeySizePanel {
     [self closeTunePanel];
     [self setPaused:YES];
+    [self acquirePauseSource:NESPauseSourceLayoutEdit];
 
     CGRect bounds = self.view.bounds;
     if (bounds.size.width < 10.0 || bounds.size.height < 10.0) return;
@@ -3718,17 +4514,19 @@ NS_ASSUME_NONNULL_END
     keyLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
     [panel addSubview:keyLabel];
 
-    // 单键目标选择：8 个控件按钮，两行四列
-    NSArray<NSString *> *titles = @[@"摇杆", @"A", @"B", @"连发A", @"连发B", @"Start", @"Select", @"A+B"];
+    // 单键目标选择：批次44 起只列 6 个可见控件（start / select 已隐藏，不再提供选中），两行三列
+    NSArray<NSString *> *titles = @[@"摇杆", @"A", @"B", @"连发A", @"连发B", @"A+B"];
     CGFloat gap = 8.0;
-    CGFloat btnW = floor((panelW - 32.0 - gap * 3.0) / 4.0);
-    for (NSInteger i = 0; i < 8; i++) {
-        NSInteger row = i / 4;
-        NSInteger col = i % 4;
+    CGFloat btnW = floor((panelW - 32.0 - gap * 2.0) / 3.0);
+    for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
+        NSInteger realIndex = PadControlIndexForEditable(i);
+        if (realIndex == NSNotFound) continue;
+        NSInteger row = i / 3;
+        NSInteger col = i % 3;
         UIButton *t = [UIButton buttonWithType:UIButtonTypeSystem];
-        t.tag = 900 + i;
+        t.tag = 900 + realIndex;
         t.frame = CGRectMake(16.0 + col * (btnW + gap), 122.0 + row * 38.0, btnW, 32.0);
-        [t setTitle:titles[i] forState:UIControlStateNormal];
+        [t setTitle:titles[(NSUInteger)i] forState:UIControlStateNormal];
         [t setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
         t.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
         t.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
@@ -3817,10 +4615,12 @@ NS_ASSUME_NONNULL_END
     if (idx < 0 || idx >= 8) return;
     _selectedPadIndex = idx;
 
-    for (NSInteger i = 0; i < 8; i++) {
-        UIButton *b = (UIButton *)[_tunePanel viewWithTag:900 + i];
+    for (NSInteger i = 0; i < kPadEditableControlCount; i++) {
+        NSInteger realIndex = PadControlIndexForEditable(i);
+        if (realIndex == NSNotFound) continue;
+        UIButton *b = (UIButton *)[_tunePanel viewWithTag:900 + realIndex];
         if (![b isKindOfClass:[UIButton class]]) continue;
-        BOOL active = (i == idx);
+        BOOL active = (realIndex == idx);
         b.backgroundColor = active ? [UIColor colorWithRed:0.20 green:0.60 blue:1.00 alpha:0.85]
                                    : [UIColor colorWithWhite:1.0 alpha:0.12];
     }
@@ -3919,8 +4719,10 @@ NS_ASSUME_NONNULL_END
     _keyScaleSlider = nil;
     _selectedPadIndex = NSNotFound;
 
+    [self releasePauseSource:NESPauseSourceLayoutEdit];
+
     // 面板关闭后立即恢复运行：菜单/面板是暂停态打开，若这里不恢复，画面会一直停在冻结帧
-    if (!_layoutEditing && _paused && _romReady) {
+    if (!_layoutEditing && _paused && _romReady && _pauseSources == 0) {
         [self setPaused:NO];
     }
 }
@@ -4101,6 +4903,14 @@ NS_ASSUME_NONNULL_END
         btn.core = _core;
         btn.titleLabel.text = kQuickButtonTitles[i];
         btn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+        // 批次44：浮层改纯图标，文字全部隐藏（PadButton 无图标能力，这里内嵌 UIImageView 承载）
+        btn.titleLabel.hidden = YES;
+
+        UIImageView *iconView = [[UIImageView alloc] initWithImage:[self glassIconNamed:kQuickButtonIcons[i]]];
+        iconView.contentMode = UIViewContentModeScaleAspectFit;
+        iconView.userInteractionEnabled = NO;
+        iconView.tag = 951;
+        [btn addSubview:iconView];
 
         NSString *key = kQuickButtonKeys[i];
         __weak PadButton *weakButton = btn;
@@ -4148,6 +4958,8 @@ NS_ASSUME_NONNULL_END
     NSDictionary *savedLayout = [defaults dictionaryForKey:kPrefQuickLayout];
     if ([savedLayout isKindOfClass:[NSDictionary class]]) {
         for (NSString *key in savedLayout) {
+            // 批次44：speeddown 已整条删除，旧存档里残留的键直接丢弃
+            if (![self isQuickKeySupported:key]) continue;
             NSString *value = savedLayout[key];
             if (![value isKindOfClass:[NSString class]]) continue;
             NSArray *parts = [value componentsSeparatedByString:@","];
@@ -4216,6 +5028,13 @@ NS_ASSUME_NONNULL_END
 
         btn.bounds = CGRectMake(0.0, 0.0, w, h);
         btn.center = center;
+
+        // 批次44：纯图标浮层，图标居中留 4pt 内边距
+        UIImageView *iconView = (UIImageView *)[btn viewWithTag:951];
+        if ([iconView isKindOfClass:[UIImageView class]]) {
+            CGFloat inset = 4.0;
+            iconView.frame = CGRectMake(inset, inset, MAX(0.0, w - inset * 2.0), MAX(0.0, h - inset * 2.0));
+        }
     }
 }
 
@@ -4233,6 +5052,14 @@ NS_ASSUME_NONNULL_END
     NSUInteger idx = [_quickButtons indexOfObjectIdenticalTo:button];
     if (idx == NSNotFound || idx >= kQuickButtonCount) return nil;
     return kQuickButtonKeys[idx];
+}
+
+- (BOOL)isQuickKeySupported:(NSString *)key {
+    if (key.length == 0) return NO;
+    for (NSInteger i = 0; i < kQuickButtonCount; i++) {
+        if ([kQuickButtonKeys[i] isEqualToString:key]) return YES;
+    }
+    return NO;
 }
 
 - (NSString *)quickStatePath {
@@ -4258,18 +5085,7 @@ NS_ASSUME_NONNULL_END
     }
 
     if ([key isEqualToString:@"qload"]) {
-        CFTimeInterval now = CACurrentMediaTime();
-        BOOL confirmed = (_pendingQuickLoadKey != nil
-                          && [_pendingQuickLoadKey isEqualToString:@"qload"]
-                          && (now - _pendingQuickLoadTime) < 3.0);
-        if (!confirmed) {
-            _pendingQuickLoadKey = @"qload";
-            _pendingQuickLoadTime = now;
-            [self flashTip:@"再点一次确认读取快速存档" resumeAfter:NO];
-            return;
-        }
-
-        _pendingQuickLoadKey = nil;
+        // 批次十九：取消 3 秒双击确认，点一次即直接读取快速存档
         NSString *path = [self quickStatePath];
         if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             [self flashTip:@"还没有快速存档" resumeAfter:NO];
@@ -4282,11 +5098,6 @@ NS_ASSUME_NONNULL_END
 
     if ([key isEqualToString:@"speedup"]) {
         [self setSpeedIndex:(_speedIndex + 1) announce:YES];
-        return;
-    }
-
-    if ([key isEqualToString:@"speeddown"]) {
-        [self setSpeedIndex:(_speedIndex - 1) announce:YES];
         return;
     }
 
@@ -4304,6 +5115,16 @@ NS_ASSUME_NONNULL_END
         [self flashTip:@"已复位游戏" resumeAfter:NO];
         return;
     }
+}
+
+/// 底排「快速存档」：直接写 .quick.sta，不弹面板
+- (void)quickSaveDirect {
+    [self triggerQuickActionForKey:@"qsave"];
+}
+
+/// 底排「快速读档」：直接读 .quick.sta，无二次确认
+- (void)quickLoadDirect {
+    [self triggerQuickActionForKey:@"qload"];
 }
 
 - (void)persistQuickCenterForButton:(PadButton *)button {
