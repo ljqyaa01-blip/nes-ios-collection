@@ -12,14 +12,13 @@ jobs:
         run: |
           mkdir -p out
           unzip -o app.zip -d out > /dev/null
-          echo "--- tree ---"
-          find out -type f | sort
-          ls -la out/app | head -80
+          echo "--- app files ---"
+          ls -la out/app
       - uses: actions/upload-artifact@v4
         with:
           name: src-files
           path: |
-            out/app/MenuViewController.mm
-            out/app/Info.plist
-            out/app/build.sh
+            out/app/NESGameArchiveStore.h
+            out/app/NESGameArchiveStore.mm
+            build.sh
           if-no-files-found: warn
