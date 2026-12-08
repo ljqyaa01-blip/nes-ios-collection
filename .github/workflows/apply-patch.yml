@@ -1,0 +1,75 @@
+name: apply-patch
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    name: 应用补丁并重建 app.zip
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 解包、覆盖、重打包
+        run: |
+          python3 - <<'PY'
+          import json, base64, zipfile, os, shutil, hashlib
+
+          pack = json.load(open('.patch33/patch.json', encoding='utf-8'))
+          assert int(pack['build']) == 33, pack['build']
+
+          work = 'outfresh'
+          if os.path.isdir(work):
+              shutil.rmtree(work)
+          os.makedirs(work, exist_ok=True)
+          with zipfile.ZipFile('app.zip') as z:
+              names = z.namelist()
+              z.extractall(work)
+          print('原包条目数', len(names))
+
+          for rel, b64 in pack['files'].items():
+              dst = os.path.join(work, rel)
+              assert os.path.isfile(dst), '目标源文件不在包内: ' + rel
+              data = base64.b64decode(b64)
+              open(dst, 'wb').write(data)
+              print('覆盖', rel, len(data), hashlib.sha256(data).hexdigest()[:12])
+
+          mm = open(os.path.join(work, 'app/MenuViewController.mm'), encoding='utf-8').read()
+          assert '批量清除' in mm
+          assert 'removeVisitRecordsForIdentifiers' in mm
+          assert 'onClearVisitsRequest)(NSArray<NSString *> *identifiers, NSInteger totalCount)' in mm
+          assert 'cell.checked = NO;' in mm
+          plist = open(os.path.join(work, 'app/Info.plist'), encoding='utf-8').read()
+          assert '<string>33</string>' in plist and '</plist>' in plist and '红白机合集' in plist
+          print('内容断言通过')
+
+          old = zipfile.ZipFile('app.zip')
+          new = zipfile.ZipFile('app_patched.zip', 'w', zipfile.ZIP_DEFLATED)
+          for info in old.infolist():
+              if info.is_dir():
+                  new.writestr(info, b'')
+                  continue
+              with open(os.path.join(work, info.filename), 'rb') as f:
+                  new.writestr(info, f.read())
+          new.close()
+          chk = zipfile.ZipFile('app_patched.zip')
+          assert chk.namelist() == names, '条目顺序或名称发生变化'
+          assert chk.testzip() is None
+          print('新包条目数', len(chk.namelist()), '大小', os.path.getsize('app_patched.zip'))
+          PY
+
+      - name: 提交新 app.zip
+        run: |
+          git config user.name "marvis-bot"
+          git config user.email "marvis-bot@users.noreply.github.com"
+          rm -rf .patch33
+          rm -f app.zip
+          mv app_patched.zip app.zip
+          git add -A
+          git commit -m "feat: 经常访问按勾选清除 + 文案改为批量清除（v1.1.5 / Build 33）"
+          git push origin HEAD:main
+          git log --oneline -1
