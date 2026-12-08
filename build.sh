@@ -176,8 +176,8 @@ if [ -f "$ROM_FILE" ]; then
   log "已内置单 ROM: $ROM_FILE"
 fi
 
-# 应用图标、菜单背景与卡带框架图（批次七：card_shell 三档必须进 bundle，否则卡带不显示）
-for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png; do
+# 应用图标、菜单背景、卡带框架图与标签栏图标（批次B：tab_* 三倍率日夜两套必须进 bundle，否则标签栏退回文字）
+for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
