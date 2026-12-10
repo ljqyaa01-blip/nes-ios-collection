@@ -83,7 +83,7 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     [super touchesBegan:touches withEvent:event];
     [UIView animateWithDuration:0.1 animations:^{
         self.transform = CGAffineTransformMakeScale(0.98, 0.98);
-        self.alpha = 1.0;
+        self.alpha = 0.72;
     }];
 }
 
@@ -161,8 +161,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
     _dimView = [[UIView alloc] initWithFrame:self.bounds];
-    // 批次三十二：遮罩 0.18 → 0.10
-    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.10];
+    // 批次三十三：0.18 → 0.09
+    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.09];
     _dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_dimView];
 
@@ -182,17 +182,24 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     _glass = [[UIVisualEffectView alloc] initWithFrame:CGRectZero];
     _glass.layer.cornerRadius = kNESMenuCorner;
     _glass.layer.masksToBounds = YES;
+    // 批次三十三：玻璃层由 1.00 收到 0.34，卡面不再是一块实心磨砂
+    _glass.alpha = 0.34;
     [_card addSubview:_glass];
 
     // 极淡 tint：保证毛玻璃通透的同时，文字仍然可读
     _tint = [[UIView alloc] initWithFrame:CGRectZero];
     _tint.userInteractionEnabled = NO;
-    // 批次三十一：胶囊玻璃叠色收到 0.14（统一区间 0.10~0.16）
-    _tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.055];
+    // 批次三十三：0.10 → 0.05
+    _tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     [_glass.contentView addSubview:_tint];
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.layer.shadowColor = [UIColor colorWithWhite:(0.0) alpha:0.35].CGColor;
+    _titleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+    _titleLabel.layer.shadowRadius = 1.5;
+    _titleLabel.layer.shadowOpacity = 1.0;
+    _titleLabel.layer.masksToBounds = NO;
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [_glass.contentView addSubview:_titleLabel];
@@ -209,8 +216,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
                  night:(CGFloat)night {
     BOOL dark = self.night;
 
-    // 批次三十二：遮罩 0.14/0.12 → 0.08/0.07
-    self.dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(dark ? 0.08 : 0.07)];
+    // 批次三十三：夜 0.26→0.13、昼 0.12→0.06
+    self.dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(dark ? 0.13 : 0.06)];
 
     if (@available(iOS 13.0, *)) {
         self.glass.effect = [UIBlurEffect effectWithStyle:(dark ? UIBlurEffectStyleSystemUltraThinMaterialDark
@@ -220,7 +227,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     }
 
     // 胶囊玻璃更通透：tint 压到极淡，只保证图标与副标题可读
-    self.tint.backgroundColor = [UIColor colorWithWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.05 : 0.058)];
+    // 批次三十三：0.06/0.05 → 0.03/0.025
+    self.tint.backgroundColor = [UIColor colorWithWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.03 : 0.025)];
 
     self.card.layer.borderWidth = 0.8;
     self.card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:(dark ? 0.20 : 0.46)].CGColor;

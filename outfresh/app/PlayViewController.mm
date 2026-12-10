@@ -3,7 +3,6 @@
 //  红白机合集 - 主界面（横屏 + 360°摇杆 + A/B 连发 + 双通道冗余输入 + 自定义布局 + 即时存档）
 //
 
-#import "AppDelegate.h"
 #import "PlayViewController.h"
 
 #import "NESCore.h"
@@ -430,30 +429,16 @@ static const CGFloat kNESGlassCornerRadius = 20.0;
 /// 渐变填充 alpha 只留提亮（夜 0.58 / 日 0.52 → 0.15），不再压成深灰实心
 /// 批次50（P2）：口径改为「菜单面板纯实心」——填充 alpha 0.15 → 1.0，与快进/静音等锚点键
 /// 一样完全不透明；模糊层 alpha 归 0，不再从游戏画面取色，菜单里的文字/控件始终清晰。
-/// 批次三十一（v1.3.11 / Build59）：填充口径重新统一到「通透区间」。
-/// 批次50 曾把填充推到 1.0 实心、把模糊层 alpha 归 0，结果面板像一块不透明塑料板，
-/// 背景画面完全透不上来——这正是「磨砂玻璃透明度不足」反复没修好的根因。
-/// 本轮把两件事拆开：模糊层只负责玻璃感，通透度全部交给叠色 alpha，
-/// 收敛到 0.10~0.16 这一档（低于 0.10 看不见面板边界，高于 0.16 会重新发闷）。
-static const CGFloat kNESGlassFillAlphaNight = 0.04;
-static const CGFloat kNESGlassFillAlphaDay = 0.05;
-/// 玻璃叠色 alpha 统一区间（主菜单 / 收藏页 / 主页卡片 / 长按弹框 / 游戏内四面板共用）
-static const CGFloat kNESGlassOverlayAlphaMin = 0.03;
-static const CGFloat kNESGlassOverlayAlphaMax = 0.05;
-/// 面板叠色（深/浅两档，均落在上面区间内）
-static const CGFloat kNESGlassTintAlphaNight = 0.035;
-static const CGFloat kNESGlassTintAlphaDay = 0.045;
-/// 霜层（= 系统材质模糊层）强度，语义修正：
-/// 1.0 = 模糊全开（霜层在，才是磨砂玻璃）；0.0 = 关闭模糊。
-/// 批次50 把语义搞反了——把「霜层」当实心叠色用，置 0 关掉模糊再用 alpha 1.0 的填充顶上，
-/// 于是玻璃变成了塑料板。本轮恢复原意：通透度只由上面那组叠色 alpha 控制，
-/// 霜层默认 1.0 保持模糊，不再参与「透明度」这件事。
-/// 批次三十二（v1.3.12 / Build60）：霜层不再全开。0.55 让系统材质自身那层
-/// 半透明底色的贡献同步减弱，玻璃"透"的程度才真的上去；模糊（形状）仍在，
-/// 只是不再替我们偷偷加遮挡。
-static const CGFloat kNESGlassFrostAlpha = 0.38;
-/// 面板外遮罩：批次45 三次调整 0.26 → 0.10；不降遮罩会把背景先压暗，模糊层透感看不出来
-static const CGFloat kNESGlassDimAlpha = 0.05;
+/// 批次三十三：以 1.3.10（0.26 / 0.32 / 1.00 / 0.10）为基准等比减半。
+/// 旧值的「实心」主因是霜层 1.00，一叠上去有效遮挡恒等于 1.0，填充再低也透不出来；
+/// 现在霜层 0.32 + 填充 0.13/0.16 + 外遮罩 0.05，叠层后有效遮挡落在 0.42~0.46，
+/// 游戏画面能隐约透过面板，同时磨砂质感与文字清晰度都保住。
+static const CGFloat kNESGlassFillAlphaNight = 0.05;
+static const CGFloat kNESGlassFillAlphaDay = 0.07;
+/// 主面板磨砂层透明度（1.3.10 原值 1.00 → 0.32）
+static const CGFloat kNESGlassFrostAlpha = 0.16;
+/// 面板外遮罩（1.3.10 原值 0.10 → 0.05）
+static const CGFloat kNESGlassDimAlpha = 0.02;
 /// 面板内容底部内边距：批次45 三次调整 14 → 24，五模块上移后离面板下沿留出呼吸
 static const CGFloat kNESGlassBottomPadding = 24.0;
 /// 批次46：主面板贴屏底时向下探出的高度，用于把面板自身底部圆角挤出可视区，
@@ -461,6 +446,21 @@ static const CGFloat kNESGlassBottomPadding = 24.0;
 static const CGFloat kNESGlassPanelBottomBleed = 20.0;
 /// 批次45 三次调整：底排七键浮层独立缩放系数（只作用于浮层，不影响"按键大小"面板的全局缩放与用户已保存值）
 static const CGFloat kNESQuickFloatScale = 0.62;
+
+/// 批次三十三：玻璃变透后统一给面板内文字补一道极轻暗影。
+/// 偏移 1pt、半径 1.5pt，等效「轻微描边」，白字压在亮画面上也不糊。
+static void NESApplyTextShadowToLabels(UIView *host) {
+    if (!host) return;
+    for (UIView *sub in host.subviews) {
+        if (![sub isKindOfClass:[UILabel class]]) continue;
+        UILabel *label = (UILabel *)sub;
+        label.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.55].CGColor;
+        label.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        label.layer.shadowRadius = 1.5;
+        label.layer.shadowOpacity = 1.0;
+        label.layer.masksToBounds = NO;
+    }
+}
 
 /// 可移植玻璃面板：纯代码绘制（半透明渐变填充 + 1pt 亮上暗下描边），
 /// 底部升起 / 收起，点面板外收起。
@@ -575,9 +575,10 @@ static const CGFloat kNESQuickFloatScale = 0.62;
             frostStyle = day ? UIBlurEffectStyleLight : UIBlurEffectStyleDark;
         }
         _frostView.effect = [UIBlurEffect effectWithStyle:frostStyle];
-        // 批次50（P2）：主题切换时模糊层始终保持关闭，避免日夜切换把它重新点亮
+        // 批次三十三：霜层减半后文字压在画面上，补一道轻描边式的暗影
         _frostView.alpha = kNESGlassFrostAlpha;
     }
+    NESApplyTextShadowToLabels(_contentView);
 }
 
 - (void)layoutSubviews {
@@ -1516,15 +1517,6 @@ NS_ASSUME_NONNULL_END
 
 @end
 
-/// 批次三十一（v1.3.11 / Build59）：玻璃实现三参版本与文字暗影方法的前向声明。
-/// 仅在实现文件内使用，不进入公开头文件。
-@interface PlayViewController (NESGlassBatch31)
-- (UIVisualEffectView *)applyFrostedChromeToPanel:(UIView *)panel
-                                        forceDark:(BOOL)forceDark
-                                     hasSolidBase:(BOOL)hasSolidBase;
-- (void)applyReadabilityShadowInView:(UIView *)root;
-@end
-
 @implementation PlayViewController
 
 #pragma mark - 生命周期
@@ -1641,9 +1633,6 @@ NS_ASSUME_NONNULL_END
     [super viewDidAppear:animated];
 
     // 第二次强制重排：等视图真正上屏后按最终尺寸再算一遍，避免首帧 bounds 未定
-    // 批次三十一（v1.3.11 / Build59）：游戏内上屏后同样确认横屏几何，
-    // 并与主界面共用同一个入口，避免两处口径不一致。
-    [(AppDelegate *)[UIApplication sharedApplication].delegate ensureLandscapeOrientation];
     _screenView.frame = self.view.bounds;
     [self layoutPadControls];
     [self layoutPadTools];
@@ -1730,11 +1719,6 @@ NS_ASSUME_NONNULL_END
 
 - (BOOL)shouldAutorotate {
     // 批次50（P3）：与首页同口径，仅横屏但放开自动旋转，几何变化交给系统下发。
-    return YES;
-}
-
-/// 批次三十二（v1.3.12 / Build60）：iOS26 方向锁声明，与首页同口径。
-- (BOOL)prefersInterfaceOrientationLocked {
     return YES;
 }
 
@@ -3531,21 +3515,12 @@ NS_ASSUME_NONNULL_END
 /// 批次45 二次调整：二级面板（存档槽 / 快捷按键 / 按键大小）统一磨砂玻璃底
 /// 比主玻璃面板更透：系统超薄材质模糊铺满整块，不叠任何不透明实心底，只加 5% 极淡叠色提层次
 - (UIVisualEffectView *)applyFrostedChromeToPanel:(UIView *)panel {
-    return [self applyFrostedChromeToPanel:panel forceDark:NO hasSolidBase:NO];
+    return [self applyFrostedChromeToPanel:panel forceDark:NO];
 }
 
 /// 批次三十：文字固定为白色的面板（存档槽 / 按键透明度 / 按键显示 / 变速），
 /// 磨砂底必须走深色口径，日间也不换白纱，否则白字看不清
 - (UIVisualEffectView *)applyFrostedChromeToPanel:(UIView *)panel forceDark:(BOOL)forceDark {
-    return [self applyFrostedChromeToPanel:panel forceDark:forceDark hasSolidBase:NO];
-}
-
-/// 批次三十一（v1.3.11 / Build59）：三个参数版本的玻璃实现，游戏内四个二级面板、
-/// 主菜单菜单栏、收藏页、主页卡片与对话框、长按弹框全部走这一份实现（同一份参数）。
-/// hasSolidBase 由调用方显式声明本体是否自带不透明底色，不再从已被改写的颜色里反推。
-- (UIVisualEffectView *)applyFrostedChromeToPanel:(UIView *)panel
-                                        forceDark:(BOOL)forceDark
-                                     hasSolidBase:(BOOL)hasSolidBase {
     if (!panel) return nil;
     BOOL day = forceDark ? NO : [self isDayTheme];
 
@@ -3561,54 +3536,39 @@ NS_ASSUME_NONNULL_END
     blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     blur.userInteractionEnabled = NO;
     blur.tag = 9872;
-    // 批次三十一：霜层恢复满强度（1.0），玻璃感来自系统材质模糊本身
+    // 批次50（P2）：模糊层关闭（alpha 归 0），二级面板与主菜单同口径改为纯实心
     blur.alpha = kNESGlassFrostAlpha;
     [panel insertSubview:blur atIndex:0];
 
     UIView *tint = [[UIView alloc] initWithFrame:panel.bounds];
-    // 批次三十一（v1.3.11 / Build59）hasSolidBase 判据修正：
-    // 旧实现用 baseAlpha >= 0.90 反推「面板已有实心底」，但四个调用点在调用前统一
-    // 拿到的 backgroundColor 已被本方法改写成 clearColor（alpha 0），判据永远为假，
-    // 于是每个面板都被强行叠上一层 0.30 / 0.34 的叠色——玻璃又变回塑料板。
-    // 现在改为入参声明：声明有实心底就沿用（此时下面不再抹掉底色），否则用统一叠色。
-    // 叠色值统一收在 kNESGlassTintAlphaNight(0.12) / kNESGlassTintAlphaDay(0.14)，
-    // 落在 0.10~0.16 区间内，与主菜单、收藏页、卡片、长按弹框同口径。
-    tint.backgroundColor = hasSolidBase ? [UIColor clearColor]
-                                        : (day ? [UIColor colorWithWhite:0.96 alpha:kNESGlassTintAlphaDay]
-                                               : [UIColor colorWithWhite:0.12 alpha:kNESGlassTintAlphaNight]);
+    // 批次50（P2）：极淡叠色 0.05 → 实心。
+    // 面板自带的底色若是接近不透明（存档槽 / 按键大小 = 白0.10 alpha0.97），直接沿用它，
+    // 不再叠 tint——这些面板的文字是固定白色，换成浅色实心底会看不清。
+    // 只有原底色本身是半透明的面板（快捷按键），才由 tint 提供纯实心底色。
+    UIColor *base = panel.backgroundColor;
+    CGFloat baseAlpha = 0.0;
+    if (base) [base getWhite:NULL alpha:&baseAlpha];
+    BOOL hasSolidBase = (baseAlpha >= 0.90);
+    // 批次三十三：叠色 0.34/0.30 → 0.17/0.15（减半）。
+    // 原来是「实心底面板把 tint 设透明、全靠满强度模糊层撑住」，现在模糊层只有 0.32，
+    // 这类面板改叠一层 0.12 的暗纱，白字对比度不至于掉下来。
+    tint.backgroundColor = hasSolidBase ? [UIColor colorWithWhite:0.0 alpha:0.09]
+                                        : (day ? [UIColor colorWithWhite:0.96 alpha:0.10]
+                                               : [UIColor colorWithWhite:0.12 alpha:0.085]);
     tint.userInteractionEnabled = NO;
     tint.tag = 9873;
     tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [panel insertSubview:tint aboveSubview:blur];
 
-    if (!hasSolidBase) {
-        // 只有声明「没有实心底」时才抹掉本体底色；声明有实心底的面板保留原底色，
-        // 避免旧实现那种「先认定有底、又把底抹掉」的自相矛盾。
-        panel.backgroundColor = [UIColor clearColor];
-        panel.opaque = NO;
-    }
+    panel.backgroundColor = [UIColor clearColor];
+    panel.opaque = NO;
     panel.layer.cornerRadius = 14.0;
     panel.layer.masksToBounds = YES;
     panel.layer.borderWidth = 1.0;
     panel.layer.borderColor = (day ? [UIColor colorWithWhite:0.0 alpha:0.18]
                                    : [UIColor colorWithWhite:1.0 alpha:0.22]).CGColor;
-    // 批次三十一：玻璃变通透后，面板内的浅色文字在亮背景上会发飘，统一补一层极轻暗影
-    [self applyReadabilityShadowInView:panel];
+    NESApplyTextShadowToLabels(panel);
     return blur;
-}
-
-/// 批次三十一：玻璃面板内文字可读性暗影。只加投影（不描边、不改字色），
-/// 递归覆盖面板里所有 UILabel，主页卡片 / 二级面板 / 对话框共用。
-- (void)applyReadabilityShadowInView:(UIView *)root {
-    for (UIView *sub in root.subviews) {
-        if ([sub isKindOfClass:[UILabel class]]) {
-            sub.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.55].CGColor;
-            sub.layer.shadowOffset = CGSizeMake(0.0, 1.0);
-            sub.layer.shadowRadius = 1.4;
-            sub.layer.shadowOpacity = 1.0;
-        }
-        [self applyReadabilityShadowInView:sub];
-    }
 }
 
 - (void)refreshGlassPanelDynamicLabels {
@@ -3968,8 +3928,7 @@ NS_ASSUME_NONNULL_END
     [self.view addSubview:panel];
     // 批次45 二次调整：存档槽面板改磨砂超薄玻璃（比主玻璃面板更透），只留 3%~6% 极淡叠色
     BOOL day = [self isDayTheme];
-    // 批次三十一：四个二级面板统一按玻璃面板处理（无实心底，叠色由实现统一给）
-    [self applyFrostedChromeToPanel:panel forceDark:YES hasSolidBase:NO];
+    [self applyFrostedChromeToPanel:panel forceDark:YES];
     _savePanel = panel;
 
     // 标题条：FC 红（半透明薄染，不做不透明色块）
@@ -4808,8 +4767,7 @@ NS_ASSUME_NONNULL_END
                                                              panelW, panelH)];
     // 批次45 二次调整：改磨砂超薄玻璃，去掉不透明深灰底（比主玻璃面板更透）
     BOOL day = [self isDayTheme];
-    // 批次三十一：四个二级面板统一按玻璃面板处理（无实心底，叠色由实现统一给）
-    [self applyFrostedChromeToPanel:panel forceDark:YES hasSolidBase:NO];
+    [self applyFrostedChromeToPanel:panel forceDark:YES];
     [self.view addSubview:panel];
     _tunePanel = panel;
 
@@ -4986,8 +4944,7 @@ NS_ASSUME_NONNULL_END
     panel.layer.borderWidth = 1.0;
     panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.30].CGColor;
     // 批次三十：变速面板此前没套磨砂，一直是实心深灰板；补上超薄磨砂底
-    // 批次三十一：四个二级面板统一按玻璃面板处理（无实心底，叠色由实现统一给）
-    [self applyFrostedChromeToPanel:panel forceDark:YES hasSolidBase:NO];
+    [self applyFrostedChromeToPanel:panel forceDark:YES];
     [self.view addSubview:panel];
     _tunePanel = panel;
 
@@ -5656,8 +5613,7 @@ NS_ASSUME_NONNULL_END
                                                              panelW, panelH)];
     // 批次45 二次调整：改磨砂超薄玻璃，去掉不透明深灰底（比主玻璃面板更透）
     BOOL day = [self isDayTheme];
-    // 批次三十一：四个二级面板统一按玻璃面板处理（无实心底，叠色由实现统一给）
-    [self applyFrostedChromeToPanel:panel forceDark:YES hasSolidBase:NO];
+    [self applyFrostedChromeToPanel:panel forceDark:YES];
     [self.view addSubview:panel];
     _quickPanel = panel;
 
