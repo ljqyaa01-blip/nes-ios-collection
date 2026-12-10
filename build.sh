@@ -177,12 +177,12 @@ if [ -f "$ROM_FILE" ]; then
 fi
 
 # 应用图标、菜单背景、卡带框架图、标签栏图标与卡面图标（批次B：tab_*；批次C：card_* 三倍率日夜两套必须进 bundle，否则弹层与勾选退回自绘/空白；批次十八：pad_* 五图标三倍率日夜两套进 bundle；批次44：panel_* / panel2_* 面板图标 9 组三倍率日夜两套进 bundle）
-for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png; do
+for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/sfx_*.m4a; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
 done
-log "已复制图标、背景与卡带框架资源"
+log "已复制图标、背景、卡带框架与菜单音效资源"
 
 # ---------- 批次七：每款 ROM 一张 96×90 真帧画面（frames/gNNN.png）----------
 if [ -d "$APP_SRC/frames" ]; then
