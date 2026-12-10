@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 #
+# 版本：v1.3.11 / Build 59（批次三十一：iPad 竖屏/翻转根治 + 夜间灯区硬边羽化 + 全场景玻璃通透度统一 + 分类栏基准保持）
+# 批次三十一改动点：AppDelegate 场景化窗口不再提前 return（横屏几何兜底真正执行）+ Menu/Play 补 setNeedsUpdateOfSupportedInterfaceOrientations 与横屏几何申请；
+# menu_bg_night.png 灯区上下边界 11px 过渡重采样；Play/Menu/长按弹框玻璃叠色统一收到 0.10~0.16；分类栏常量与渐变遮罩逐字未改。
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
@@ -177,12 +180,12 @@ if [ -f "$ROM_FILE" ]; then
 fi
 
 # 应用图标、菜单背景、卡带框架图、标签栏图标与卡面图标（批次B：tab_*；批次C：card_* 三倍率日夜两套必须进 bundle，否则弹层与勾选退回自绘/空白；批次十八：pad_* 五图标三倍率日夜两套进 bundle；批次44：panel_* / panel2_* 面板图标 9 组三倍率日夜两套进 bundle）
-for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png; do
+for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/sfx_*.m4a; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
 done
-log "已复制图标、背景与卡带框架资源"
+log "已复制图标、背景、卡带框架与菜单音效资源"
 
 # ---------- 批次七：每款 ROM 一张 96×90 真帧画面（frames/gNNN.png）----------
 if [ -d "$APP_SRC/frames" ]; then

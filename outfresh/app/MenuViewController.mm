@@ -24,11 +24,13 @@
 //  3. 中途退出立即停止并移除门板，不留残影，也不拦截触摸。
 //
 
+#import "AppDelegate.h"
 #import "MenuViewController.h"
 #import "PlayViewController.h"
 #import "NESSearchIndex.h"
 #import "NESGameArchiveStore.h"
 #import "NESCardActionMenu.h"
+#import "AudioOut.h"
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
@@ -42,6 +44,14 @@ static NSString *DocsDirectory(void) {
 
 static BOOL HasSaveForIdentifier(NSString *identifier) {
     if (identifier.length == 0) return NO;
+
+    // 批次十五根因：存档实际落盘是「<id>.auto.sta」和「<id>.slot1~6.sta」，
+    // 这里原来只探「<id>.sav」，于是手动 / 自动存档后一律判不到存档，
+    // 金点永远不亮、也永远走不到变色分支。改为一律问存档库要最新存档路径。
+    NSString *latest = [[NESGameArchiveStore sharedStore] latestSavePathForIdentifier:identifier];
+    if (latest.length > 0) return YES;
+
+    // 兼容更早版本遗留的「<id>.sav」（非空才算有档）
     NSString *docs = DocsDirectory();
     if (!docs) return NO;
     NSString *path = [docs stringByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"sav"]];
@@ -53,6 +63,9 @@ static BOOL HasSaveForIdentifier(NSString *identifier) {
 
 // 长按弹层出现后的一小段时间内，不得把「抬手」当成选中进游戏（上一版直接进游戏的根因）
 static CFTimeInterval gMenuSuppressSelectionUntil = 0.0;
+/// 飞卡叠飞守卫：同一时刻只允许一张卡带在飞，连续收藏多款时不叠成一团
+static BOOL gFlyCardInFlight = NO;
+static CFTimeInterval gTabSuppressUntil = 0.0;   // 批次二十九：长按菜单关闭瞬间的残余触摸不许切页
 
 static const CGFloat kSideMargin        = 20.0;   // 标签栏左右外距
 static const CGFloat kContentSideInset  = 20.0;   // 内容区左右内距（S3 由 22 收到 20，对齐 6 列口径）
@@ -64,6 +77,24 @@ static const CGFloat kTabBarHeight      = 56.0;
 static const CGFloat kTabBarBottomGap   = 6.0;
 static const CGFloat kTabBarCorner      = 26.0;
 static const CGFloat kTabItemInset      = 6.0;
+
+// 批次B：标签栏改纯图标无文字。药丸净高 = 56 - 6*2 = 44pt，图标取 24pt，
+// 上下各留 10pt，与原来 15pt 粗体标题的视觉重量对齐。
+static const CGFloat kTabIconSize       = 24.0;
+// 日夜换套图的阈值：与毛玻璃材质同步（syncThemeMaterialsIfNeeded 也用 0.5），
+// 保证「玻璃已经变深了但图标还是加深版」这种半截状态不会出现。
+static const CGFloat kTabIconNightSwitch = 0.5;
+// 图标透明度：素材自带玻璃半透，日夜两套都不再额外压低，避免二次变暗；
+// 只在「未选中 + 日间」这一档轻收一点，让选中态的折射提亮更明显。
+static const CGFloat kTabIconAlphaIdleDay   = 0.90;
+static const CGFloat kTabIconAlphaIdleNight = 1.00;
+static const CGFloat kTabIconAlphaOn        = 1.00;
+// 选中态不给图标换图（口径：同一套图不做选中变体），但实测「日间加深图 #5B5B60
+// 落在红药丸 #D93538 上」对比度只有 1.45，几乎糊成一块。所以在选中时沿图标 alpha
+// 轮廓加一圈极轻的白色辉光，把图标从药丸上托起来——和药丸折射提亮是同一路数，
+// 既不动素材也不新增选中态图片。数值来自 A 批实测，验收后可单独调这两个常量。
+static const CGFloat kTabIconGlowOpacity    = 0.50;
+static const CGFloat kTabIconGlowRadius     = 2.0;
 
 static const NSInteger kGridColumns     = 5;      // 横屏固定 5 列（批次七卡带化，6→5 给卡带让出宽度）
 static const CGFloat kGridColumnGap     = 12.0;   // 列距
@@ -119,6 +150,18 @@ static const CGFloat kSearchMinWidth = 88.0;
 static const CGFloat kSearchLampGap  = 14.0;
 
 // 日间遮罩（白 55% 压住洞洞板）/ 夜间遮罩（黑 45%）
+/// 批次三十一（v1.3.11 / Build59）：主界面玻璃统一口径。
+/// 主菜单菜单栏 / 收藏页 / 主页卡片与对话框 / 长按弹框与游戏内四面板共用同一组数值，
+/// 叠色 alpha 全部落在 0.10~0.16 区间，模糊层只负责玻璃感、不参与通透度计算。
+static const CGFloat kNESMenuGlassVeilAlphaNight = 0.12;
+static const CGFloat kNESMenuGlassVeilAlphaDay = 0.14;
+static const CGFloat kNESMenuGlassTintAlphaNight = 0.12;
+static const CGFloat kNESMenuGlassTintAlphaDay = 0.14;
+static const CGFloat kNESMenuGlassSheenTop = 0.14;
+static const CGFloat kNESMenuGlassSheenBottom = 0.10;
+static const CGFloat kNESMenuGlassRimAlphaNight = 0.22;
+static const CGFloat kNESMenuGlassRimAlphaDay = 0.26;
+
 static const CGFloat kDayShadeAlpha   = 0.55;
 static const CGFloat kNightShadeAlpha = 0.45;
 
@@ -157,9 +200,19 @@ static UIColor *MenuInkColor(void) {
     return [UIColor colorWithRed:0.400 green:0.129 blue:0.145 alpha:0.92];
 }
 
-/// 金色：双环、序号、存档点统一取这个色
+/// 金色：双环、序号统一取这个色
 static UIColor *MenuGoldColor(void) {
     return [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:1.0];   // #E6B23C
+}
+
+/// 批次十五：存档点本体红——存档（手动 / 自动）落地后必须是红点，不再是金色
+static UIColor *MenuSaveDotRedColor(void) {
+    return [UIColor colorWithRed:0.972 green:0.212 blue:0.208 alpha:1.0];   // #F83635
+}
+
+/// 批次十五：存档点白金炫光——暖白偏金的柔光，压在红点外圈
+static UIColor *MenuSaveGlowColor(void) {
+    return [UIColor colorWithRed:1.000 green:0.945 blue:0.812 alpha:1.0];   // #FFF1CF
 }
 
 #pragma mark - 收藏标记（五角星，纯贝塞尔绘制，不依赖字体符号）
@@ -401,6 +454,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 @property (nonatomic, strong) UILabel *indexLabel;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIView *saveDot;
+@property (nonatomic, strong) UIView *saveGlow;   // 批次十五：存档点白金炫光外圈（红点+柔光）
 @property (nonatomic, strong) UIView *bottomLine;
 @property (nonatomic, strong) UIView *shelfView;
 @property (nonatomic, strong) UIView *shelfShade;
@@ -471,9 +525,29 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _indexLabel.backgroundColor = [UIColor clearColor];
     [_cardView addSubview:_indexLabel];
 
+    // 批次十五：存档点改「红点 + 白金炫光」——外圈柔光先入，红点压在上面
+    _saveGlow = [[UIView alloc] initWithFrame:CGRectZero];
+    // 半透明暖白填充 + 亮边 + 外发光，红点周围才真有一圈白金炫光；
+    // 原来填充留空，layer 里只有一个 clear 底，阴影不落地，屏幕上基本看不见。
+    _saveGlow.backgroundColor = [MenuSaveGlowColor() colorWithAlphaComponent:0.30];
+    _saveGlow.userInteractionEnabled = NO;
+    _saveGlow.hidden = YES;
+    _saveGlow.layer.cornerRadius = 5.0;
+    _saveGlow.layer.borderWidth = 1.0;
+    _saveGlow.layer.borderColor = [MenuSaveGlowColor() colorWithAlphaComponent:0.90].CGColor;
+    _saveGlow.layer.shadowColor = MenuSaveGlowColor().CGColor;
+    _saveGlow.layer.shadowOpacity = 0.90;
+    _saveGlow.layer.shadowRadius = 3.5;
+    _saveGlow.layer.shadowOffset = CGSizeZero;
+    [_cardView addSubview:_saveGlow];
+
     _saveDot = [[UIView alloc] initWithFrame:CGRectZero];
-    _saveDot.backgroundColor = MenuGoldColor();
+    _saveDot.backgroundColor = MenuSaveDotRedColor();
     _saveDot.layer.cornerRadius = 3.0;
+    _saveDot.layer.shadowColor = MenuSaveGlowColor().CGColor;
+    _saveDot.layer.shadowOpacity = 0.95;
+    _saveDot.layer.shadowRadius = 2.0;
+    _saveDot.layer.shadowOffset = CGSizeZero;
     _saveDot.hidden = YES;
     [_cardView addSubview:_saveDot];
 
@@ -616,8 +690,8 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _shelfView.frame = CGRectMake(-kShelfOverhang, shelfY, W + kShelfOverhang * 2.0, 5.0);
     _shelfShade.frame = CGRectMake(-kShelfOverhang, shelfY + 5.0, W + kShelfOverhang * 2.0, 1.0);
 
-    // 收藏星标：卡宽 8%，落在卡壳顶边框带内（窗洞上方），不压真帧
-    CGFloat starSize = MAX(7.0, round(cardW * 0.08));
+    // 收藏星标：口径定 14pt 固定尺寸（矢量 CAShapeLayer 绘制），落在卡壳顶边框带内，不压真帧
+    CGFloat starSize = 14.0;
     if (!_starBadge) {
         _starBadge = [[UIView alloc] initWithFrame:CGRectZero];
         _starBadge.backgroundColor = [UIColor clearColor];
@@ -637,6 +711,10 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
         _saveDot.frame = CGRectMake(cardW - 13.0 - (starSize + 6.0), 5.0, 6.0, 6.0);
     }
 
+    // 批次十五：白金炫光外圈跟着红点走，比点大 5pt 并居中包住
+    _saveGlow.frame = CGRectInset(_saveDot.frame, -2.5, -2.5);
+    _saveGlow.layer.cornerRadius = CGRectGetHeight(_saveGlow.frame) * 0.5;
+
     self.layer.shadowPath = [UIBezierPath bezierPathWithRect:CGRectMake(0.0, 0.0, W, cardH)].CGPath;
 }
 
@@ -655,7 +733,9 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _titleLabel.text = title ?: @"未命名";
 
     _indexLabel.text = [NSString stringWithFormat:@"%02lu", (unsigned long)(ordinal + 1)];
+    // 批次十五：存档点与白金炫光同进同出（有 .sav 才亮）
     _saveDot.hidden = !hasSave;
+    _saveGlow.hidden = !hasSave;
 
     id rawId = [game isKindOfClass:[NSDictionary class]] ? game[@"id"] : nil;
     self.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", _indexLabel.text ?: @"",
@@ -747,6 +827,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _cardView.transform = CGAffineTransformIdentity;
     _cardView.alpha = 1.0;
     _saveDot.hidden = YES;
+    _saveGlow.hidden = YES;
     // 批次六：复用前把动效停掉、帧清掉，绝不让上一款的画面或相位漏到下一款
     [self setFrameEffectsActive:NO];
     _frameView.image = nil;
@@ -824,10 +905,31 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 
 #pragma mark - MenuTabItem（标签栏单段）
 
+/// 批次B：标签项 → A 批图标基名（ASCII，已按 iOS 资源规范落进 app 目录）。
+/// 命名约定：原图 = 基名（夜间用），加深图 = 基名 + "_day"（日间用）；
+/// 2x/3x 由 imageNamed: 按 @2x/@3x 后缀自动挑选，这里只写基名。
+/// 注意 MenuTabIndexSaves 这个枚举名是批次八改「分类」时特意保留的，
+/// 图标按语义走 tab_category，不要改回 tab_saves（该文件不存在）。
+static NSString *MenuTabIconBaseName(MenuTabIndex idx) {
+    switch (idx) {
+        case MenuTabIndexLibrary:   return @"tab_library";
+        case MenuTabIndexSaves:     return @"tab_category";
+        case MenuTabIndexFavorites: return @"tab_favorites";
+        case MenuTabIndexSettings:  return @"tab_settings";
+        case MenuTabIndexCount:
+        default:                    return nil;
+    }
+}
+
 @interface MenuTabItem : UIControl
 @property (nonatomic, assign) MenuTabIndex tabIndex;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIView *pillView;
+// 批次B：标签栏改纯图标。图标双套（夜间 = 原图 base，日间 = 加深图 base_day），
+// 同一套图不做选中变体；换套只在跨越 kTabIconNightSwitch 时发生一次。
+@property (nonatomic, copy) NSString *iconBaseName;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, assign) BOOL iconUsingDayVariant;   // 当前挂的是加深图（YES）还是原图（NO）
 // 批次三：记住选中态与当前日夜，日夜切换时文字与药丸一起换色（选中态不能被冲掉）
 @property (nonatomic, assign) BOOL selectedState;
 @property (nonatomic, assign) CGFloat themeNight;
@@ -840,6 +942,10 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 - (void)applyThemeNight:(CGFloat)night;
 - (void)applyRefractionImage:(UIImage *)image;
 - (void)playPillSpring;
+/// 批次B：按当前日夜值挂对应套图（变体未变时只更新透明度，不做任何重绘）
+- (void)applyTabIconForNight:(CGFloat)night force:(BOOL)force;
+/// 批次B：图标透明度 + 选中辉光（不换图，只调 alpha 与一层白色轮廓）
+- (void)applyIconEmphasisForNight:(CGFloat)night selected:(BOOL)selected;
 @end
 
 @implementation MenuTabItem
@@ -874,9 +980,30 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _titleLabel.textAlignment = NSTextAlignmentCenter;
     _titleLabel.userInteractionEnabled = NO;
     _titleLabel.backgroundColor = [UIColor clearColor];
+    // 批次B：口径「纯图标无文字」——文字不再显示，但对象保留当兜底：
+    // 万一某套图缺失（imageNamed: 返回 nil），把 titleLabel 放出来顶位，
+    // 绝不出现「一个空白标签点不到也看不懂」的残废态。
+    _titleLabel.hidden = YES;
     [self addSubview:_titleLabel];
 
+    // 批次B：图标视图叠在药丸之上、文字之下，尺寸与位置交给 layoutSubviews 统一摆。
+    _iconBaseName = MenuTabIconBaseName(tabIndex);
+    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.userInteractionEnabled = NO;
+    _iconView.backgroundColor = [UIColor clearColor];
+    _iconView.alpha = kTabIconAlphaIdleDay;
+    [self addSubview:_iconView];
+
+    // 批次B：改成纯图标后屏幕上没有字了，VoiceOver 还得能念出这一格是什么，
+    // 否则 TalkBack/VoiceOver 用户进来只会听到四个「按钮」。
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = title;
+
     [self applySelectedState:NO];
+    // 这里故意不预先挂图：setupTabBar 之后 setupThemeSystem 会把真实日夜值
+    // 经 applyChromeThemeNight: → applyThemeNight: 打进来，首帧就落对那一套；
+    // 若在此先按默认日间挂一次，夜启动的机器会看到「先亮一帧日间加深图再淡化」。
     return self;
 }
 
@@ -890,11 +1017,21 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
                                                            cornerRadius:_pillView.layer.cornerRadius].CGPath;
     _refractionView.frame = _pillView.bounds;
     _titleLabel.frame = b;
+
+    // 批次B：图标在整格内居中。药丸本身内缩 6pt（净高 44），24pt 图标与药丸同心，
+    // 上下正好各留 10pt；窄屏/iPad 上格子再矮也不会把图标顶出格子。
+    CGFloat iconSide = MIN(kTabIconSize,
+                           MAX(0.0, MIN(CGRectGetWidth(b), CGRectGetHeight(b)) - 4.0));
+    _iconView.frame = CGRectMake(floor((CGRectGetWidth(b) - iconSide) * 0.5),
+                                 floor((CGRectGetHeight(b) - iconSide) * 0.5),
+                                 iconSide, iconSide);
 }
 
 - (void)applySelectedState:(BOOL)selected {
     BOOL wasSelected = _selectedState;
     _selectedState = selected;
+    self.accessibilityTraits = selected ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
+                                        : UIAccessibilityTraitButton;
     _pillView.hidden = !selected;
     _pillView.backgroundColor = MenuLerpColor([MenuAccentRed() colorWithAlphaComponent:0.92],
                                                [UIColor colorWithRed:0.780 green:0.243 blue:0.196 alpha:0.94],
@@ -902,6 +1039,10 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _titleLabel.textColor = selected ? [UIColor whiteColor] : MenuThemeInk(_themeNight);
     _titleLabel.font = [UIFont systemFontOfSize:15.0
                                           weight:selected ? UIFontWeightBold : UIFontWeightSemibold];
+
+    // 批次B：图标不随选中换图（口径：同一套图不做选中变体），
+    // 选中只靠药丸底色 + 折射层提亮；这里只调透明度与白色轮廓辉光。
+    [self applyIconEmphasisForNight:_themeNight selected:selected];
 
     // 批次五：只有"从未选中变选中"才弹，布局重入时反复 apply 不会一直抖
     if (selected && !wasSelected) {
@@ -947,6 +1088,75 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
                                                 [UIColor colorWithRed:1.0 green:0.600 blue:0.300 alpha:1.0],
                                                 night).CGColor;
     _titleLabel.textColor = _selectedState ? [UIColor whiteColor] : MenuThemeInk(night);
+
+    // 批次B：日夜渐变逐帧都会进来（2 秒），换套图只在跨中点那一次真正发生
+    [self applyTabIconForNight:night force:NO];
+}
+
+/// 批次B：图标强调。未选中按日夜取两档 alpha，选中给满并在图标 alpha 轮廓上
+/// 加一圈白色辉光——素材本身不换，选中差异靠药丸 + 折射 + 这层辉光叠出来。
+- (void)applyIconEmphasisForNight:(CGFloat)night selected:(BOOL)selected {
+    if (!_iconView) return;
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+
+    _iconView.alpha = selected ? kTabIconAlphaOn
+                               : (night >= kTabIconNightSwitch ? kTabIconAlphaIdleNight
+                                                               : kTabIconAlphaIdleDay);
+
+    CALayer *iconLayer = _iconView.layer;
+    iconLayer.shadowColor = [UIColor whiteColor].CGColor;
+    iconLayer.shadowOpacity = selected ? kTabIconGlowOpacity : 0.0;
+    iconLayer.shadowRadius = kTabIconGlowRadius;
+    iconLayer.shadowOffset = CGSizeZero;
+}
+
+/// 批次B：标签图标换套。夜间挂原图（浅灰玻璃），日间挂加深图（与 #3F3F44 混合版）。
+/// 变体没变时只更新 alpha 直接返回，所以挂在这个每帧都会被调到的链路上也不会解码图片。
+- (void)applyTabIconForNight:(CGFloat)night force:(BOOL)force {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+
+    if (!_iconView) return;
+
+    [self applyIconEmphasisForNight:night selected:_selectedState];
+    if (_iconBaseName.length == 0) return;
+
+    BOOL wantDay = (night < kTabIconNightSwitch);
+    if (!force && _iconView.image && wantDay == _iconUsingDayVariant) return;
+
+    NSString *name = wantDay ? [_iconBaseName stringByAppendingString:@"_day"] : _iconBaseName;
+    UIImage *img = [UIImage imageNamed:name];
+    if (!img && wantDay) {
+        // 日间加深图没打进包：退回原图。宁可日间偏淡，也不要出现空槽
+        img = [UIImage imageNamed:_iconBaseName];
+        wantDay = NO;
+    }
+
+    if (!img) {
+        // 两套都没找到：图标位让回文字，至少标签还能看懂、还能点
+        NSLog(@"[MenuTab] 批次B 图标缺失：%@ / %@_day，已回退文字标签", _iconBaseName, _iconBaseName);
+        _iconView.image = nil;
+        _iconView.hidden = YES;
+        _titleLabel.hidden = NO;
+        return;
+    }
+
+    _iconView.hidden = NO;
+    _titleLabel.hidden = YES;
+    _iconUsingDayVariant = wantDay;
+
+    // 只有「原本就有图、现在换另一套」才做交叉淡化；首帧直接落图不淡入
+    BOOL crossFade = (!force && _iconView.image != nil);
+    _iconView.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (crossFade) {
+        [UIView transitionWithView:_iconView
+                          duration:0.24
+                           options:(UIViewAnimationOptionTransitionCrossDissolve |
+                                    UIViewAnimationOptionAllowUserInteraction)
+                        animations:nil
+                        completion:nil];
+    }
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -1121,22 +1331,22 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _arrows.alpha = contentAlpha;
     _arrows.hidden = (_style != NESGlassActionStyleArrows);
 
-    _veil.backgroundColor = night ? [UIColor colorWithWhite:0.06 alpha:0.10]
-                                  : [UIColor colorWithWhite:1.0 alpha:0.035];
+    _veil.backgroundColor = night ? [UIColor colorWithWhite:0.06 alpha:kNESMenuGlassVeilAlphaNight]
+                                  : [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaDay];
 
     _sheen.colors = night
-        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
+        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenTop].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.07].CGColor]
-        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenBottom].CGColor]
+        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenTop].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor];
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenBottom].CGColor];
     _sheen.locations = @[@0.0, @0.32, @0.74, @1.0];
 
-    _rim.strokeColor = night ? [UIColor colorWithWhite:1.0 alpha:0.30].CGColor
-                             : [UIColor colorWithWhite:0.34 alpha:0.34].CGColor;
+    _rim.strokeColor = night ? [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassRimAlphaNight].CGColor
+                             : [UIColor colorWithWhite:0.34 alpha:kNESMenuGlassRimAlphaDay].CGColor;
     _rim.lineWidth = 1.0;
     _rim.fillColor = [UIColor clearColor].CGColor;
 
@@ -1285,20 +1495,20 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     [_blur.contentView addSubview:_confirmButton];
 
     BOOL nightOn = (_nightT >= 0.5);
-    _veil.backgroundColor = nightOn ? [UIColor colorWithWhite:0.04 alpha:0.14]
-                                    : [UIColor colorWithWhite:1.0 alpha:0.04];
+    _veil.backgroundColor = nightOn ? [UIColor colorWithWhite:0.04 alpha:kNESMenuGlassVeilAlphaNight]
+                                    : [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaDay];
     _sheen.colors = nightOn
-        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
+        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenTop].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor]
-        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.32].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenBottom].CGColor]
+        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenTop].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.09].CGColor];
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenBottom].CGColor];
     _sheen.locations = @[@0.0, @0.32, @0.74, @1.0];
-    _rim.strokeColor = nightOn ? [UIColor colorWithWhite:1.0 alpha:0.28].CGColor
-                               : [UIColor colorWithWhite:0.34 alpha:0.30].CGColor;
+    _rim.strokeColor = nightOn ? [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassRimAlphaNight].CGColor
+                               : [UIColor colorWithWhite:0.34 alpha:kNESMenuGlassRimAlphaDay].CGColor;
 
     _countLabel.textColor = nightOn ? [UIColor colorWithWhite:0.97 alpha:0.95] : MenuDeepRed();
     [_cancelButton setTitleColor:(nightOn ? [UIColor colorWithWhite:0.97 alpha:0.95] : MenuDeepRed())
@@ -1450,14 +1660,14 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     [_card addSubview:_cardBlur];
 
     _cardVeil = [[UIView alloc] initWithFrame:CGRectZero];
-    _cardVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    _cardVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaDay];
     _cardVeil.userInteractionEnabled = NO;
     [_cardBlur.contentView addSubview:_cardVeil];
 
     _cardSheen = [CAGradientLayer layer];
     _cardSheen.startPoint = CGPointMake(0.0, 0.0);
     _cardSheen.endPoint = CGPointMake(0.0, 1.0);
-    _cardSheen.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+    _cardSheen.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenTop].CGColor,
                           (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
                           (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
                           (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor];
@@ -1466,7 +1676,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
 
     _cardRim = [CAShapeLayer layer];
     _cardRim.fillColor = [UIColor clearColor].CGColor;
-    _cardRim.strokeColor = [UIColor colorWithWhite:0.34 alpha:0.34].CGColor;
+    _cardRim.strokeColor = [UIColor colorWithWhite:0.34 alpha:kNESMenuGlassRimAlphaDay].CGColor;
     _cardRim.lineWidth = 1.0;
     [_cardBlur.contentView.layer addSublayer:_cardRim];
 
@@ -1475,6 +1685,11 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _titleLabel.textAlignment = NSTextAlignmentCenter;
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     UIColor *cardInk = nightCard ? [UIColor colorWithWhite:0.97 alpha:0.96] : MenuDeepRed();
+    // 批次三十一：玻璃变通透后，卡片标题补一层极轻暗影，保证亮背景上仍可读
+    _titleLabel.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
+    _titleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+    _titleLabel.layer.shadowRadius = 1.2;
+    _titleLabel.layer.shadowOpacity = 1.0;
     _titleLabel.textColor = cardInk;
     [_cardBlur.contentView addSubview:_titleLabel];
 
@@ -1583,6 +1798,20 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
 
 #pragma mark 收藏卡带（壳 + 封面 + 标题带 + 星标）
 
+/// 批次C：勾选角标取图。夜间挂原图，日间挂加深变体；缺图逐级回退，绝不返回空。
+/// xl=YES 用 card_check_xl（宽卡时放大一档），否则 card_check。
+static UIImage *MenuCheckIconImage(BOOL night, BOOL xl) {
+    NSString *base = xl ? @"card_check_xl" : @"card_check";
+    NSArray<NSString *> *names = night
+        ? @[base, [base stringByAppendingString:@"_day"]]
+        : @[[base stringByAppendingString:@"_day"], base];
+    for (NSString *name in names) {
+        UIImage *img = [UIImage imageNamed:name];
+        if (img) return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+    return nil;
+}
+
 @interface NESFavCardCell : UIControl
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, strong) UIImageView *shellView;
@@ -1598,13 +1827,16 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
 /// 批量取消：卡片进入勾选态（只有收藏区会用到），左上角浮出圆勾角标
 @property (nonatomic, assign) BOOL selecting;
 @property (nonatomic, assign) BOOL checked;
+/// 批次十五：星标是否显示。收藏区恒 YES；经常访问区只有真收藏过的款才 YES
+/// （此前两区共用同一套卡且无条件画星标，导致经常访问页出现「没收藏却有星」）
+@property (nonatomic, assign) BOOL showsStar;
 @end
 
 @implementation NESFavCardCell {
     CGFloat _cellNight;
     UIView *_checkBadge;
     CAShapeLayer *_checkRing;
-    CAShapeLayer *_checkTick;
+    UIImageView *_checkIcon;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1658,6 +1890,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _starBadge.backgroundColor = [UIColor clearColor];
     _starBadge.userInteractionEnabled = NO;
     [_starBadge.layer addSublayer:NESStarShapeLayer()];
+    // 批次十五：默认按收藏区口径显示；经常访问区的卡由 buildCellsFromItems 明确关掉
+    _showsStar = YES;
+    _starBadge.hidden = YES;   // 交给第一次 layoutSubviews 按 _showsStar 落地
     [self addSubview:_starBadge];
 
     // 批量取消的勾选角标：放左上角，避开右上角的收藏星标
@@ -1672,14 +1907,14 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _checkRing.lineWidth = 1.2;
     [_checkBadge.layer addSublayer:_checkRing];
 
-    _checkTick = [CAShapeLayer layer];
-    _checkTick.fillColor = [UIColor clearColor].CGColor;
-    _checkTick.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.98].CGColor;
-    _checkTick.lineWidth = 2.0;
-    _checkTick.lineCap = kCALineCapRound;
-    _checkTick.lineJoin = kCALineJoinRound;
-    _checkTick.hidden = YES;
-    [_checkBadge.layer addSublayer:_checkTick];
+    // 勾选图标：位图 card_check / card_check_xl，禁止 AlwaysTemplate，统一 AspectFit
+    _checkIcon = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _checkIcon.backgroundColor = [UIColor clearColor];
+    _checkIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _checkIcon.userInteractionEnabled = NO;
+    _checkIcon.image = MenuCheckIconImage(NO, NO);
+    _checkIcon.hidden = YES;
+    [_checkBadge addSubview:_checkIcon];
 
     [self addSubview:_checkBadge];
 
@@ -1704,7 +1939,10 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
 
     _checkRing.fillColor = (_checked ? MenuAccentRed()
                                      : [UIColor colorWithWhite:0.0 alpha:0.34]).CGColor;
-    _checkTick.hidden = !_checked;
+    _checkIcon.hidden = !_checked;
+    if (_checked) {
+        _checkIcon.image = MenuCheckIconImage(_cellNight >= 0.5, self.bounds.size.width >= 150.0);
+    }
 
     void (^apply)(void) = ^{
         self->_checkBadge.alpha = target;
@@ -1731,10 +1969,20 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _cellNight = n;
     [self updateVeilForFrame];
     _titleLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46 + 0.10 * n];
+    // 勾选图标跟随日夜换图（日间用加深变体）
+    if (!_checkIcon.hidden) {
+        _checkIcon.image = MenuCheckIconImage(n >= 0.5, self.bounds.size.width >= 150.0);
+    }
 }
 
 - (void)applyTitle:(NSString *)title {
     _titleLabel.text = (title.length > 0) ? title : @"未命名";
+}
+
+/// 批次十五：星标显隐的唯一开关（收藏区恒 YES；经常访问区只看是否真收藏过）
+- (void)setShowsStar:(BOOL)showsStar {
+    _showsStar = showsStar;
+    _starBadge.hidden = !showsStar;
 }
 
 - (void)applyFrameImageForIdentifier:(NSString *)identifier {
@@ -1767,7 +2015,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _titleLabel.frame = CGRectMake(W * kShellWindowX, bandY, W * kShellWindowW, bandH);
     _titleLabel.font = [UIFont systemFontOfSize:MAX(9.0, MIN(12.0, round(W * 0.100))) weight:UIFontWeightSemibold];
 
-    CGFloat starSize = MAX(7.0, round(W * kFavStarRatio));
+    // 收藏标志统一 14pt（与库页卡带星标口径一致，不随卡宽漂移）
+    CGFloat starSize = 14.0;
+    _starBadge.hidden = !_showsStar;
     _starBadge.frame = CGRectMake(W - starSize - 6.0,
                                   MAX(1.0, (H * kShellWindowY - starSize) * 0.5),
                                   starSize, starSize);
@@ -1775,15 +2025,15 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
         NESStarShapeLayerResize((CAShapeLayer *)sub, starSize);
     }
 
-    // 勾选角标：左上角，比星标略大一圈，缩略图上一眼能找到
-    CGFloat checkSize = 19.0;
+    // 勾选角标：左上角，位图图标（19pt；卡宽 >= 150 时用 24pt 的 _xl 一档）
+    BOOL useXL = (W >= 150.0);
+    CGFloat checkSize = useXL ? 24.0 : 19.0;
     _checkBadge.frame = CGRectMake(6.0, 4.0, checkSize, checkSize);
     _checkRing.path = [UIBezierPath bezierPathWithOvalInRect:_checkBadge.bounds].CGPath;
-    UIBezierPath *tick = [UIBezierPath bezierPath];
-    [tick moveToPoint:CGPointMake(checkSize * 0.27, checkSize * 0.52)];
-    [tick addLineToPoint:CGPointMake(checkSize * 0.44, checkSize * 0.69)];
-    [tick addLineToPoint:CGPointMake(checkSize * 0.74, checkSize * 0.33)];
-    _checkTick.path = tick.CGPath;
+    _checkIcon.frame = CGRectInset(_checkBadge.bounds, 2.0, 2.0);
+    if (_checked || !_checkIcon.hidden) {
+        _checkIcon.image = MenuCheckIconImage(_cellNight >= 0.5, useXL);
+    }
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -2227,6 +2477,10 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
         id title = item[@"title"];
         [cell applyTitle:([title isKindOfClass:[NSString class]] ? (NSString *)title : nil)];
+        // 批次十五：两个分区共用同一套卡，星标必须按分区判断——
+        // 收藏区里必然收藏过，恒显示；经常访问区只给真收藏过的款显示，没收藏就不许有星
+        BOOL isFavBucket = (bucket == _favCells);
+        cell.showsStar = isFavBucket || [[NESGameArchiveStore sharedStore] isFavorite:(NSString *)ident];
         [cell applyFrameImageForIdentifier:(NSString *)ident];
         [cell applyThemeNight:_night];
 
@@ -3002,6 +3256,829 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
 @end
 
+#pragma mark - NESCategoryChip（P2 分类页：品类胶囊）
+
+// 分类页 P2 落骨架（胶囊 + 复用卡片网格），P3 在这一版上统一接动效：
+// 两端渐隐遮罩、选中自动居中、换类逐张淡入、胶囊按压回弹、真帧时基并入全库唯一 displaylink。
+// 动效参数全部集中在下面这组常量里，日后调手感只动这里。
+static const CGFloat kCategoryBarHeight      = 56.0;   // 顶部胶囊条整高（P3：52 → 56，胶囊上下各留 11）
+static const CGFloat kCategoryChipHeight     = 34.0;   // 胶囊净高（圆角取一半）
+static const CGFloat kCategoryChipGap        = 10.0;   // 胶囊间距
+static const CGFloat kCategoryChipInset      = 14.0;   // 胶囊内左右留白
+static const CGFloat kCategoryChipTitleSize  = 13.0;   // 品类名字号
+static const CGFloat kCategoryChipCountSize  = 11.0;   // 款数小字字号
+static const CGFloat kCategoryGridBottomGap  = 28.0;   // 网格底部留白（末行搁板不贴底）
+static const CGFloat kCategoryChipFadeWidth  = 26.0;   // 胶囊条两端渐隐宽度（内容不溢出时自动收起）
+static const CGFloat kCategoryChipPressScale = 0.94;   // 胶囊按压缩放
+static const NSTimeInterval kCategoryChipPressDown = 0.10;  // 按下（走向 0.94）
+static const NSTimeInterval kCategoryChipPressUp   = 0.28;  // 回弹（spring 收）
+static const NSTimeInterval kCategoryCenteringDuration = 0.30; // 换类自动居中
+static const NSTimeInterval kCategoryEntranceStep  = 0.022; // 逐张淡入的相邻卡延迟
+static const NSTimeInterval kCategoryEntranceDuration = 0.26; // 单卡淡入时长
+static const NSUInteger    kCategoryEntranceMaxCount = 14;    // 首屏最多参与淡入的卡数（其后直接就位）
+static const CGFloat       kCategoryEntranceRise = 8.0;       // 淡入时向上浮起的位移
+
+/// 品类胶囊：自绘圆角底 + 一条富文本（品类名 + 款数），选中走红色药丸。
+/// 不用 UIButton：iOS 15 起 contentEdgeInsets / titleEdgeInsets 已废弃，
+/// 自绘 UIControl 才能把 13 颗胶囊的内边距、字号、描边一次咬死，也不会出废弃告警。
+@interface NESCategoryChip : UIControl
+- (void)setCategoryName:(NSString *)name
+                  count:(NSUInteger)count
+               selected:(BOOL)selected
+                  night:(CGFloat)night;
+- (CGSize)fittingSize;
+@end
+
+@implementation NESCategoryChip {
+    UILabel *_label;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+
+    _label = [[UILabel alloc] initWithFrame:CGRectZero];
+    _label.textAlignment = NSTextAlignmentCenter;
+    _label.numberOfLines = 1;
+    _label.userInteractionEnabled = NO;
+    _label.backgroundColor = [UIColor clearColor];
+    [self addSubview:_label];
+
+    self.layer.cornerRadius = kCategoryChipHeight * 0.5;
+    self.layer.borderWidth = 1.0;
+    self.layer.masksToBounds = YES;
+
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+
+    // P3：按下缩到 0.94 并压不透明度，松手走 spring 回弹。
+    // BeginFromCurrentState 保证横向滚动途中手指划过胶囊时不会排队一串动画；
+    // 缩放用 transform 而不是改 frame，布局里那套 x/宽度计算完全不受影响
+    [UIView animateWithDuration:(highlighted ? kCategoryChipPressDown : kCategoryChipPressUp)
+                          delay:0.0
+         usingSpringWithDamping:(highlighted ? 1.0 : 0.55)
+          initialSpringVelocity:(highlighted ? 0.0 : 0.6)
+                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction |
+                                 UIViewAnimationOptionCurveEaseOut)
+                     animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(kCategoryChipPressScale,
+                                                                  kCategoryChipPressScale)
+                                     : CGAffineTransformIdentity;
+        self.alpha = highlighted ? 0.90 : 1.0;
+    } completion:nil];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
+    _label.frame = CGRectInset(self.bounds, kCategoryChipInset, 0.0);
+}
+
+- (void)setCategoryName:(NSString *)name
+                  count:(NSUInteger)count
+               selected:(BOOL)selected
+                  night:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+
+    UIColor *nameColor  = selected ? [UIColor colorWithWhite:1.0 alpha:0.98] : MenuThemeInk(night);
+    UIColor *countColor = selected ? [UIColor colorWithWhite:1.0 alpha:0.70]
+                                   : [MenuThemeSubInk(night) colorWithAlphaComponent:0.88];
+
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+        initWithString:(name ?: @"")
+            attributes:@{NSForegroundColorAttributeName: nameColor,
+                         NSFontAttributeName: [UIFont systemFontOfSize:kCategoryChipTitleSize
+                                                                weight:UIFontWeightSemibold]}];
+    // 款数用等宽数字单独降一档，13 颗胶囊的右内边距看起来才是齐的
+    [text appendAttributedString:[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@" %lu", (unsigned long)count]
+            attributes:@{NSForegroundColorAttributeName: countColor,
+                         NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:kCategoryChipCountSize
+                                                                               weight:UIFontWeightSemibold]}]];
+    _label.attributedText = text;
+
+    self.backgroundColor = selected
+        ? [MenuAccentRed() colorWithAlphaComponent:0.94]
+        : MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.60],
+                        [UIColor colorWithWhite:0.06 alpha:0.46], night);
+    self.layer.borderColor = (selected
+        ? [UIColor colorWithWhite:1.0 alpha:0.52]
+        : MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.82],
+                        [UIColor colorWithWhite:1.0 alpha:0.16], night)).CGColor;
+
+    self.accessibilityLabel = [NSString stringWithFormat:@"%@，%lu 款", name ?: @"", (unsigned long)count];
+    self.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
+
+    [self setNeedsLayout];
+}
+
+- (CGSize)fittingSize {
+    CGSize text = [_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, kCategoryChipHeight)];
+    return CGSizeMake(ceil(text.width) + kCategoryChipInset * 2.0, kCategoryChipHeight);
+}
+
+@end
+
+#pragma mark - NESCategoryPageView（P2 分类页：品类胶囊 + 卡片网格）
+
+/// 分类页骨架。三件事：
+/// 1. 顶部一排品类胶囊，横向滚动，按该品类款数降序；款数为 0 的品类不上屏（不摆空胶囊）；
+/// 2. 下方展开区不另起一套卡片，直接复用库页的 GameCell 与 5 列网格口径，
+///    点卡片进游戏、长按出同一套玻璃菜单（快速读档 / 收藏），行为与库页一致；
+/// 3. 页面实例常驻 _pageViews，切页与进出游戏后选中品类、该品类内的滚动位置都原样保持。
+/// 规格里明确「不保留全部胶囊」，所以选中态一定落在某一个具体品类上。
+@interface NESCategoryPageView : UIView <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+
+@property (nonatomic, copy) void (^onOpenIdentifier)(NSString *identifier);
+@property (nonatomic, copy) void (^onLongPressIdentifier)(NSString *identifier);
+/// P3：分类页网格自己的滚动节奏要喂回菜单页那唯一的 CADisplayLink 时基——
+/// 滚动中停播、停稳 150 ms 后再开播，与库页同一套手感，免得两页一个动一个不动
+@property (nonatomic, copy) void (^onGridScrollBegan)(void);
+@property (nonatomic, copy) void (^onGridScrollSettled)(void);
+
+- (void)reloadWithGames:(NSArray<NSDictionary *> *)games
+              favorites:(NSSet<NSString *> *)favorites
+                  night:(CGFloat)night;
+
+- (void)applyThemeNight:(CGFloat)night;
+- (void)refreshFavoriteMarksWithFavorites:(NSSet<NSString *> *)favorites;
+
+/// 真帧动效：由菜单页共享时基按帧喂时间进来（t 为共享时间轴秒数）；
+/// stop 用于切页 / 进游戏 / 开始拖动时立刻停住静态帧
+- (void)updateFrameEffectsAtTime:(CFTimeInterval)t;
+- (void)stopFrameEffects;
+
+/// 收藏动效起飞点：按 id 取当前可见格子，取不到返回 nil
+- (GameCell *)visibleCellForIdentifier:(NSString *)identifier;
+
+@end
+
+@interface NESCategoryPageView ()
+- (NSArray<NSDictionary *> *)sectionsFromGames:(NSArray<NSDictionary *> *)games;
+- (BOOL)sections:(NSArray<NSDictionary *> *)lhs isSameAsSections:(NSArray<NSDictionary *> *)rhs;
+- (void)rebuildChips;
+- (void)applyChipStyles;
+- (void)applyGamesForSelectedCategory;
+- (void)layoutChipsWithinWidth:(CGFloat)width;
+- (void)layoutGridItemSize;
+- (NSString *)identifierAtIndexPath:(NSIndexPath *)indexPath;
+- (void)handleChipTap:(NESCategoryChip *)sender;
+- (void)handleGridLongPress:(UILongPressGestureRecognizer *)gesture;
+- (NSUInteger)indexOfSelectedCategory;
+- (void)scrollSelectedChipToCenterAnimated:(BOOL)animated;
+- (void)setChipFadeMaskFullyOpaque;
+- (void)updateChipFadeMask;
+- (void)playGridEntranceAnimation;
+@end
+
+@implementation NESCategoryPageView {
+    UIScrollView *_chipScroll;
+    UICollectionView *_grid;
+    NSMutableArray<NESCategoryChip *> *_chips;
+    NSArray<NSDictionary *> *_sections;      // 每项 @{@"name": 品类名, @"games": 该品类全部游戏}，已按款数降序
+    NSArray<NSDictionary *> *_visibleGames;  // 当前选中品类下的游戏（网格的唯一数据源）
+    NSSet<NSString *> *_favorites;
+    NSString *_selectedName;
+    CGFloat _night;
+    CAGradientLayer *_chipFadeMask;          // P3：胶囊条两端渐隐（挂在 _chipScroll.layer.mask）
+    BOOL _frameEffectsActive;                // 当前这屏卡片是否已开播真帧
+    BOOL _needsEntranceAnimation;            // 下一屏卡片是否要重放逐张淡入
+    BOOL _needsChipCentering;                // 胶囊刚重建过，下一次布局要把选中那颗滚回中间
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+    self.clipsToBounds = YES;
+
+    _night = 0.0;
+    _chips = [NSMutableArray array];
+    _sections = @[];
+    _visibleGames = @[];
+    _favorites = [NSSet set];
+    _selectedName = nil;
+    _frameEffectsActive = NO;
+    _needsEntranceAnimation = NO;
+
+    _chipScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    _chipScroll.backgroundColor = [UIColor clearColor];
+    _chipScroll.showsHorizontalScrollIndicator = NO;
+    _chipScroll.showsVerticalScrollIndicator = NO;
+    _chipScroll.alwaysBounceHorizontal = YES;
+    // 胶囊点下去要立刻响应，别被 scroll 的点击延迟吃掉（与收藏页标题行同一处理）
+    _chipScroll.delaysContentTouches = NO;
+    // P3：自己当 delegate，只为了拿 scrollViewDidScroll 收放两端渐隐
+    _chipScroll.delegate = self;
+    [self addSubview:_chipScroll];
+
+    // P3：两端渐隐遮罩。放在 mask 上而不是盖一层底色，胶囊滚到端口时是「淡出」而不是被一块色块切掉，
+    // 日间夜间都不用换遮罩颜色，也不会在日夜插值过程中露出色差
+    _chipFadeMask = [CAGradientLayer layer];
+    _chipFadeMask.startPoint = CGPointMake(0.0, 0.5);
+    _chipFadeMask.endPoint = CGPointMake(1.0, 0.5);
+    _chipFadeMask.colors = @[(id)[UIColor clearColor].CGColor,
+                             (id)[UIColor blackColor].CGColor,
+                             (id)[UIColor blackColor].CGColor,
+                             (id)[UIColor clearColor].CGColor];
+    _chipFadeMask.locations = @[@0.0, @0.0, @1.0, @1.0];
+        _chipFadeMask.hidden = NO;   // 批次三十：mask 一旦 hidden，整条胶囊会被裁空（iPad 横屏就踩这个坑），初始必须可见
+    _chipScroll.layer.mask = _chipFadeMask;
+
+    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+    layout.scrollDirection = UICollectionViewScrollDirectionVertical;
+    layout.minimumInteritemSpacing = kGridColumnGap;
+    layout.minimumLineSpacing = kGridRowGap;
+    layout.sectionInset = UIEdgeInsetsMake(0.0, 0.0, kCategoryGridBottomGap, 0.0);
+
+    _grid = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
+    _grid.backgroundColor = [UIColor clearColor];
+    _grid.alwaysBounceVertical = YES;
+    _grid.showsVerticalScrollIndicator = YES;
+    _grid.dataSource = self;
+    _grid.delegate = self;
+    _grid.delaysContentTouches = NO;
+    [_grid registerClass:[GameCell class] forCellWithReuseIdentifier:@"GameCell"];
+    [self addSubview:_grid];
+
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleGridLongPress:)];
+    longPress.minimumPressDuration = 0.45;
+    longPress.cancelsTouchesInView = NO;
+    [_grid addGestureRecognizer:longPress];
+
+    return self;
+}
+
+#pragma mark 数据
+
+- (void)reloadWithGames:(NSArray<NSDictionary *> *)games
+              favorites:(NSSet<NSString *> *)favorites
+                  night:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _night = night;
+    _favorites = favorites ? [favorites copy] : [NSSet set];
+
+    NSArray<NSDictionary *> *sections = [self sectionsFromGames:games];
+
+    // 品类名单与款数都没变就只刷样式与网格，不重建胶囊：
+    // 进游戏回来、来回切标签都会走 reload，反复拆装胶囊会把横向滚动位置吃掉
+    BOOL sectionsChanged = ![self sections:sections isSameAsSections:_sections];
+    if (!sectionsChanged) {
+        [self applyChipStyles];
+    } else {
+        _sections = sections;
+
+        // 选中品类还在就留着（规格：切页与进出游戏后筛选状态保持），
+        // 只有在库里不再存在时才回落到款数最多的一类
+        BOOL stillThere = NO;
+        for (NSDictionary *section in _sections) {
+            if (_selectedName.length > 0 && [section[@"name"] isEqual:_selectedName]) {
+                stillThere = YES;
+                break;
+            }
+        }
+        if (!stillThere) {
+            _selectedName = (_sections.count > 0) ? [_sections.firstObject[@"name"] copy] : nil;
+        }
+        [self rebuildChips];
+    }
+
+    [self applyGamesForSelectedCategory];
+
+    // P3：只有「换了一屏内容」才重放逐张淡入。切页回来、收藏变动这类 reload 保持原样，
+    // 否则每切一次标签整屏卡片就再飘一遍，反而像卡顿
+    if (sectionsChanged) _needsEntranceAnimation = YES;
+
+    [_grid reloadData];
+    [self setNeedsLayout];
+}
+
+/// 按 roms.json 的 type 字段聚合（该字段就是总表「游戏类型」列的中文品类名）。
+/// id 为空或不是字典的条目直接跳过——与 loadGameIndex 建 _gameIndexById 的那道过滤同一条口径，
+/// 脏数据不进修分类页；type 缺失的老数据兜到「未分类」，不会把游戏吞掉
+- (NSArray<NSDictionary *> *)sectionsFromGames:(NSArray<NSDictionary *> *)games {
+    NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *bucket = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *firstSeen = [NSMutableArray array];
+
+    for (NSDictionary *game in games) {
+        if (![game isKindOfClass:[NSDictionary class]]) continue;
+        id ident = game[@"id"];
+        if (![ident isKindOfClass:[NSString class]] || ((NSString *)ident).length == 0) continue;
+
+        id rawType = game[@"type"];
+        NSString *name = ([rawType isKindOfClass:[NSString class]] && ((NSString *)rawType).length > 0)
+            ? (NSString *)rawType
+            : @"未分类";
+
+        NSMutableArray<NSDictionary *> *list = bucket[name];
+        if (!list) {
+            list = [NSMutableArray array];
+            bucket[name] = list;
+            [firstSeen addObject:name];
+        }
+        [list addObject:game];
+    }
+
+    NSMutableArray<NSDictionary *> *sections = [NSMutableArray arrayWithCapacity:firstSeen.count];
+    for (NSString *name in firstSeen) {
+        [sections addObject:@{@"name": [name copy], @"games": [bucket[name] copy]}];
+    }
+
+    // 规格：品类胶囊按款数降序。同款数的按品类名升序，
+    // 保证两次进入分类页看到的胶囊顺序完全一致（不依赖字典遍历顺序）
+    [sections sortUsingComparator:^NSComparisonResult(NSDictionary *lhs, NSDictionary *rhs) {
+        NSUInteger lc = [(NSArray *)lhs[@"games"] count];
+        NSUInteger rc = [(NSArray *)rhs[@"games"] count];
+        if (lc != rc) return (lc > rc) ? NSOrderedAscending : NSOrderedDescending;
+        return [(NSString *)lhs[@"name"] compare:(NSString *)rhs[@"name"] options:NSLiteralSearch];
+    }];
+
+    return sections;
+}
+
+- (BOOL)sections:(NSArray<NSDictionary *> *)lhs isSameAsSections:(NSArray<NSDictionary *> *)rhs {
+    if (lhs.count != rhs.count) return NO;
+    for (NSUInteger i = 0; i < lhs.count; i++) {
+        if (![lhs[i][@"name"] isEqual:rhs[i][@"name"]]) return NO;
+        if ([(NSArray *)lhs[i][@"games"] count] != [(NSArray *)rhs[i][@"games"] count]) return NO;
+    }
+    return YES;
+}
+
+- (void)applyGamesForSelectedCategory {
+    NSArray<NSDictionary *> *list = @[];
+    for (NSDictionary *section in _sections) {
+        if ([section[@"name"] isEqual:_selectedName]) {
+            list = section[@"games"];
+            break;
+        }
+    }
+    _visibleGames = list;
+}
+
+#pragma mark 胶囊
+
+- (void)rebuildChips {
+    for (NESCategoryChip *chip in _chips) {
+        [chip removeFromSuperview];
+    }
+    [_chips removeAllObjects];
+
+    for (NSUInteger i = 0; i < _sections.count; i++) {
+        NESCategoryChip *chip = [[NESCategoryChip alloc] initWithFrame:CGRectZero];
+        chip.tag = (NSInteger)i;
+        [chip addTarget:self action:@selector(handleChipTap:) forControlEvents:UIControlEventTouchUpInside];
+        [_chipScroll addSubview:chip];
+        [_chips addObject:chip];
+    }
+
+    [self applyChipStyles];
+    // 胶囊重排过，宽高都是新的：下一次布局把选中那颗滚到中间（首次进页、库变动都走这条）
+    _needsChipCentering = YES;
+    [self setNeedsLayout];
+}
+
+- (void)applyChipStyles {
+    for (NSUInteger i = 0; i < _chips.count; i++) {
+        NSDictionary *section = (i < _sections.count) ? _sections[i] : nil;
+        NSString *name = [section[@"name"] isKindOfClass:[NSString class]] ? section[@"name"] : @"未分类";
+        BOOL selected = (name.length > 0 && [_selectedName isEqualToString:name]);
+        [(NESCategoryChip *)_chips[i] setCategoryName:name
+                                               count:[(NSArray *)section[@"games"] count]
+                                            selected:selected
+                                               night:_night];
+    }
+}
+
+- (void)handleChipTap:(NESCategoryChip *)sender {
+    NSUInteger index = (NSUInteger)sender.tag;
+    if (index >= _sections.count) return;
+
+    NSString *name = _sections[index][@"name"];
+    if ([name isEqual:_selectedName]) {
+        // 点同一类不重排，保住当前滚动位置；只把误滚走的胶囊滚回中间
+        [self scrollSelectedChipToCenterAnimated:YES];
+        return;
+    }
+
+    _selectedName = [name copy];
+    [self applyChipStyles];
+
+    // P3：换类先停住旧屏真帧，新屏淡入完再交给共享时基重启——
+    // 否则新旧两屏会在淡入的 0.26 s 里各跑各的帧，观感上是「两批卡片一起动」
+    [self stopFrameEffects];
+
+    [self applyGamesForSelectedCategory];
+    // 换品类是新的一屏，回顶部；下次再进来看到的还是这一屏的顶部
+    [_grid setContentOffset:CGPointMake(0.0, -_grid.contentInset.top) animated:NO];
+    _needsEntranceAnimation = YES;
+    [_grid reloadData];
+    [self setNeedsLayout];
+
+    // 立刻布局一次再播淡入：reloadData 之后不强制 layout，visibleCells 还是上一屏的，
+    // 会把动画错挂到被复用的格子上
+    [_grid layoutIfNeeded];
+    [self playGridEntranceAnimation];
+
+    [self scrollSelectedChipToCenterAnimated:YES];
+}
+
+#pragma mark 布局
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGRect bounds = self.bounds;
+    if (CGRectIsEmpty(bounds)) return;
+
+    CGFloat barHeight = MIN(kCategoryBarHeight, bounds.size.height);
+
+    _chipScroll.frame = CGRectMake(0.0, 0.0, bounds.size.width, barHeight);
+    [self layoutChipsWithinWidth:bounds.size.width];
+
+    _grid.frame = CGRectMake(0.0, barHeight, bounds.size.width,
+                             MAX(0.0, bounds.size.height - barHeight));
+    [self layoutGridItemSize];
+
+    // 遮罩层不吃 autoresizing 也不吃约束，跟着胶囊条的 frame 手动摆
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _chipFadeMask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(_chipScroll.bounds), CGRectGetHeight(_chipScroll.bounds));
+    [CATransaction commit];
+
+    // 淡入必须等这一轮布局把格子摆完再播：摆之前 visibleCells 还是上一屏的坐标
+    if (_needsEntranceAnimation) {
+        _needsEntranceAnimation = NO;
+        [self playGridEntranceAnimation];
+    }
+}
+
+/// 胶囊从左往右排，首尾各留一个内容区内距；内容超宽就交给 _chipScroll 横滚
+- (void)layoutChipsWithinWidth:(CGFloat)width {
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = self.safeAreaInsets;
+    }
+
+    CGFloat startX = safe.left + kContentSideInset;
+    CGFloat y = floor((kCategoryBarHeight - kCategoryChipHeight) * 0.5);
+    CGFloat x = startX;
+
+    for (NESCategoryChip *chip in _chips) {
+        CGSize fit = [chip fittingSize];
+        chip.frame = CGRectMake(x, y, fit.width, kCategoryChipHeight);
+        x += fit.width + kCategoryChipGap;
+    }
+
+    CGFloat contentWidth = (_chips.count > 0) ? (x - kCategoryChipGap + safe.right + kContentSideInset) : 0.0;
+    _chipScroll.contentSize = CGSizeMake(MAX(contentWidth, width), kCategoryBarHeight);
+
+    // 胶囊刚重建：contentSize 现在是准的，把选中那颗滚到中间（首次进页不该把「动作」藏在屏幕外）
+    if (_needsChipCentering) {
+        _needsChipCentering = NO;
+        [self scrollSelectedChipToCenterAnimated:NO];
+    }
+
+    [self updateChipFadeMask];
+}
+
+#pragma mark P3 动效
+
+- (NSUInteger)indexOfSelectedCategory {
+    if (_selectedName.length == 0) return NSNotFound;
+    for (NSUInteger i = 0; i < _sections.count; i++) {
+        NSString *name = _sections[i][@"name"];
+        if ([name isKindOfClass:[NSString class]] && [name isEqualToString:_selectedName]) return i;
+    }
+    return NSNotFound;
+}
+
+/// 选中胶囊滚到正中：目标偏移 = 胶囊中心 - 可视宽一半，再夹到 [0, 最大偏移]。
+/// 夹取这一步是关键——首尾两颗滚到头就停，不会出现「点了第一个胶囊整条还往回弹一下」的假回弹
+- (void)scrollSelectedChipToCenterAnimated:(BOOL)animated {
+    NSUInteger index = [self indexOfSelectedCategory];
+    if (index == NSNotFound || index >= _chips.count) return;
+
+    CGFloat visibleWidth = CGRectGetWidth(_chipScroll.bounds);
+    if (visibleWidth <= 0.0) return;
+
+    NESCategoryChip *chip = _chips[index];
+    CGFloat maxOffset = MAX(0.0, _chipScroll.contentSize.width - visibleWidth);
+    CGFloat target = CGRectGetMidX(chip.frame) - visibleWidth * 0.5;
+    if (target < 0.0) target = 0.0;
+    if (target > maxOffset) target = maxOffset;
+    if (fabs(target - _chipScroll.contentOffset.x) < 0.5) return;
+
+    if (!animated) {
+        _chipScroll.contentOffset = CGPointMake(target, 0.0);
+        return;
+    }
+
+    // 时长自己定（0.30 s ease-out）而不是用 setContentOffset:animated:——
+    // 系统那条曲线偏慢，连着点两个品类时会追不上手
+    [UIView animateWithDuration:kCategoryCenteringDuration
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut |
+                                 UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self->_chipScroll.contentOffset = CGPointMake(target, 0.0);
+    } completion:nil];
+}
+
+/// 两端渐隐跟着滚动位置收放：滚到最左就收掉左侧渐隐，滚到最右收掉右侧，中间两端都留。
+/// 内容没溢出（一屏放得下 10 来个品类时）整块遮罩直接隐藏，首尾胶囊保持完整可读
+/// 批次三十：不隐藏 mask，改为「全不透明」——mask.hidden 会把整条滚动内容（含所有胶囊）裁成空，
+/// iPad 横屏一屏放得下全部品类时会走到无渐隐分支，于是胶囊全部不可见却仍可点。
+- (void)setChipFadeMaskFullyOpaque {
+    _chipFadeMask.hidden = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _chipFadeMask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(_chipScroll.bounds), CGRectGetHeight(_chipScroll.bounds));
+    _chipFadeMask.colors = @[(id)[UIColor blackColor].CGColor,
+                             (id)[UIColor blackColor].CGColor,
+                             (id)[UIColor blackColor].CGColor,
+                             (id)[UIColor blackColor].CGColor];
+    _chipFadeMask.locations = @[@0.0, @0.0, @1.0, @1.0];
+    [CATransaction commit];
+}
+
+- (void)updateChipFadeMask {
+    CGFloat width = CGRectGetWidth(_chipScroll.bounds);
+    if (width <= 1.0) return;
+
+    CGFloat maxOffset = _chipScroll.contentSize.width - width;
+    if (maxOffset <= 1.0) {
+        [self setChipFadeMaskFullyOpaque];
+        return;
+    }
+
+    CGFloat offsetX = _chipScroll.contentOffset.x;
+    CGFloat left = (offsetX > 0.5) ? MIN(kCategoryChipFadeWidth, width * 0.5) : 0.0;
+    CGFloat right = (offsetX < maxOffset - 0.5) ? MIN(kCategoryChipFadeWidth, width * 0.5) : 0.0;
+    if (left <= 0.0 && right <= 0.0) {
+        [self setChipFadeMaskFullyOpaque];
+        return;
+    }
+
+    _chipFadeMask.hidden = NO;
+    // 恢复两端渐隐色（辅助方法里被改成过全不透明黑）
+    _chipFadeMask.colors = @[(id)[UIColor clearColor].CGColor,
+                           (id)[UIColor blackColor].CGColor,
+                           (id)[UIColor blackColor].CGColor,
+                           (id)[UIColor clearColor].CGColor];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _chipFadeMask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(_chipScroll.bounds), CGRectGetHeight(_chipScroll.bounds));
+    _chipFadeMask.locations = @[@0.0,
+                                @(left / width),
+                                @(1.0 - right / width),
+                                @1.0];
+    [CATransaction commit];
+}
+
+/// 换品类后逐张淡入：按屏上顺序，每张延后 22 ms 起，浮 8 pt 就位。
+/// 只覆盖首屏可见的那批（上限 kCategoryEntranceMaxCount 张），
+/// 免得品类里有 400 款时排出一条几十秒的入场队列
+- (void)playGridEntranceAnimation {
+    NSMutableArray<NSIndexPath *> *paths = [[_grid indexPathsForVisibleItems] mutableCopy];
+    if (paths.count == 0) return;
+
+    [paths sortUsingComparator:^NSComparisonResult(NSIndexPath *lhs, NSIndexPath *rhs) {
+        if (lhs.item == rhs.item) return NSOrderedSame;
+        return (lhs.item < rhs.item) ? NSOrderedAscending : NSOrderedDescending;
+    }];
+
+    NSUInteger limit = MIN(paths.count, kCategoryEntranceMaxCount);
+    for (NSUInteger i = 0; i < paths.count; i++) {
+        UICollectionViewCell *cell = [_grid cellForItemAtIndexPath:paths[i]];
+        if (!cell) continue;
+
+        // 超出上限的卡直接就位，不参与入场（滑到它们时不该再补动画）
+        if (i >= limit) {
+            cell.alpha = 1.0;
+            cell.transform = CGAffineTransformIdentity;
+            continue;
+        }
+
+        cell.alpha = 0.0;
+        cell.transform = CGAffineTransformMakeTranslation(0.0, kCategoryEntranceRise);
+
+        [UIView animateWithDuration:kCategoryEntranceDuration
+                              delay:kCategoryEntranceStep * (NSTimeInterval)i
+                            options:(UIViewAnimationOptionCurveEaseOut |
+                                     UIViewAnimationOptionAllowUserInteraction |
+                                     UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
+            cell.alpha = 1.0;
+            cell.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+}
+
+- (void)updateFrameEffectsAtTime:(CFTimeInterval)t {
+    _frameEffectsActive = YES;
+    for (UICollectionViewCell *cell in _grid.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+        GameCell *gameCell = (GameCell *)cell;
+        if (!gameCell.frameEffectsActive) [gameCell setFrameEffectsActive:YES];
+        [gameCell updateFrameEffectsAtTime:t];
+    }
+}
+
+- (void)stopFrameEffects {
+    _frameEffectsActive = NO;
+    for (UICollectionViewCell *cell in _grid.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+        [(GameCell *)cell setFrameEffectsActive:NO];
+    }
+}
+
+#pragma mark 滚动（P3：胶囊渐隐 + 网格滚动透传给共享时基）
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView == _chipScroll) [self updateChipFadeMask];
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    // 只有网格的拖动才影响真帧；胶囊条横滚与卡片画面无关，不打断
+    if (scrollView != _grid) return;
+    [self stopFrameEffects];
+    if (self.onGridScrollBegan) self.onGridScrollBegan();
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (scrollView != _grid) return;
+    if (decelerate) return;
+    if (self.onGridScrollSettled) self.onGridScrollSettled();
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView != _grid) return;
+    if (self.onGridScrollSettled) self.onGridScrollSettled();
+}
+
+/// 网格与库页同一套口径：横屏固定 kGridColumns 列，列距 / 行距 / 卡高 / 搁板高度全部复用库页常量，
+/// 左右内距同样吃 safeAreaInsets + kContentSideInset，保证切页时格子不会横向跳一下
+- (void)layoutGridItemSize {
+    UICollectionViewFlowLayout *layout = (UICollectionViewFlowLayout *)_grid.collectionViewLayout;
+    if (![layout isKindOfClass:[UICollectionViewFlowLayout class]]) return;
+
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = self.safeAreaInsets;
+    }
+
+    UIEdgeInsets inset = UIEdgeInsetsMake(0.0,
+                                          safe.left + kContentSideInset,
+                                          kCategoryGridBottomGap,
+                                          safe.right + kContentSideInset);
+    if (!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset, inset)) {
+        layout.sectionInset = inset;
+    }
+
+    CGFloat available = CGRectGetWidth(_grid.bounds) - inset.left - inset.right;
+    if (available <= 0.0) return;
+
+    CGFloat columns = (CGFloat)kGridColumns;
+    CGFloat cellWidth = floor((available - layout.minimumInteritemSpacing * (columns - 1.0)) / columns);
+    CGSize target = CGSizeMake(cellWidth, kGridCardHeight + kGridShelfSpace);
+    if (CGSizeEqualToSize(layout.itemSize, target)) return;
+
+    layout.itemSize = target;
+    [layout invalidateLayout];
+}
+
+#pragma mark 网格数据源
+
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
+    return (NSInteger)_visibleGames.count;
+}
+
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView
+                  cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    GameCell *cell = (GameCell *)[collectionView dequeueReusableCellWithReuseIdentifier:@"GameCell"
+                                                                          forIndexPath:indexPath];
+    if (![cell isKindOfClass:[GameCell class]]) return cell;
+
+    NSString *ident = [self identifierAtIndexPath:indexPath];
+    if (ident.length == 0) return cell;
+
+    NSDictionary *game = _visibleGames[(NSUInteger)indexPath.item];
+    // 序号在分类页内从 1 重数（不是全库四位编号）：这一页只回答「本类里的第几个」
+    [cell configureWithGame:game ordinal:(NSUInteger)indexPath.item hasSave:HasSaveForIdentifier(ident)];
+    [cell setFavoriteMarked:[_favorites containsObject:ident]];
+    [cell applyThemeNight:_night animated:NO];
+    // P3：复用池里捞出来的格子可能带着上一轮入场动画的残留（alpha 0 / 位移），先抹平再谈真帧
+    cell.transform = CGAffineTransformIdentity;
+    if (cell.alpha < 1.0) cell.alpha = 1.0;
+    // P3：真帧不再按「静态帧按住」处理，跟库页共用同一个时基——
+    // 时基还没轮到这一屏时先按住静态帧，轮到后由 updateFrameEffectsAtTime: 逐帧喂时间
+    [cell setFrameEffectsActive:_frameEffectsActive];
+    return cell;
+}
+
+/// 离屏即释放：划出可视区的卡立刻停播，与库页同一条口径
+- (void)collectionView:(UICollectionView *)collectionView
+  didEndDisplayingCell:(UICollectionViewCell *)cell
+    forItemAtIndexPath:(NSIndexPath *)indexPath {
+    if ([cell isKindOfClass:[GameCell class]]) {
+        [(GameCell *)cell setFrameEffectsActive:NO];
+    }
+}
+
+- (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    [collectionView deselectItemAtIndexPath:indexPath animated:NO];
+
+    // 长按弹层刚收起的那一秒内，抬手不算选中（与库页同一条口径，防误进游戏）
+    if (CACurrentMediaTime() < gMenuSuppressSelectionUntil) return;
+
+    NSString *ident = [self identifierAtIndexPath:indexPath];
+    if (ident.length == 0) return;
+    if (self.onOpenIdentifier) self.onOpenIdentifier(ident);
+}
+
+- (NSString *)identifierAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.item < 0 || (NSUInteger)indexPath.item >= _visibleGames.count) return nil;
+    NSDictionary *game = _visibleGames[(NSUInteger)indexPath.item];
+    id ident = [game isKindOfClass:[NSDictionary class]] ? game[@"id"] : nil;
+    return [ident isKindOfClass:[NSString class]] ? (NSString *)ident : nil;
+}
+
+- (void)handleGridLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+
+    CGPoint point = [gesture locationInView:_grid];
+    NSIndexPath *indexPath = [_grid indexPathForItemAtPoint:point];
+    NSString *ident = [self identifierAtIndexPath:indexPath];
+    if (ident.length == 0) return;
+
+    // 弹层出现后的一小段时间内不认「抬手」，与库页共用同一枚抑制标记
+    gMenuSuppressSelectionUntil = CACurrentMediaTime() + 1.0;
+    if (self.onLongPressIdentifier) self.onLongPressIdentifier(ident);
+}
+
+#pragma mark 收藏
+
+/// 只刷可见卡片的星标，屏幕外的由 cellForItem 自己补——与库页 refreshFavoriteMarks 同一套做法。
+/// 分类页是独立网格，库页那套遍历碰不到它，所以收藏 / 取消收藏后要单独喂一口最近的收藏集合
+- (void)refreshFavoriteMarksWithFavorites:(NSSet<NSString *> *)favorites {
+    _favorites = favorites ? [favorites copy] : [NSSet set];
+
+    for (UICollectionViewCell *cell in _grid.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+
+        NSIndexPath *indexPath = [_grid indexPathForCell:cell];
+        NSString *ident = [self identifierAtIndexPath:indexPath];
+        if (ident.length == 0) continue;
+
+        [(GameCell *)cell setFavoriteMarked:[_favorites containsObject:ident]];
+    }
+}
+
+/// 收藏动效起飞点：按 id 找当前可见格子
+- (GameCell *)visibleCellForIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return nil;
+
+    for (UICollectionViewCell *cell in _grid.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+
+        NSIndexPath *indexPath = [_grid indexPathForCell:cell];
+        NSString *ident = [self identifierAtIndexPath:indexPath];
+        if (ident.length == 0) continue;
+        if ([ident isEqualToString:identifier]) return (GameCell *)cell;
+    }
+    return nil;
+}
+
+#pragma mark 主题
+
+- (void)applyThemeNight:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _night = night;
+
+    [self applyChipStyles];
+    _grid.indicatorStyle = (night > 0.5) ? UIScrollViewIndicatorStyleWhite
+                                         : UIScrollViewIndicatorStyleBlack;
+    for (UICollectionViewCell *cell in _grid.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+        [(GameCell *)cell applyThemeNight:night animated:YES];
+    }
+}
+
+@end
+
 #pragma mark - MenuLampControl（批次三：灯本身就是开关）
 
 /// 日夜开关就是画面里那盏灯本身，不加任何额外按钮。
@@ -3029,9 +4106,9 @@ static CGFloat NESWoodRand(uint32_t *seed) {
     _hintView = [[UIView alloc] initWithFrame:CGRectZero];
     _hintView.userInteractionEnabled = NO;
     _hintView.backgroundColor = [UIColor clearColor];
-    _hintView.layer.cornerRadius = 12.0;
+    _hintView.layer.cornerRadius = 10.0;
     _hintView.layer.borderWidth = 1.0;
-    _hintView.layer.borderColor = [UIColor colorWithWhite:0.30 alpha:0.30].CGColor;
+    _hintView.layer.borderColor = [UIColor colorWithWhite:0.85 alpha:0.20].CGColor;
     _hintView.layer.opacity = 0.0;   // 常态隐形，避免画面上多出一个框
     [self addSubview:_hintView];
 
@@ -3041,16 +4118,19 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _hintView.frame = CGRectInset(self.bounds, 4.0, 4.0);
+    // 批次三十：提示框往外让 6pt 并跟着控件高度收圆角，避免边框压到灯管上变成一圈黄线
+    _hintView.frame = CGRectInset(self.bounds, 6.0, 6.0);
+    _hintView.layer.cornerRadius = MIN(10.0, CGRectGetHeight(_hintView.bounds) * 0.35);
 }
 
-/// 描边颜色：日间深灰，夜间暖金（灯亮起来时那圈提示也跟着变暖）
+/// 描边颜色：日间深灰淡描、夜间中性白淡描（不再用暖金，否则灯管外圈会出现一圈黄框）
 - (void)applyThemeNight:(CGFloat)night {
     if (night < 0.0) night = 0.0;
     if (night > 1.0) night = 1.0;
     _themeNight = night;
-    _hintView.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:0.28 alpha:0.28],
-                                                 [UIColor colorWithRed:1.0 green:0.86 blue:0.55 alpha:0.34],
+    // 批次三十：夜间描边不再用暖金（iPad 上灯管外围会出现一圈黄框），统一中性白淡描边
+    _hintView.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:0.28 alpha:0.18],
+                                                 [UIColor colorWithWhite:1.0 alpha:0.26],
                                                  night).CGColor;
 }
 
@@ -3069,7 +4149,7 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
-    _hintView.layer.opacity = highlighted ? 0.55 : 0.0;
+    _hintView.layer.opacity = highlighted ? 0.45 : 0.0;
 }
 
 @end
@@ -3631,6 +4711,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)quickLoadStateForIdentifier:(NSString *)identifier;
 - (void)toggleFavoriteForIdentifier:(NSString *)identifier sourceCell:(GameCell *)cell;
 - (void)flyCardToFavoritesTabFromCell:(GameCell *)cell;
+- (GameCell *)visibleGameCellForIdentifier:(NSString *)identifier;
 - (void)openGameWithIdentifier:(NSString *)identifier;
 - (void)handleUnfavoriteRequest:(NSString *)identifier;
 - (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier;
@@ -3750,9 +4831,14 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)scheduleFrameResume;
 - (void)pauseFrameEffects;
 - (void)resumeFrameEffects;
+- (void)holdAllFrameEffects;
 - (void)handleFrameTick:(CADisplayLink *)link;
 - (void)refreshVisibleCellsThemeAnimated:(BOOL)animated;
 - (void)applyThemeToAllPageViews;
+
+// P2 分类页
+- (NSSet<NSString *> *)favoriteIdentifierSet;
+- (void)refreshCategoryPage;
 
 @end
 
@@ -3781,6 +4867,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     // 这样四页共用同一套背景与灯，换页不重建、不会出现某一页还是旧主题。
     [self setupThemeSystem];
 
+    // 批次二十九：菜单音效预加载。冷启动就把 AVAudioSession 与 AVAudioPlayer 实例建好，
+    // 避免第一次点灯/收藏时才开始解码，出现「点了没声」或明显延迟
+    [MenuSoundPlayer preload];
+
     // S5：监听「回到活跃」。冷启动与后台切回都会走这里，菜单内部跳转不会，
     // 正好承担「每次都播、但只在真正重新进入时播」的判定。
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -3791,6 +4881,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    // 批次三十一（v1.3.11 / Build59）：iPad 竖屏/翻转修复——真正上屏后再确认一次横屏几何
+    [(AppDelegate *)[UIApplication sharedApplication].delegate ensureLandscapeOrientation];
     [self startFrameEffectsDriver];
     [self playGlassDoorIfNeeded];
 }
@@ -3816,7 +4908,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
-- (BOOL)shouldAutorotate { return NO; }
+// 批次50（P3）：只允许横屏的前提下放开自动旋转。写死 NO 会让系统既不主动转、也不把
+// iOS16 的窗口几何偏好真正落到控制器上，首帧/回前台容易停在竖屏比例上。
+- (BOOL)shouldAutorotate { return YES; }
 
 #pragma mark - 背景
 
@@ -4195,11 +5289,31 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                 [page addSubview:_collectionView];
             }
             break;
-        case MenuTabIndexSaves:
-            page = [[MenuEmptyStateView alloc] initWithHeadline:@"暂无分类"
-                                                         detail:@"游戏内保存进度后，这里会集中显示"];
+        case MenuTabIndexSaves: {
+            // P2 分类页：品类胶囊 + 复用卡片网格，替掉原来那块「暂无分类」空态。
+            // 旧空态的 detail「游戏内保存进度后，这里会集中显示」本身就是误配文案，随空态一并删除。
+            NESCategoryPageView *category = [[NESCategoryPageView alloc] initWithFrame:CGRectZero];
+            __weak typeof(self) weakSelf = self;
+            category.onOpenIdentifier = ^(NSString *ident) {
+                [weakSelf openGameWithIdentifier:ident];
+            };
+            category.onLongPressIdentifier = ^(NSString *ident) {
+                [weakSelf presentFavoritesLongPressMenuForIdentifier:ident];
+            };
+            // P3：分类页网格的拖动节奏并进菜单页这唯一的时基——
+            // 拖动即停帧、停稳 150 ms 后再开播，和库页同一条手感，也保证全工程只有一个 displaylink
+            category.onGridScrollBegan = ^{
+                [weakSelf pauseFrameEffects];
+            };
+            category.onGridScrollSettled = ^{
+                [weakSelf resumeFrameEffects];
+            };
+            // 出生那一刻就喂好数据与日夜配色，深夜第一次切过来不会闪一帧日间胶囊
+            [category reloadWithGames:_games favorites:[self favoriteIdentifierSet] night:_themeNight];
+            page = category;
             [_pageContainer addSubview:page];
             break;
+        }
         case MenuTabIndexFavorites: {
             NESFavoritesPageView *fav = [[NESFavoritesPageView alloc] initWithFrame:CGRectZero];
             __weak typeof(self) weakSelf = self;
@@ -4328,7 +5442,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     // 白纱提亮，让白底图上的玻璃更干净
     _tabVeil = [[UIView alloc] initWithFrame:CGRectZero];
-    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaDay];
     _tabVeil.userInteractionEnabled = NO;
     [_tabBar.contentView addSubview:_tabVeil];
 
@@ -4344,6 +5458,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 }
 
 - (void)handleTabItemTap:(MenuTabItem *)sender {
+    if (!sender) return;
+    // 批次二十九：长按菜单（快速读档 / 收藏）刚收起来的那一下触摸，不能顺带把页切成收藏页
+    if (gTabSuppressUntil > 0.0 && CACurrentMediaTime() < gTabSuppressUntil) return;
     [self selectTab:sender.tabIndex];
 }
 
@@ -4368,6 +5485,18 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     // 每次进收藏页都按最新数据重建，收藏 / 访问记录随时是准的
     if (tab == MenuTabIndexFavorites) {
         [self refreshFavoritesPageAnimated:YES];
+    }
+
+    // 分类页同理：款数、星标、存档点都可能刚变过，进页面先按最新库与收藏态刷一遍
+    // （胶囊名单没变时只刷样式，不会把选中品类和滚动位置刷掉）
+    if (tab == MenuTabIndexSaves) {
+        [self refreshCategoryPage];
+    } else {
+        // P3：离开分类页就把它那屏卡片按住，别让隐藏页继续跑帧
+        id pageObj = _pageViews[(NSUInteger)MenuTabIndexSaves];
+        if ([pageObj isKindOfClass:[NESCategoryPageView class]]) {
+            [(NESCategoryPageView *)pageObj stopFrameEffects];
+        }
     }
 
     for (NSUInteger i = 0; i < (NSUInteger)MenuTabIndexCount; i++) {
@@ -4498,12 +5627,21 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     }
 
     // 内容区：顶栏下沿到标签栏上沿；搜索态标签栏隐藏，内容区顺势下探
+    // 批次50（P3）：内容顶改为单一真源 —— 顶栏常量与「灯架真实下沿 + 8」取大者。
+    // iPad 4:3 横屏下同一盏灯换算出的下沿约 149pt，远低于原来固定的 88pt，卡片从 88pt 起排
+    // 就会压住灯；这里让首页 / 收藏 / 分类 / 设置四页的内容区统一让到灯下面。
     CGFloat contentTop = inset.top + kContentTopGap;
+    CGRect lampRaw = [self rawLampRectInBounds:self.view.bounds];
+    if (CGRectGetHeight(lampRaw) > 0.0) {
+        contentTop = MAX(contentTop, CGRectGetMaxY(lampRaw) + 8.0);
+    }
     if (stacked && _searchFieldHost.superview) {
         // 胶囊下移到灯架下方时，内容区跟着让出这一行，卡片不会被胶囊压住
         CGRect searchInView = [_searchFieldHost convertRect:_searchFieldHost.bounds toView:self.view];
         contentTop = MAX(contentTop, CGRectGetMaxY(searchInView) + 12.0);
     }
+    // 兜底：灯架再离谱也不能把内容区吃掉，最多占掉 42% 屏高
+    contentTop = MIN(contentTop, H * 0.42);
     CGFloat contentBottom = _searching ? (H - inset.bottom - kContentBottomGap)
                                        : (barY - kContentBottomGap);
     _pageContainer.frame = CGRectMake(contentLeft,
@@ -4558,9 +5696,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _frameLink = nil;
     _frameSettleAt = 0.0;
     _frameScrolling = NO;
-    for (GameCell *cell in [_collectionView visibleCells]) {
-        [cell setFrameEffectsActive:NO];
-    }
+    [self holdAllFrameEffects];
 }
 
 /// 停稳 150ms 后才统一开播：滚动中不动画面，停下来再动，避免边滑边抖的廉价感
@@ -4572,9 +5708,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)pauseFrameEffects {
     _frameEffectsAllowed = NO;
     _frameSettleAt = 0.0;
-    for (GameCell *cell in [_collectionView visibleCells]) {
-        [cell setFrameEffectsActive:NO];
-    }
+    [self holdAllFrameEffects];
 }
 
 - (void)resumeFrameEffects {
@@ -4598,14 +5732,33 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         if (!cell.frameEffectsActive) [cell setFrameEffectsActive:YES];
         [cell updateFrameEffectsAtTime:t];
     }
+
+    // P3：同一个时基把时间喂给分类页那屏卡片。库页与分类页互斥可见，
+    // 只在分类页当前选中时才遍历它的格子——隐藏页不参与逐帧，也就不会多出一个定时器
+    if (_selectedTab == MenuTabIndexSaves) {
+        id pageObj = _pageViews[(NSUInteger)MenuTabIndexSaves];
+        if ([pageObj isKindOfClass:[NESCategoryPageView class]]) {
+            [(NESCategoryPageView *)pageObj updateFrameEffectsAtTime:t];
+        }
+    }
+}
+
+/// 把当前所有在播的卡片（库页网格 + 分类页网格）一起按住。
+/// 停帧的四处触发共用它：停驱动、暂停（进游戏 / 设置页）、开始拖动
+- (void)holdAllFrameEffects {
+    for (GameCell *cell in [_collectionView visibleCells]) {
+        [cell setFrameEffectsActive:NO];
+    }
+    id pageObj = _pageViews[(NSUInteger)MenuTabIndexSaves];
+    if ([pageObj isKindOfClass:[NESCategoryPageView class]]) {
+        [(NESCategoryPageView *)pageObj stopFrameEffects];
+    }
 }
 
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     _frameScrolling = YES;
     _frameSettleAt = 0.0;
-    for (GameCell *cell in [_collectionView visibleCells]) {
-        [cell setFrameEffectsActive:NO];
-    }
+    [self holdAllFrameEffects];
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
@@ -4713,7 +5866,21 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     vc.romTitle = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : nil;
     vc.delegate = self;
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:vc animated:YES completion:nil];
+    // 批次三十一：进游戏前后各补一次横屏几何申请与方向重评估，
+    // 避免游戏页在「主界面还是竖屏几何」的瞬间被 present 出去，首帧就跑在竖屏比例上。
+    [(AppDelegate *)[UIApplication sharedApplication].delegate ensureLandscapeOrientation];
+    if (@available(iOS 16.0, *)) {
+        [vc setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+    } else {
+        [UIViewController attemptRotationToDeviceOrientation];
+    }
+    [self presentViewController:vc animated:YES completion:^{
+        [(AppDelegate *)[UIApplication sharedApplication].delegate ensureLandscapeOrientation];
+        if (@available(iOS 16.0, *)) {
+            [vc setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }];
 }
 
 #pragma mark - PlayViewControllerDelegate
@@ -4816,6 +5983,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     if (_doorHost) return;
     // 门板压在最上层且全屏拦截触摸，这 3 秒里没有任何卡片是真能被看到的，动效直接停掉
     [self pauseFrameEffects];
+
+    // 开门音效：与玻璃门开启动画同起点，素材已填满 4 秒，不做起播延迟
+    [MenuSoundPlayer playDoor];
 
     // 批次八：门板改毛玻璃后得知道门后面是什么。这里在门板上屏之前把当前菜单画面
     // 抓成快照再高斯模糊，作为两扇门的底图（必须赶在 addSubview:_doorHost 之前）。
@@ -5069,13 +6239,11 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     x0 = MAX(0.0, x0);
     x1 = MIN(W, x1);
 
-    // 下沿绝不越过内容区顶部：卡片从顶栏下沿开始，灯不能吃掉第一行卡片的点击
+    // 下沿绝不越过内容区顶部——批次50（P3）：内容顶已经统一让到灯下沿 + 8，
+    // 这里不再按 _collectionView 上沿二次强裁灯，否则 iPad 上灯只剩一窄条，
+    // 既显示不全、又点不准。
     y0 = MAX(0.0, y0);
     y1 = MIN(H, y1);
-    if (_collectionView && _collectionView.superview) {
-        CGRect cv = [_collectionView convertRect:_collectionView.bounds toView:self.view];
-        if (CGRectGetHeight(cv) > 0.0) y1 = MIN(y1, CGRectGetMinY(cv));
-    }
 
     // 触摸目标不低于 44pt：窄屏上灯罩只有 40pt 出头，太细点不住
     if (y1 - y0 < 44.0) y0 = MAX(0.0, y1 - 44.0);
@@ -5113,6 +6281,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _themeTarget = target;
     _themeAnimStart = CACurrentMediaTime();
     _themeAnimating = YES;
+
+    // 开关灯音效：状态已翻转，night==YES 表示画面变暗（熄灯）走原段、NO 走倒放段；
+    // 落点在翻转之后、过渡动效之前，且自带最小间隔去重，连点只响一次
+    [MenuSoundPlayer playLampSwitchingToNight:night];
 
     // 一次轻震，只在这一下给；中途和收尾都不再补，避免连震
     UIImpactFeedbackGenerator *feedback =
@@ -5323,8 +6495,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _searchField.tintColor = MenuThemeSubInk(night);
 
     _tabVeil.backgroundColor =
-        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.16],
-                      [UIColor colorWithWhite:1.0 alpha:0.05], night);
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaDay],
+                      [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaNight], night);
     _tabBarHost.layer.shadowOpacity = (float)(0.14 + 0.12 * night);
 
     for (MenuTabItem *item in _tabItems) {
@@ -5383,12 +6555,22 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     if (identifier.length == 0) return;
 
     NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
-    NSString *saveDesc = [store latestSaveDescriptionForIdentifier:identifier];
+    // 批次C：副标题标存档来源（自动存档/手动存档 + MM-dd HH:mm），无存档退原文案
+    NSString *saveSourceDesc = [store latestSaveSourceDescriptionForIdentifier:identifier];
+    NSString *saveDesc = (saveSourceDesc.length > 0)
+        ? saveSourceDesc
+        : [store latestSaveDescriptionForIdentifier:identifier];
+
     NSDictionary *item = [self favoriteItemForIdentifier:identifier];
     NSString *title = [item[@"title"] isKindOfClass:[NSString class]] ? item[@"title"] : @"未命名";
     BOOL favOn = [store isFavorite:identifier];
 
     gMenuSuppressSelectionUntil = CACurrentMediaTime() + 1.0;
+
+    // 收藏动效的起飞点：取触发长按那一页的真实卡带。
+    // 原先恒传 nil，分类页收藏时只能拿一枚 60×54 的纯色方块在屏幕中央转着飞走，
+    // 快照抓不到卡面，观感与「红方块旋转」完全一致，这是本轮要修的根因。
+    GameCell *sourceCell = [self visibleGameCellForIdentifier:identifier];
 
     __weak typeof(self) weakSelf = self;
     [NESCardActionMenu showInView:self.view
@@ -5399,13 +6581,17 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                           favIsOn:favOn
                             night:_themeNight
                           onQuick:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
         [weakSelf quickLoadStateForIdentifier:identifier];
     }
                             onFav:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
         if (favOn) {
             [weakSelf handleUnfavoriteRequest:identifier];
         } else {
-            [weakSelf toggleFavoriteForIdentifier:identifier sourceCell:nil];
+            // 菜单弹出期间网格可能滚过，起飞点在这里再取一次，取不到才退回长按瞬间那一枚
+            GameCell *fresh = [weakSelf visibleGameCellForIdentifier:identifier];
+            [weakSelf toggleFavoriteForIdentifier:identifier sourceCell:(fresh ? fresh : sourceCell)];
         }
     }];
 }
@@ -5442,7 +6628,11 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [generator impactOccurred];
 
     NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
-    NSString *saveDesc = [store latestSaveDescriptionForIdentifier:ident];
+    // 批次C：副标题标存档来源（自动存档/手动存档 + MM-dd HH:mm），无存档退原文案
+    NSString *saveSourceDesc = [store latestSaveSourceDescriptionForIdentifier:ident];
+    NSString *saveDesc = (saveSourceDesc.length > 0)
+        ? saveSourceDesc
+        : [store latestSaveDescriptionForIdentifier:ident];
     id rawTitle = g[@"title"];
     NSString *title = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : @"未命名";
     BOOL favOn = [store isFavorite:ident];
@@ -5456,9 +6646,11 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                           favIsOn:favOn
                             night:_themeNight
                           onQuick:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
         [weakSelf quickLoadStateForIdentifier:ident];
     }
                             onFav:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
         [weakSelf toggleFavoriteForIdentifier:ident sourceCell:cell];
     }];
 }
@@ -5491,7 +6683,11 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [self refreshFavoriteMarks];
 
     if (nowFavorite) {
+        // 收藏成功音效：落在「已收藏」分支，主页与分类页共用本函数，两处入口都覆盖
+        [MenuSoundPlayer playFavorite];
         [self flyCardToFavoritesTabFromCell:cell];
+    } else {
+        [MenuSoundPlayer playUnfavorite];
     }
 
     if (_selectedTab == MenuTabIndexFavorites) {
@@ -5501,6 +6697,13 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
 /// 只对可见卡片刷新星标，屏幕外的交给 cellForItem 自己补
 - (void)refreshFavoriteMarks {
+    // 分类页是独立网格，库页这套遍历碰不到它；先把它那一片星标同步掉，
+    // 否则在分类页里长按收藏，卡片上的星会等到下次切页才亮
+    id categoryPage = _pageViews[(NSUInteger)MenuTabIndexSaves];
+    if ([categoryPage isKindOfClass:[NESCategoryPageView class]]) {
+        [(NESCategoryPageView *)categoryPage refreshFavoriteMarksWithFavorites:[self favoriteIdentifierSet]];
+    }
+
     if (!_collectionView) return;
 
     NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
@@ -5526,17 +6729,58 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     }
 }
 
-/// 收藏动效：卡带副本整体旋转、慢慢缩小，最终飞进底部「收藏」页签（全程 1.15s，期间可继续操作）
+/// 收藏动效起飞点：先在分类页网格找，再回库页找，都没有才返回 nil（退化为占位块）
+- (GameCell *)visibleGameCellForIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return nil;
+
+    id categoryPage = _pageViews[(NSUInteger)MenuTabIndexSaves];
+    if ([categoryPage isKindOfClass:[NESCategoryPageView class]]) {
+        GameCell *hit = [(NESCategoryPageView *)categoryPage visibleCellForIdentifier:identifier];
+        if (hit) return hit;
+    }
+
+    if (!_collectionView) return nil;
+    for (UICollectionViewCell *cell in _collectionView.visibleCells) {
+        if (![cell isKindOfClass:[GameCell class]]) continue;
+
+        NSIndexPath *indexPath = [_collectionView indexPathForCell:cell];
+        if (!indexPath) continue;
+
+        NSUInteger gameIndex = (NSUInteger)indexPath.item;
+        if (_displayGames) {
+            if ((NSUInteger)indexPath.item >= _displayGames.count) continue;
+            gameIndex = _displayGames[(NSUInteger)indexPath.item].unsignedIntegerValue;
+        }
+        if (gameIndex >= _games.count) continue;
+
+        NSDictionary *g = _games[gameIndex];
+        if (![g isKindOfClass:[NSDictionary class]]) continue;
+
+        id rawId = g[@"id"];
+        NSString *ident = [rawId isKindOfClass:[NSString class]] ? (NSString *)rawId : nil;
+        if (ident.length == 0) continue;
+        if ([ident isEqualToString:identifier]) return (GameCell *)cell;
+    }
+    return nil;
+}
+
+/// 收藏动效：卡带副本整体旋转、慢慢缩小，最终飞进底部「收藏」页签（全程 1.788s，期间可继续操作）
+/// 批次二十九：时长按 v4 规格由 1.15s 延长到 1.788s，角速度保持不变（角度按 1.788/1.15 等比放大）；
+/// 另加叠飞守卫，连点多款时后一张直接跳过，不会两枚卡带叠成一团。
 - (void)flyCardToFavoritesTabFromCell:(GameCell *)cell {
     UIView *host = self.view;
     if (!host) return;
+    if (gFlyCardInFlight) return;
+    gFlyCardInFlight = YES;
 
     CGRect startRect = CGRectMake(CGRectGetMidX(host.bounds) - 30.0,
                                   CGRectGetMidY(host.bounds) - 27.0, 60.0, 54.0);
     UIView *flying = nil;
 
     if (cell && cell.cardView && cell.cardView.window == host.window) {
-        flying = [cell.cardView snapshotViewAfterScreenUpdates:NO];
+        // 批次二十九：改 YES 强制先渲染再快照 —— 分类页刚 reload 完取 NO 会拿到空快照，
+        // 飞到一半只剩底色方块，正是"红方块旋转"的来源
+        flying = [cell.cardView snapshotViewAfterScreenUpdates:YES];
         startRect = [cell.cardView convertRect:cell.cardView.bounds toView:host];
     }
     if (!flying) {
@@ -5565,7 +6809,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     }
 
     CGPoint start = flying.center;
-    const CFTimeInterval duration = 1.15;   // 主人要求：动效至少一秒
+    const CFTimeInterval duration = 1.788;   // v4 规格：1.15s → 1.788s（动效至少一秒）
 
     // 位移：先轻轻抛起，再沿弧线俯冲进收藏页签
     CGMutablePathRef path = CGPathCreateMutable();
@@ -5583,7 +6827,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     move.removedOnCompletion = NO;
 
     // 整体旋转 + 慢慢缩小：起飞就疯狂自转，整整 6 圈（约 5.2 圈/秒）同时把卡带收到页签那么大
-    NSArray *angles = @[@0.0, @5.00, @10.60, @16.20, @21.80, @27.20, @32.00, @35.40, @(M_PI * 12.0)];
+    // 角速度与 1.15s 版保持一致：角度 = 原角度 × (1.788 / 1.15)，加长时长不减速
+    const double spinScale = 1.788 / 1.15;
+    NSArray *angles = @[@0.0,
+                        @(5.00 * spinScale), @(10.60 * spinScale), @(16.20 * spinScale),
+                        @(21.80 * spinScale), @(27.20 * spinScale), @(32.00 * spinScale),
+                        @(35.40 * spinScale), @(M_PI * 12.0 * spinScale)];
     NSArray *scales = @[@1.0, @0.98, @0.92, @0.84, @0.74, @0.62, @0.48, @0.32, @0.14];
     NSMutableArray *transforms = [NSMutableArray arrayWithCapacity:angles.count];
     for (NSUInteger i = 0; i < angles.count; i++) {
@@ -5615,6 +6864,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{
+        gFlyCardInFlight = NO;
         [flying removeFromSuperview];
         // 落袋后收藏页签轻轻一跳
         if (favItem) {
@@ -5678,6 +6928,26 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [(NESFavoritesPageView *)page reloadWithFavorites:favItems visits:visitItems night:_themeNight animated:animated];
 }
 
+/// 收藏 id 集合：分类页每张卡都要问一次「是否已收藏」，
+/// 先拍成 set 一次性传下去，避免 cellForItem 里逐卡去敲 archive store
+- (NSSet<NSString *> *)favoriteIdentifierSet {
+    NSArray<NSString *> *idents = [[NESGameArchiveStore sharedStore] favoriteIdentifiers];
+    if (idents.count == 0) return [NSSet set];
+    return [NSSet setWithArray:idents];
+}
+
+/// 分类页重建：切进「分类」标签、收藏变更、主题切换后都走这里。
+/// 只喂数据不重建胶囊——页面自己判断品类名单变没变，没变就只刷样式，
+/// 选中品类与该品类下的滚动位置都不会丢
+- (void)refreshCategoryPage {
+    id page = _pageViews[(NSUInteger)MenuTabIndexSaves];
+    if (![page isKindOfClass:[NESCategoryPageView class]]) return;
+
+    [(NESCategoryPageView *)page reloadWithGames:_games
+                                       favorites:[self favoriteIdentifierSet]
+                                           night:_themeNight];
+}
+
 /// id 换成收藏页要的展示数据；库里查不到直接返回 nil，不造幽灵条目
 - (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return nil;
@@ -5712,6 +6982,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     [store setFavorite:NO forIdentifier:identifier];
     NSLog(@"[收藏] %@ 已取消收藏（收藏页长按）", identifier);
+
+    // 取消收藏音效：三处取消都发声，这是收藏页长按那一处
+    [MenuSoundPlayer playUnfavorite];
 
     [self refreshFavoriteMarks];
 
@@ -5765,6 +7038,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     if (removed == 0) return;
 
     NSLog(@"[收藏] 批量取消 %lu 款收藏", (unsigned long)removed);
+
+    // 取消收藏音效：批量取消也响一次（只响一次，不逐款连响）
+    [MenuSoundPlayer playUnfavorite];
 
     UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
     [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
@@ -5824,6 +7100,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     for (id page in _pageViews) {
         if ([page isKindOfClass:[NESFavoritesPageView class]]) {
             [(NESFavoritesPageView *)page applyThemeNight:_themeNight];
+            continue;
+        }
+        if ([page isKindOfClass:[NESCategoryPageView class]]) {
+            [(NESCategoryPageView *)page applyThemeNight:_themeNight];
             continue;
         }
         if (![page isKindOfClass:[MenuEmptyStateView class]]) continue;

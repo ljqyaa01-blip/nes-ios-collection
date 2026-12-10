@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.3.10 / Build 58（批次三十：iPad 冷启动横屏 + 类别胶囊横屏可见 + 灯管黄框去除 + 菜单磨砂玻璃恢复）
+# 版本：v1.3.11 / Build 59（批次三十一：iPad 竖屏/翻转根治 + 夜间灯区硬边羽化 + 全场景玻璃通透度统一 + 分类栏基准保持）
+# 批次三十一改动点：AppDelegate 场景化窗口不再提前 return（横屏几何兜底真正执行）+ Menu/Play 补 setNeedsUpdateOfSupportedInterfaceOrientations 与横屏几何申请；
+# menu_bg_night.png 灯区上下边界 11px 过渡重采样；Play/Menu/长按弹框玻璃叠色统一收到 0.10~0.16；分类栏常量与渐变遮罩逐字未改。
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
