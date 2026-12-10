@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #
+# 版本：v1.3.9 / Build 57（批次二十九：前100款三级取图 + 分类页收藏动效修复 + 菜单音效接入）
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
