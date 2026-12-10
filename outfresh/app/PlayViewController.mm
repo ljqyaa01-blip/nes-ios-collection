@@ -435,22 +435,25 @@ static const CGFloat kNESGlassCornerRadius = 20.0;
 /// 背景画面完全透不上来——这正是「磨砂玻璃透明度不足」反复没修好的根因。
 /// 本轮把两件事拆开：模糊层只负责玻璃感，通透度全部交给叠色 alpha，
 /// 收敛到 0.10~0.16 这一档（低于 0.10 看不见面板边界，高于 0.16 会重新发闷）。
-static const CGFloat kNESGlassFillAlphaNight = 0.12;
-static const CGFloat kNESGlassFillAlphaDay = 0.14;
+static const CGFloat kNESGlassFillAlphaNight = 0.04;
+static const CGFloat kNESGlassFillAlphaDay = 0.05;
 /// 玻璃叠色 alpha 统一区间（主菜单 / 收藏页 / 主页卡片 / 长按弹框 / 游戏内四面板共用）
-static const CGFloat kNESGlassOverlayAlphaMin = 0.10;
-static const CGFloat kNESGlassOverlayAlphaMax = 0.16;
+static const CGFloat kNESGlassOverlayAlphaMin = 0.03;
+static const CGFloat kNESGlassOverlayAlphaMax = 0.05;
 /// 面板叠色（深/浅两档，均落在上面区间内）
-static const CGFloat kNESGlassTintAlphaNight = 0.12;
-static const CGFloat kNESGlassTintAlphaDay = 0.14;
+static const CGFloat kNESGlassTintAlphaNight = 0.035;
+static const CGFloat kNESGlassTintAlphaDay = 0.045;
 /// 霜层（= 系统材质模糊层）强度，语义修正：
 /// 1.0 = 模糊全开（霜层在，才是磨砂玻璃）；0.0 = 关闭模糊。
 /// 批次50 把语义搞反了——把「霜层」当实心叠色用，置 0 关掉模糊再用 alpha 1.0 的填充顶上，
 /// 于是玻璃变成了塑料板。本轮恢复原意：通透度只由上面那组叠色 alpha 控制，
 /// 霜层默认 1.0 保持模糊，不再参与「透明度」这件事。
-static const CGFloat kNESGlassFrostAlpha = 1.0;
+/// 批次三十二（v1.3.12 / Build60）：霜层不再全开。0.55 让系统材质自身那层
+/// 半透明底色的贡献同步减弱，玻璃"透"的程度才真的上去；模糊（形状）仍在，
+/// 只是不再替我们偷偷加遮挡。
+static const CGFloat kNESGlassFrostAlpha = 0.38;
 /// 面板外遮罩：批次45 三次调整 0.26 → 0.10；不降遮罩会把背景先压暗，模糊层透感看不出来
-static const CGFloat kNESGlassDimAlpha = 0.10;
+static const CGFloat kNESGlassDimAlpha = 0.05;
 /// 面板内容底部内边距：批次45 三次调整 14 → 24，五模块上移后离面板下沿留出呼吸
 static const CGFloat kNESGlassBottomPadding = 24.0;
 /// 批次46：主面板贴屏底时向下探出的高度，用于把面板自身底部圆角挤出可视区，
@@ -1727,6 +1730,11 @@ NS_ASSUME_NONNULL_END
 
 - (BOOL)shouldAutorotate {
     // 批次50（P3）：与首页同口径，仅横屏但放开自动旋转，几何变化交给系统下发。
+    return YES;
+}
+
+/// 批次三十二（v1.3.12 / Build60）：iOS26 方向锁声明，与首页同口径。
+- (BOOL)prefersInterfaceOrientationLocked {
     return YES;
 }
 

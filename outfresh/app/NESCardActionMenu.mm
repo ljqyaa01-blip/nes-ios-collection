@@ -161,7 +161,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
     _dimView = [[UIView alloc] initWithFrame:self.bounds];
-    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.18];
+    // 批次三十二：遮罩 0.18 → 0.10
+    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.10];
     _dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_dimView];
 
@@ -187,7 +188,7 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     _tint = [[UIView alloc] initWithFrame:CGRectZero];
     _tint.userInteractionEnabled = NO;
     // 批次三十一：胶囊玻璃叠色收到 0.14（统一区间 0.10~0.16）
-    _tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.055];
     [_glass.contentView addSubview:_tint];
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -208,7 +209,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
                  night:(CGFloat)night {
     BOOL dark = self.night;
 
-    self.dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(dark ? 0.14 : 0.12)];
+    // 批次三十二：遮罩 0.14/0.12 → 0.08/0.07
+    self.dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(dark ? 0.08 : 0.07)];
 
     if (@available(iOS 13.0, *)) {
         self.glass.effect = [UIBlurEffect effectWithStyle:(dark ? UIBlurEffectStyleSystemUltraThinMaterialDark
@@ -218,7 +220,7 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     }
 
     // 胶囊玻璃更通透：tint 压到极淡，只保证图标与副标题可读
-    self.tint.backgroundColor = [UIColor colorWithWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.12 : 0.14)];
+    self.tint.backgroundColor = [UIColor colorWithWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.05 : 0.058)];
 
     self.card.layer.borderWidth = 0.8;
     self.card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:(dark ? 0.20 : 0.46)].CGColor;

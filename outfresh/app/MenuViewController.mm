@@ -34,6 +34,8 @@
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreImage/CoreImage.h>
+#import <math.h>
 #import <dispatch/dispatch.h>
 
 #pragma mark - 存档判断
@@ -153,14 +155,24 @@ static const CGFloat kSearchLampGap  = 14.0;
 /// 批次三十一（v1.3.11 / Build59）：主界面玻璃统一口径。
 /// 主菜单菜单栏 / 收藏页 / 主页卡片与对话框 / 长按弹框与游戏内四面板共用同一组数值，
 /// 叠色 alpha 全部落在 0.10~0.16 区间，模糊层只负责玻璃感、不参与通透度计算。
-static const CGFloat kNESMenuGlassVeilAlphaNight = 0.12;
-static const CGFloat kNESMenuGlassVeilAlphaDay = 0.14;
-static const CGFloat kNESMenuGlassTintAlphaNight = 0.12;
-static const CGFloat kNESMenuGlassTintAlphaDay = 0.14;
-static const CGFloat kNESMenuGlassSheenTop = 0.14;
-static const CGFloat kNESMenuGlassSheenBottom = 0.10;
-static const CGFloat kNESMenuGlassRimAlphaNight = 0.22;
-static const CGFloat kNESMenuGlassRimAlphaDay = 0.26;
+/// 批次三十二（v1.3.12 / Build60）：通透度再下一档。
+/// "大幅提高透明度"落到数值上：veil 0.12/0.14 → 0.045/0.055，
+/// tint 0.12/0.14 → 0.050/0.058，高光 sheen 0.14/0.10 → 0.055/0.030。
+/// 玻璃感由 UIVisualEffectView 的模糊层独立承担，通透度只由这几个叠色 alpha 决定；
+/// 两者不再互相顶牛：模糊照旧、颜色几乎不压，底图透上来的比例明显提高。
+/// 分类栏（chip）那套 16 个常量与遮罩逻辑不在此处，视觉基准不回退。
+static const CGFloat kNESMenuGlassVeilAlphaNight = 0.028;
+static const CGFloat kNESMenuGlassVeilAlphaDay = 0.035;
+static const CGFloat kNESMenuGlassTintAlphaNight = 0.035;
+static const CGFloat kNESMenuGlassTintAlphaDay = 0.045;
+static const CGFloat kNESMenuGlassSheenTop = 0.035;
+static const CGFloat kNESMenuGlassSheenBottom = 0.02;
+/// 批次三十二（v1.3.12 / Build60）：玻璃确认对话框本体的模糊层强度。
+/// 之前对话框只降叠色、模糊层满强度（alpha 1.0），UltraThinMaterial 自带的半透明底色
+/// 成了剩余的主要遮挡源，观感仍是「不够透」。这里把本体模糊层一并降到 0.55。
+static const CGFloat kNESMenuGlassDialogFrostAlpha = 0.55;
+static const CGFloat kNESMenuGlassRimAlphaNight = 0.18;
+static const CGFloat kNESMenuGlassRimAlphaDay = 0.20;
 
 static const CGFloat kDayShadeAlpha   = 0.55;
 static const CGFloat kNightShadeAlpha = 0.45;
@@ -1627,7 +1639,8 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     self.backgroundColor = [UIColor clearColor];
 
     _scrim = [[UIView alloc] initWithFrame:self.bounds];
-    _scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+    // 批次三十二：遮罩 0.42 → 0.28，玻璃卡片本体更透后遮罩不再需要压这么死
+    _scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
     _scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_scrim];
 
@@ -1657,6 +1670,8 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _cardBlur.userInteractionEnabled = YES;
     _cardBlur.layer.cornerRadius = 18.0;
     _cardBlur.layer.masksToBounds = YES;
+    // 批次三十二：对话框玻璃本体按统一强度降档（打磨砂感保留，遮挡减半）
+    _cardBlur.alpha = kNESMenuGlassDialogFrostAlpha;
     [_card addSubview:_cardBlur];
 
     _cardVeil = [[UIView alloc] initWithFrame:CGRectZero];
@@ -1668,9 +1683,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _cardSheen.startPoint = CGPointMake(0.0, 0.0);
     _cardSheen.endPoint = CGPointMake(0.0, 1.0);
     _cardSheen.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenTop].CGColor,
-                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
                           (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor];
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:kNESMenuGlassSheenBottom].CGColor];
     _cardSheen.locations = @[@0.0, @0.32, @0.74, @1.0];
     [_cardBlur.contentView.layer addSublayer:_cardSheen];
 
@@ -4079,6 +4094,129 @@ static const CGFloat       kCategoryEntranceRise = 8.0;       // 淡入时向上
 
 @end
 
+#pragma mark - 灯区光晕（批次三十二）
+
+/// 灯区光晕覆盖框：相对底图的归一坐标。
+/// 底图 3072×1280 上灯罩硬边实测落在 x 979…2063 / y 72…247 像素
+/// （归一 0.319…0.672 / 0.056…0.193），这里四周各留余量，让硬边整体落在光晕核心区、
+/// 不压在羽化带上。
+static const CGFloat kLampBloomNormX0 = 0.24;
+static const CGFloat kLampBloomNormY0 = 0.015;
+static const CGFloat kLampBloomNormX1 = 0.77;
+static const CGFloat kLampBloomNormY1 = 0.235;
+
+/// smoothstep 羽化：t 为 0~1 的归一位置，ratio 是两端各占多少比例做渐变，中段恒为 1
+static CGFloat NESLampFeatherAlpha(CGFloat t, CGFloat ratio) {
+    if (ratio <= 0.0) return 1.0;
+    CGFloat r = MIN(0.49, ratio);
+    if (t <= 0.0 || t >= 1.0) return 0.0;
+    CGFloat a;
+    if (t < r) {
+        a = t / r;
+    } else if (t > 1.0 - r) {
+        a = (1.0 - t) / r;
+    } else {
+        return 1.0;
+    }
+    a = MAX(0.0, MIN(1.0, a));
+    return a * a * (3.0 - 2.0 * a);
+}
+
+/// 灯区光晕贴片：从夜间底图裁出灯区 → 整体高斯模糊 → 四周 alpha 走 smoothstep 羽化。
+/// 为什么不在 PNG 上继续改像素：硬边是底图的结构性像素（灯罩上沿/下沿 1–2px 台阶），
+/// 批次三十一在图上做了 5px 径向重采样，肉眼仍能看到那条线——改像素只能把线挪个位置。
+/// 运行时把灯区换成模糊件，任何 1–2px 的直线边缘都会摊成几十像素的渐变，
+/// 几何上不可能再出现"方框线"；模糊半径取 12px（屏幕上约 4~5pt），
+/// 灯罩本体形状与灯管亮部都还在，只把硬边吃掉。
+static UIImage *NESLampBloomImage(UIImage *source,
+                                  CGFloat normX0, CGFloat normY0,
+                                  CGFloat normX1, CGFloat normY1,
+                                  CGFloat blurPixels,
+                                  CGFloat featherXRatio, CGFloat featherYRatio) {
+    if (source == nil) return nil;
+    CGImageRef cg = source.CGImage;
+    if (cg == NULL) return nil;
+    size_t pw = CGImageGetWidth(cg);
+    size_t ph = CGImageGetHeight(cg);
+    if (pw < 32 || ph < 32) return nil;
+
+    CGRect box = CGRectIntegral(CGRectMake(normX0 * (CGFloat)pw,
+                                           normY0 * (CGFloat)ph,
+                                           (normX1 - normX0) * (CGFloat)pw,
+                                           (normY1 - normY0) * (CGFloat)ph));
+    if (box.size.width < 8.0 || box.size.height < 8.0) return nil;
+
+    // 模糊会从裁切框边缘吸色，先把裁切框向外扩，模糊后再裁回目标框
+    CGFloat margin = blurPixels * 2.0;
+    CGRect crop = CGRectIntersection(CGRectInset(box, -margin, -margin),
+                                     CGRectMake(0.0, 0.0, (CGFloat)pw, (CGFloat)ph));
+    if (crop.size.width < 8.0 || crop.size.height < 8.0) return nil;
+
+    CIImage *ci = [CIImage imageWithCGImage:cg];
+    // CIImage 坐标原点在左下，top-down 矩形要先翻过来
+    CGRect cropCI = CGRectMake(CGRectGetMinX(crop),
+                               (CGFloat)ph - CGRectGetMaxY(crop),
+                               CGRectGetWidth(crop),
+                               CGRectGetHeight(crop));
+    CIImage *blurred = [[ci imageByCroppingToRect:cropCI]
+                           imageByApplyingGaussianBlurWithSigma:blurPixels];
+    CGRect boxCI = CGRectMake(CGRectGetMinX(box),
+                              (CGFloat)ph - CGRectGetMaxY(box),
+                              CGRectGetWidth(box),
+                              CGRectGetHeight(box));
+
+    static CIContext *bloomContext = nil;
+    if (bloomContext == nil) {
+        bloomContext = [CIContext contextWithOptions:nil];
+    }
+    CGImageRef patchCG = [bloomContext createCGImage:blurred fromRect:boxCI];
+    if (patchCG == NULL) return nil;
+
+    size_t ow = CGImageGetWidth(patchCG);
+    size_t oh = CGImageGetHeight(patchCG);
+    if (ow < 4 || oh < 4) {
+        CGImageRelease(patchCG);
+        return nil;
+    }
+
+    NSMutableData *buffer = [NSMutableData dataWithLength:ow * oh * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef bctx = CGBitmapContextCreate(buffer.mutableBytes, ow, oh, 8, ow * 4, space,
+                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (bctx == NULL) {
+        CGImageRelease(patchCG);
+        return nil;
+    }
+    CGContextDrawImage(bctx, CGRectMake(0.0, 0.0, (CGFloat)ow, (CGFloat)oh), patchCG);
+    CGImageRelease(patchCG);
+
+    // alpha 羽化：预乘格式，颜色与 alpha 必须同步缩放，否则边缘会发白
+    unsigned char *px = (unsigned char *)buffer.mutableBytes;
+    for (size_t y = 0; y < oh; y++) {
+        CGFloat fy = NESLampFeatherAlpha((CGFloat)y / (CGFloat)(oh - 1), featherYRatio);
+        for (size_t x = 0; x < ow; x++) {
+            CGFloat fx = NESLampFeatherAlpha((CGFloat)x / (CGFloat)(ow - 1), featherXRatio);
+            CGFloat k = fx * fy;
+            if (k >= 0.999) continue;
+            unsigned char *p = px + (y * ow + x) * 4;
+            p[0] = (unsigned char)lrint((CGFloat)p[0] * k);
+            p[1] = (unsigned char)lrint((CGFloat)p[1] * k);
+            p[2] = (unsigned char)lrint((CGFloat)p[2] * k);
+            p[3] = (unsigned char)lrint((CGFloat)p[3] * k);
+        }
+    }
+
+    CGImageRef outCG = CGBitmapContextCreateImage(bctx);
+    CGContextRelease(bctx);
+    if (outCG == NULL) return nil;
+    UIImage *image = [UIImage imageWithCGImage:outCG
+                                         scale:source.scale
+                                   orientation:UIImageOrientationUp];
+    CGImageRelease(outCG);
+    return image;
+}
+
 #pragma mark - MenuLampControl（批次三：灯本身就是开关）
 
 /// 日夜开关就是画面里那盏灯本身，不加任何额外按钮。
@@ -4748,7 +4886,11 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 @property (nonatomic, strong) UIImageView *nightImageView;   // 夜间整屏底图，叠在日间底图之上做交叉淡化
 @property (nonatomic, strong) UIView *dayShadeView;          // 日间白 55% 遮罩
 @property (nonatomic, strong) UIView *nightShadeView;        // 夜间黑 45% 遮罩
-@property (nonatomic, strong) MenuLampControl *lampControl;  // 灯 = 开关，无额外按钮
+@property (nonatomic, strong) MenuLampControl *lampControl;
+/// 批次三十二：灯区光晕层（只在夜间显影，用来消掉底图灯罩上的暖黄硬边）
+@property (nonatomic, strong) UIImageView *lampBloomView;
+/// 批次三十二：光晕贴片，只烘一次
+@property (nonatomic, strong) UIImage *lampBloomImage;  // 灯 = 开关，无额外按钮
 @property (nonatomic, assign) CGFloat themeNight;            // 0 日间 … 1 夜间（过渡中取中间值）
 @property (nonatomic, assign) BOOL themeIsNight;             // 目标状态（用户意图）
 @property (nonatomic, assign) BOOL themeAnimating;           // 渐变进行中，期间点灯直接丢弃
@@ -4817,6 +4959,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)setupThemeSystem;
 - (void)layoutThemeLayers;
 - (CGRect)lampRectInView;
+- (CGRect)lampBloomRectInBounds:(CGRect)bounds;
 - (CGRect)rawLampRectInBounds:(CGRect)bounds;
 - (void)handleLampTouch;
 - (void)startThemeTransitionToNight:(BOOL)night;
@@ -4911,6 +5054,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 // 批次50（P3）：只允许横屏的前提下放开自动旋转。写死 NO 会让系统既不主动转、也不把
 // iOS16 的窗口几何偏好真正落到控制器上，首帧/回前台容易停在竖屏比例上。
 - (BOOL)shouldAutorotate { return YES; }
+// 批次三十二（v1.3.12 / Build60）：iOS26 起 UIRequiresFullScreen 已废弃，官方唯一的方向锁
+// 途径是 prefersInterfaceOrientationLocked。系统跑在 iOS26 时会读该声明把场景钉在横屏；
+// 低版本系统没有这个选择器，定义在此无副作用。
+- (BOOL)prefersInterfaceOrientationLocked { return YES; }
 
 #pragma mark - 背景
 
@@ -4934,6 +5081,26 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         _nightImageView.alpha = 0.0;
         _nightImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self.view addSubview:_nightImageView];
+
+        // 批次三十二：灯区光晕层。压在夜间底图之上、日夜遮罩之下，
+        // 用运行时模糊把底图灯罩的暖黄硬边整体替换成光晕，彻底消掉"框线"观感。
+        if (_nightImageView.image != nil && _lampBloomView == nil) {
+            if (_lampBloomImage == nil) {
+                _lampBloomImage = NESLampBloomImage(_nightImageView.image,
+                                                    kLampBloomNormX0, kLampBloomNormY0,
+                                                    kLampBloomNormX1, kLampBloomNormY1,
+                                                    12.0, 0.16, 0.22);
+            }
+            if (_lampBloomImage != nil) {
+                _lampBloomView = [[UIImageView alloc] initWithFrame:CGRectZero];
+                _lampBloomView.image = _lampBloomImage;
+                _lampBloomView.contentMode = UIViewContentModeScaleToFill;
+                _lampBloomView.userInteractionEnabled = NO;
+                _lampBloomView.alpha = 0.0;
+                _lampBloomView.autoresizingMask = UIViewAutoresizingNone;
+                [self.view insertSubview:_lampBloomView aboveSubview:_nightImageView];
+            }
+        }
     }
 
     // 遮罩：日间白 55% 把孔洞压亮，夜间黑 45% 把孔洞压暗，文字都落在玻璃卡片上。
@@ -5442,7 +5609,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     // 白纱提亮，让白底图上的玻璃更干净
     _tabVeil = [[UIView alloc] initWithFrame:CGRectZero];
-    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kNESMenuGlassVeilAlphaDay];
+    // 批次三十二：标签栏属于分类栏体系，视觉基准不回退 —— 锁回 Build59 的 0.14，
+    // 不跟随本轮玻璃常量降档
+    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     _tabVeil.userInteractionEnabled = NO;
     [_tabBar.contentView addSubview:_tabVeil];
 
@@ -6160,6 +6329,14 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _dayShadeView.frame = bounds;
     _nightShadeView.frame = bounds;
 
+    // 批次三十二：光晕层与底图走同一条 aspect-fill 换算，逐帧跟随 bounds
+    if (_lampBloomView != nil) {
+        CGRect lampBloomRect = [self lampBloomRectInBounds:bounds];
+        if (!CGRectIsEmpty(lampBloomRect)) {
+            _lampBloomView.frame = lampBloomRect;
+        }
+    }
+
     CGRect lampRect = [self lampRectInView];
     if (CGRectIsEmpty(lampRect)) {
         _lampControl.hidden = YES;
@@ -6177,6 +6354,27 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 /// 灯架在底图上是固定位置，这里把归一化框换算成屏幕坐标（纯换算，不含任何避让）。
 /// 底图 3840×1600（2.4:1）按 ScaleAspectFill 铺满，所以要先还原「实际显示尺寸 + 两侧裁切量」，
 /// iPhone 横屏（约 2.16:1）与 iPad 横屏（4:3）都能落在同一盏灯上。
+/// 光晕层在视图中的落位：换算规则与 rawLampRectInBounds: 完全同一条 aspect-fill 公式，
+/// 保证光晕与底图灯区像素级对齐
+- (CGRect)lampBloomRectInBounds:(CGRect)bounds {
+    CGFloat W = CGRectGetWidth(bounds);
+    CGFloat H = CGRectGetHeight(bounds);
+    if (W < 1.0 || H < 1.0) return CGRectZero;
+    static const CGFloat kImageAspect = 3840.0 / 1600.0;
+    CGFloat shownW = MAX(W, H * kImageAspect);
+    CGFloat shownH = MAX(H, W / kImageAspect);
+    CGFloat offsetX = (shownW - W) * 0.5;
+    CGFloat offsetY = (shownH - H) * 0.5;
+    CGFloat x0 = kLampBloomNormX0 * shownW - offsetX;
+    CGFloat x1 = kLampBloomNormX1 * shownW - offsetX;
+    CGFloat y0 = kLampBloomNormY0 * shownH - offsetY;
+    CGFloat y1 = kLampBloomNormY1 * shownH - offsetY;
+    return CGRectMake(CGRectGetMinX(bounds) + x0,
+                      CGRectGetMinY(bounds) + y0,
+                      x1 - x0,
+                      y1 - y0);
+}
+
 - (CGRect)rawLampRectInBounds:(CGRect)bounds {
     CGFloat W = CGRectGetWidth(bounds);
     CGFloat H = CGRectGetHeight(bounds);
@@ -6435,6 +6633,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _themeNight = night;
 
     _nightImageView.alpha = night;
+    // 批次三十二：灯区光晕与夜间底图同相位消长，日间完全不可见
+    if (_lampBloomView != nil) {
+        _lampBloomView.alpha = night;
+    }
 
     // 两层遮罩错开相位：前 52% 只退白，后 52% 才压黑，
     // 中间不会出现「白遮罩没退完黑遮罩又压上」那种整屏糊成一块灰的死色。

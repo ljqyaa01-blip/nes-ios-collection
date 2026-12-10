@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.3.11 / Build 59（批次三十一：iPad 竖屏/翻转根治 + 夜间灯区硬边羽化 + 全场景玻璃通透度统一 + 分类栏基准保持）
-# 批次三十一改动点：AppDelegate 场景化窗口不再提前 return（横屏几何兜底真正执行）+ Menu/Play 补 setNeedsUpdateOfSupportedInterfaceOrientations 与横屏几何申请；
-# menu_bg_night.png 灯区上下边界 11px 过渡重采样；Play/Menu/长按弹框玻璃叠色统一收到 0.10~0.16；分类栏常量与渐变遮罩逐字未改。
+# 版本：v1.3.12 / Build 60（批次三十二：iPad 方向错位根治 + 夜间灯区光晕化 + 对话框与游戏内菜单玻璃再通透）
+# 批次三十二改动点：AppDelegate 删除全部窗口几何改写（bounds/transform 归一即 Build59 画面相对设备偏 90° 的唯一来源），方向改为只申请不改造 + iOS26 prefersInterfaceOrientationLocked 锁横屏；
+# 夜间灯区改由运行时 CoreImage 模糊光晕层替代底图硬边（资源零改动）；Play/Menu/长按弹框玻璃叠色与磨砂层强度再下调；分类栏常量与渐变遮罩逐字未改。
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）

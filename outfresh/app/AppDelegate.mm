@@ -2,6 +2,22 @@
 //  AppDelegate.mm
 //  红白机合集
 //
+//  批次三十二（v1.3.12 / Build 60）：iPad 方向错位根治。
+//
+//  Build59 的病根不在"申请不够狠"，而在 verifyLandscapeGeometry 里对场景化窗口做了画布归一：
+//  它把 window.bounds 换成横屏画布、再给 window.transform 加 90° 旋转。可是场景化窗口
+//  （initWithWindowScene: 建的那个）的 bounds / transform 本来就归 UIKit 按场景方向管理，
+//  UIKit 转一次、我们又转一次，画面就相对设备偏 90° —— 设备横放看到竖屏画面、竖放看到横屏画面。
+//  更糟的是：归一那一下只在冷启动瞬间（系统还没把场景转成横屏、UIScreen.bounds 仍为竖屏）才进得去；
+//  写完之后窗口已是横屏宽高比，后续每次校验都在 width >= height 处 return，那个 transform
+//  再也没人清理，于是错位被永久钉死在窗口上，重开应用都恢复不了。
+//
+//  本批次的口径：方向只申请、只锁定，绝不改写窗口几何。横屏由四层保证：
+//    ① Info.plist 只声明 LandscapeLeft / LandscapeRight（+ UIRequiresFullScreen / UIDeviceFamily 1,2）；
+//    ② 控制器 supportedInterfaceOrientations 只返回 Landscape，首页放开 shouldAutorotate；
+//    ③ iOS16+ 用 UIWindowSceneGeometryPreferencesIOS 申请横屏几何；
+//    ④ iOS26+ 用 prefersInterfaceOrientationLocked 把方向钉住（UIRequiresFullScreen 已废弃）。
+//
 
 #import "AppDelegate.h"
 #import "MenuViewController.h"
@@ -9,26 +25,24 @@
 #import <dispatch/dispatch.h>
 
 @interface AppDelegate ()
-/// 批次三十一：场景窗口连续拿不到横屏几何的次数，达阈值才执行画布归一兜底
+/// 方向校验次数（仅用于日志，不再参与任何几何改写）
 @property (nonatomic, assign) NSInteger sceneGeometryMissCount;
 - (void)nudgeOrientationReevaluation;
 - (void)handleSceneGeometryStateChanged:(NSNotification *)note;
-/// 批次50（P3）：主动向系统申请一次横屏几何
 - (void)requestLandscapeGeometry;
-/// 批次51：校验窗口几何，仅在系统仍未给出横屏几何时做一次归一
 - (void)verifyLandscapeGeometry;
 - (void)scheduleLandscapeGeometryRetries;
+- (void)lockInterfaceOrientationIfPossible;
 @end
 
 @implementation AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    // 批次50（P3）：优先用窗口场景建窗口。[UIScreen mainScreen].bounds 在冷启动那一瞬
-    // 有可能仍是竖屏宽高比，直接拿它建窗口会让首页按竖向几何排一次版（这正是 iPad
-    // 进首页不横屏、灯架被第一行游戏卡压住的直接来源）。
+    (void)launchOptions;
+    // 批次50（P3）：能用场景就用场景建窗口；拿不到再退回 UIScreen.bounds 建框
     UIWindow *window = nil;
     if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        for (UIScene *scene in application.connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             UIWindowScene *ws = (UIWindowScene *)scene;
             if (ws.activationState != UISceneActivationStateForegroundActive &&
@@ -36,184 +50,162 @@
                 continue;
             }
             window = [[UIWindow alloc] initWithWindowScene:ws];
-            break;
+            if (window != nil) break;
         }
     }
     if (window == nil) {
         window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     }
 
-    // 批次51 修复「竖屏启动只显示半个横屏画面」：
-    // 批次50 在这里直接把窗口 frame 换成 (高, 宽) 来「交换长宽」，但此时窗口的
-    // 坐标空间还停在竖屏（例如 390x844），换成 844x390 等于让窗口比屏幕还宽，
-    // 系统随后仍按竖屏屏幕裁切这个窗口，于是手机上只能看到横屏画面的左半部分；
-    // 手拿横屏启动时首帧本来就是横屏几何、不触发交换，所以表现正常。
-    // 现在不再改写窗口尺寸：本 App 只支持横屏，系统会自己把窗口摆成横屏几何；
-    // 只有系统确实没转（下一轮 runloop 后 bounds 仍是高大于宽）时才归一，见
-    // verifyLandscapeGeometry —— 那条路径用「横屏画布 + 旋转铺满」而不是「加宽窗口」。
     self.window = window;
+    self.sceneGeometryMissCount = 0;
     self.window.backgroundColor = [UIColor blackColor];
     self.window.rootViewController = [[MenuViewController alloc] init];
     [self.window makeKeyAndVisible];
 
-    // iOS16+ 再向系统要一次横屏几何，兜底分屏、后台恢复等场景。
+    // 只申请方向：不碰 bounds / center / transform
     [self requestLandscapeGeometry];
-    // 批次三十：iPad 冷启动时 scene 往往还没激活，首次 requestGeometryUpdate 会被系统忽略，按节奏补几次
     [self scheduleLandscapeGeometryRetries];
-    // 批次三十一：scene 几何更新回调的等价点——场景激活与回前台后各补一次申请，
-    // 覆盖「冷启动 requestGeometryUpdate 被系统忽略」与「后台回来停在竖屏」两种情形。
-    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    [nc addObserver:self selector:@selector(handleSceneGeometryStateChanged:)
-               name:UISceneDidActivateNotification object:nil];
-    [nc addObserver:self selector:@selector(handleSceneGeometryStateChanged:)
-               name:UISceneWillEnterForegroundNotification object:nil];
 
-    // 系统的方向变换发生在 didFinishLaunching 之后，下一轮 runloop 再校验一次，
-    // 避免「首帧几何归一」与系统的旋转互相打架。
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (@available(iOS 13.0, *)) {
+        [nc addObserver:self selector:@selector(handleSceneGeometryStateChanged:)
+                   name:UISceneDidActivateNotification object:nil];
+        [nc addObserver:self selector:@selector(handleSceneGeometryStateChanged:)
+                   name:UISceneWillEnterForegroundNotification object:nil];
+    }
+
+    // 方向变换在 finishLaunching 之后才由系统落定，下一轮 runloop 再校验一次
     __weak AppDelegate *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         [weakSelf verifyLandscapeGeometry];
     });
-
     return YES;
 }
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
-    // 回到前台后重新确认一次：分屏 / 从后台唤醒 / 外接显示切换都可能带回竖屏几何
+    (void)application;
     [self requestLandscapeGeometry];
-    [self verifyLandscapeGeometry];
     [self scheduleLandscapeGeometryRetries];
 }
 
-/// 批次51：窗口几何守护。本 App 只支持横屏，窗口必须是横屏几何（宽 >= 高）。
-/// - 系统已经给出横屏几何：什么都不做，绝不覆盖系统自己的旋转；
-/// - 系统仍是竖屏几何：把窗口当作横屏画布绕中心旋转 90° 铺满屏幕，
-///   使排版永远跑在横屏几何上，屏幕上看到的是完整画面（旋转放置），
-///   而不是「窗口比屏幕宽、只露出前半部分」。
-/// 批次三十：iPad 首次启动常见「停在竖屏」——窗口场景刚建好时还不在前台，
-/// requestGeometryUpdateWithPreferences 会被系统直接忽略（iPad 会按设备姿态给竖屏）。
-/// 这里在首帧之后分几次重试，保证一进首页就是横屏几何；对 iPhone 无副作用（横屏本来就唯一支持）。
+/// 冷启动 / 回前台后补几次校验：覆盖 requestGeometryUpdate 在启动早期被系统忽略、
+/// 以及后台停成竖屏两种情形。
 - (void)scheduleLandscapeGeometryRetries {
-    const CGFloat delays[] = {0.10, 0.40, 1.00, 2.00};
-    NSInteger count = (NSInteger)(sizeof(delays) / sizeof(delays[0]));
-    for (NSInteger i = 0; i < count; i++) {
-        __weak AppDelegate *weakSelf = self;
+    static const double delays[] = {0.15, 0.45, 1.00};
+    __weak AppDelegate *weakSelf = self;
+    for (int i = 0; i < 3; i++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            AppDelegate *strongSelf = weakSelf;
-            if (strongSelf == nil) return;
-            [strongSelf requestLandscapeGeometry];
-            [strongSelf verifyLandscapeGeometry];
+            [weakSelf verifyLandscapeGeometry];
         });
     }
 }
 
+/// 方向守卫（批次三十二重写）：申请一次横屏几何 + 催系统重读方向声明 + 能锁就锁。
+/// 绝不改 self.window.bounds / center / transform —— 这是 Build59 错位的唯一来源。
 - (void)verifyLandscapeGeometry {
     UIWindow *window = self.window;
     if (window == nil) return;
 
-    // 场景化窗口（iOS13+ 命中窗口场景创建的那条分支）几何由系统按场景下发，
-    // 手工改它的 bounds / transform 会被系统覆盖，这类情况只走 requestLandscapeGeometry，
-    // 不在这里动几何——本方法只兜底「非场景化窗口」拿不到横屏几何的情形。
-    // 批次三十一（v1.3.11 / Build59）根因修复：这里原本是
-    //     if (window.windowScene != nil) return;
-    // iPad 的窗口必定挂在 windowScene 上（iOS13+），这一行让下面的横屏归一
-    // 在 iPad 上从未执行过——这就是「iPad 停在竖屏、且随设备姿态翻转」的根因。
-    // 现在改为：先推动系统重评估方向并补发横屏几何申请；连续 3 次仍拿不到横屏几何，
-    // 才真正执行下面的画布归一兜底（前两次给系统自己的旋转留时间，避免与系统打架）。
-    BOOL sceneBacked = NO;
+    [self requestLandscapeGeometry];
+    [self nudgeOrientationReevaluation];
+    [self lockInterfaceOrientationIfPossible];
+    self.sceneGeometryMissCount += 1;
+
     if (@available(iOS 13.0, *)) {
-        sceneBacked = (window.windowScene != nil);
-    }
-    if (sceneBacked) {
-        [self nudgeOrientationReevaluation];
-        [self requestLandscapeGeometry];
-        self.sceneGeometryMissCount += 1;
-        if (self.sceneGeometryMissCount < 3) {
-            return;
+        UIWindowScene *scene = window.windowScene;
+        if (scene != nil) {
+            CGSize winSize = window.bounds.size;
+            UIViewController *top = window.rootViewController;
+            while (top.presentedViewController != nil) {
+                top = top.presentedViewController;
+            }
+            NSLog(@"[NES] 方向校验 #%ld：窗口 %.0fx%.0f，场景方向 %ld，栈顶 %@",
+                  (long)self.sceneGeometryMissCount,
+                  winSize.width, winSize.height,
+                  (long)scene.interfaceOrientation,
+                  NSStringFromClass([top class]));
         }
     }
-
-    CGSize size = window.bounds.size;
-    if (size.width <= 0.0 || size.height <= 0.0) return;
-    // 已是横屏几何：系统已经转过，保持原样
-    if (size.width >= size.height) return;
-
-    CGSize screen = [UIScreen mainScreen].bounds.size;
-    if (screen.width <= 0.0 || screen.height <= 0.0) return;
-    CGSize canvas = (screen.width >= screen.height) ? screen : CGSizeMake(screen.height, screen.width);
-
-    window.transform = CGAffineTransformIdentity;
-    window.bounds = CGRectMake(0.0, 0.0, canvas.width, canvas.height);
-    window.center = CGPointMake(screen.width * 0.5, screen.height * 0.5);
-    if (screen.height > screen.width) {
-        // 竖屏屏幕：横屏画布绕中心转 90°，视觉占满整块屏幕
-        window.transform = CGAffineTransformMakeRotation((CGFloat)M_PI_2);
-    }
-
-    [window.rootViewController.view setNeedsLayout];
-    NSLog(@"[NES] 窗口几何归一为横屏画布 %.0fx%.0f（屏幕 %.0fx%.0f）",
-          canvas.width, canvas.height, screen.width, screen.height);
 }
 
-/// 批次50（P3）：iOS16 起窗口几何由系统按场景偏好下发，主动申请一次横屏，
-/// 避免冷启动/回到前台后停在竖屏比例上。低版本系统上这里什么都不做。
+/// 对外统一入口（AppDelegate.h 已声明）：主界面 / 游戏页在 viewDidAppear、游戏页 present 前后调用。
+/// 批次三十二起只做三件事——申请横屏几何、催系统重读方向声明、能锁就锁；
+/// 不再改写 window.bounds / center / transform（Build59 的 90° 错位正是这么来的）。
+- (void)ensureLandscapeOrientation {
+    UIWindow *window = self.window;
+    if (window == nil) return;
+    [self requestLandscapeGeometry];
+    [self nudgeOrientationReevaluation];
+    [self lockInterfaceOrientationIfPossible];
+}
+
+/// iOS16+：向系统申请横屏几何。这是"请求"不是"命令"，系统可拒绝；
+/// 真正保证横屏的是 plist 声明 + 控制器方向声明 + iOS26 的方向锁。
 - (void)requestLandscapeGeometry {
     if (@available(iOS 16.0, *)) {
         UIWindowScene *scene = self.window.windowScene;
         if (scene == nil) return;
-        UIWindowSceneGeometryPreferencesIOS *prefs =
-            [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
-        [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError *error) {
+        UIWindowSceneGeometryPreferencesIOS *preferences =
+            [[UIWindowSceneGeometryPreferencesIOS alloc]
+                initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+        [scene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError *error) {
             NSLog(@"[NES] 横屏几何申请未生效: %@", error.localizedDescription);
         }];
     }
 }
 
-/// 批次三十一：让系统重新评估一次「这个窗口该用哪个方向」。
-/// iOS16 起 setNeedsUpdateOfSupportedInterfaceOrientations 是控制器方向声明唯一生效路径，
-/// 全工程此前 0 处调用，方向声明改完系统也不会重新读取。
+/// iOS16+：setNeedsUpdateOfSupportedInterfaceOrientations 是控制器方向声明唯一生效路径
 - (void)nudgeOrientationReevaluation {
-    UIViewController *root = self.window.rootViewController;
-    if (root == nil) return;
-    UIViewController *top = root;
+    UIViewController *top = self.window.rootViewController;
+    if (top == nil) return;
     while (top.presentedViewController != nil) {
         top = top.presentedViewController;
     }
     if (@available(iOS 16.0, *)) {
         [top setNeedsUpdateOfSupportedInterfaceOrientations];
-        if (top != root) {
-            [root setNeedsUpdateOfSupportedInterfaceOrientations];
-        }
     } else {
         [UIViewController attemptRotationToDeviceOrientation];
     }
 }
 
-/// 批次三十一：主界面 / 游戏页统一入口
-- (void)ensureLandscapeOrientation {
-    [self requestLandscapeGeometry];
-    [self nudgeOrientationReevaluation];
-    [self verifyLandscapeGeometry];
+/// 方向锁：iOS26 起 UIRequiresFullScreen 已废弃，官方唯一途径是
+/// UIViewController.prefersInterfaceOrientationLocked（首页与游戏页都已声明返回 YES）。
+/// 这里催控制器重读一次该声明；老系统没有这个选择器，respondsToSelector 会挡掉。
+- (void)lockInterfaceOrientationIfPossible {
+    SEL refreshSelector = NSSelectorFromString(@"setNeedsUpdateOfPrefersInterfaceOrientationLocked");
+    if (refreshSelector == NULL) return;
+    UIViewController *top = self.window.rootViewController;
+    if (top == nil) return;
+    while (top.presentedViewController != nil) {
+        top = top.presentedViewController;
+    }
+    if ([top respondsToSelector:refreshSelector]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [top performSelector:refreshSelector];
+#pragma clang diagnostic pop
+    }
 }
 
-/// 批次三十一：scene 激活 / 回前台后补一次横屏几何申请
 - (void)handleSceneGeometryStateChanged:(NSNotification *)note {
     (void)note;
-    [self ensureLandscapeOrientation];
+    [self requestLandscapeGeometry];
+    [self nudgeOrientationReevaluation];
     __weak AppDelegate *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        AppDelegate *strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-        [strongSelf requestLandscapeGeometry];
-        [strongSelf verifyLandscapeGeometry];
-        [strongSelf.window.rootViewController.view setNeedsLayout];
+        [weakSelf verifyLandscapeGeometry];
+        UIViewController *root = weakSelf.window.rootViewController;
+        [root.view setNeedsLayout];
     });
 }
 
 - (UIInterfaceOrientationMask)application:(UIApplication *)application
   supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    (void)application;
+    (void)window;
     return UIInterfaceOrientationMaskLandscape;
 }
 
