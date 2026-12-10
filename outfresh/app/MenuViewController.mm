@@ -152,19 +152,12 @@ static const CGFloat kSearchLampGap  = 14.0;
 static const CGFloat kDayShadeAlpha   = 0.55;
 static const CGFloat kNightShadeAlpha = 0.45;
 
-// ===== 批次三十三：竖屏灯架完整化 + 夜间灯区光晕（资源零改动）=====
+// ===== 批次三十三：竖屏灯架完整化（资源零改动）=====
 // 底图是 2.4:1，竖屏画布（iPad 竖屏约 3:4）按 ScaleAspectFill 会以「高度铺满」为基准，
 // 结果底图被横向放大到屏宽的 2.3 倍，灯架左端与右端直接落在屏幕外。
 // 这里给竖屏换一套映射：先把底图缩到「整盏灯横向放得下」，再顶对齐呈现，
 // 下方空出来的区域由 _backgroundView2 的底色与白/黑遮罩兜住（与横屏同色系，不露缝）。
 static const CGFloat kLampFitMarginRatio = 0.94;   // 竖屏时整盏灯最多占屏宽的比例
-// 灯罩上下沿在底图上有 1~2px 的像素硬边，夜间近全黑时会被读成「黄框线」。
-// 用运行时高斯模糊 + 双向羽化生成一张光晕图盖上去，只亮一盏灯的周边，png 一个字不动。
-static const CGFloat kLampBloomNormX0 = 0.16;
-static const CGFloat kLampBloomNormX1 = 0.84;
-static const CGFloat kLampBloomNormY0 = 0.010;
-static const CGFloat kLampBloomNormY1 = 0.300;
-static const CGFloat kLampBloomAlphaMax = 0.95;
 
 // 批次五：液态玻璃折射（路线 B 最小验证）。只给「搜索胶囊」与「标签栏药丸」两处做，
 // 灯不做。位移没用离线 PNG 贴图：控件尺寸随布局变（批次四的灯架避让会让胶囊下移、
@@ -1337,24 +1330,25 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _arrows.alpha = contentAlpha;
     _arrows.hidden = (_style != NESGlassActionStyleArrows);
 
-    // 批次三十三：玻璃减半（0.10 → 0.05，0.035 → 0.018），叠层后有效遮挡回到 0.15 上下
-    _veil.backgroundColor = night ? [UIColor colorWithWhite:0.06 alpha:0.05]
-                                  : [UIColor colorWithWhite:1.0 alpha:0.018];
+    // 批次三十四：磨砂玻璃回归 —— 取 1.3.10 原值的 0.6 倍（0.10 → 0.06，0.035 → 0.021），
+    // 霜层拉满保留真实磨砂模糊，叠层后有效遮挡落在 0.35–0.45
+    _veil.backgroundColor = night ? [UIColor colorWithWhite:0.06 alpha:0.06]
+                                  : [UIColor colorWithWhite:1.0 alpha:0.021];
 
     _sheen.colors = night
-        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.11].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.01].CGColor,
+        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.132].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.012].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.035].CGColor]
-        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.17].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.015].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.042].CGColor]
+        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.204].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.018].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor];
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor];
     _sheen.locations = @[@0.0, @0.32, @0.74, @1.0];
 
-    // 批次三十三：描边同步减半（0.30 → 0.15，0.34 → 0.17）
-    _rim.strokeColor = night ? [UIColor colorWithWhite:1.0 alpha:0.15].CGColor
-                             : [UIColor colorWithWhite:0.34 alpha:0.17].CGColor;
+    // 批次三十四：描边取原值 0.6 倍（0.30 → 0.18，0.34 → 0.204）
+    _rim.strokeColor = night ? [UIColor colorWithWhite:1.0 alpha:0.18].CGColor
+                             : [UIColor colorWithWhite:0.34 alpha:0.204].CGColor;
     _rim.lineWidth = 1.0;
     _rim.fillColor = [UIColor clearColor].CGColor;
 
@@ -1503,22 +1497,22 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     [_blur.contentView addSubview:_confirmButton];
 
     BOOL nightOn = (_nightT >= 0.5);
-    // 批次三十三：玻璃减半（0.14 → 0.07，0.04 → 0.02）
-    _veil.backgroundColor = nightOn ? [UIColor colorWithWhite:0.04 alpha:0.07]
-                                    : [UIColor colorWithWhite:1.0 alpha:0.02];
+    // 批次三十四：取原值 0.6 倍（0.14 → 0.084，0.04 → 0.024）
+    _veil.backgroundColor = nightOn ? [UIColor colorWithWhite:0.04 alpha:0.084]
+                                    : [UIColor colorWithWhite:1.0 alpha:0.024];
     _sheen.colors = nightOn
-        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.01].CGColor,
+        ? @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.012].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor]
-        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.015].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.036].CGColor]
+        : @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.192].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.018].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.045].CGColor];
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.054].CGColor];
     _sheen.locations = @[@0.0, @0.32, @0.74, @1.0];
-    // 批次三十三：描边同步减半（0.28 → 0.14，0.30 → 0.15）
-    _rim.strokeColor = nightOn ? [UIColor colorWithWhite:1.0 alpha:0.14].CGColor
-                               : [UIColor colorWithWhite:0.34 alpha:0.15].CGColor;
+    // 批次三十四：描边取原值 0.6 倍（0.28 → 0.168，0.30 → 0.18）
+    _rim.strokeColor = nightOn ? [UIColor colorWithWhite:1.0 alpha:0.168].CGColor
+                               : [UIColor colorWithWhite:0.34 alpha:0.18].CGColor;
 
     _countLabel.textColor = nightOn ? [UIColor colorWithWhite:0.97 alpha:0.95] : MenuDeepRed();
     [_cancelButton setTitleColor:(nightOn ? [UIColor colorWithWhite:0.97 alpha:0.95] : MenuDeepRed())
@@ -1637,8 +1631,8 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     self.backgroundColor = [UIColor clearColor];
 
     _scrim = [[UIView alloc] initWithFrame:self.bounds];
-    // 批次三十三：遮罩减半（0.42 → 0.21），弹框背后不再整片压死
-    _scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.21];
+    // 批次三十四：遮罩取原值 0.6 倍（0.42 → 0.25），弹框背后成幕但不压死
+    _scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.25];
     _scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_scrim];
 
@@ -1666,31 +1660,31 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     // 注意：取消/确认按钮挂在 _cardBlur.contentView 上，若此处禁用交互会导致整块卡片
     // （含按钮）不参与 hitTest，表现为弹窗可见但点击无响应，故必须保持为 YES。
     _cardBlur.userInteractionEnabled = YES;
-    // 批次三十三：卡片霜层 1.00 → 0.12（叠加后卡片有效遮挡落到 0.20 上下，文字靠暗影撑清晰度）
-    _cardBlur.alpha = 0.09;   // 批次三十三：霜层 1.00 → 0.09，叠层后 0.20 以内
+    // 批次三十四：卡片霜层回到近满强度（0.88）保留真实磨砂模糊，叠色按 0.6 倍，有效遮挡落在 0.35–0.45
+    _cardBlur.alpha = 0.88;
     _cardBlur.layer.cornerRadius = 18.0;
     _cardBlur.layer.masksToBounds = YES;
     [_card addSubview:_cardBlur];
 
     _cardVeil = [[UIView alloc] initWithFrame:CGRectZero];
-    _cardVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.02];
+    _cardVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.024];
     _cardVeil.userInteractionEnabled = NO;
     [_cardBlur.contentView addSubview:_cardVeil];
 
     _cardSheen = [CAGradientLayer layer];
     _cardSheen.startPoint = CGPointMake(0.0, 0.0);
     _cardSheen.endPoint = CGPointMake(0.0, 1.0);
-    _cardSheen.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
-                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.015].CGColor,
+    _cardSheen.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.018].CGColor,
                           (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.04].CGColor];
+                          (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.048].CGColor];
     _cardSheen.locations = @[@0.0, @0.32, @0.74, @1.0];
     [_cardBlur.contentView.layer addSublayer:_cardSheen];
 
     _cardRim = [CAShapeLayer layer];
     _cardRim.fillColor = [UIColor clearColor].CGColor;
-    // 批次三十三：描边同步减半（0.34 → 0.17）
-    _cardRim.strokeColor = [UIColor colorWithWhite:0.34 alpha:0.17].CGColor;
+    // 批次三十四：描边取原值 0.6 倍（0.34 → 0.204）
+    _cardRim.strokeColor = [UIColor colorWithWhite:0.34 alpha:0.204].CGColor;
     _cardRim.lineWidth = 1.0;
     [_cardBlur.contentView.layer addSublayer:_cardRim];
 
@@ -4862,14 +4856,6 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
 @end
 
-#pragma mark - 批次三十三：灯区光晕视图
-
-@interface MenuViewController ()
-@property (nonatomic, strong) UIImageView *lampBloomView;
-@property (nonatomic, strong) UIImage *lampBloomImage;
-@property (nonatomic, strong) UIImage *lampBloomSourceImage;
-@property (nonatomic, assign) CGSize lampBloomPixelSize;
-@end
 
 @implementation MenuViewController
 
@@ -4985,14 +4971,6 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _nightShadeView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_nightShadeView];
 
-    // 批次三十三：夜间灯区光晕层。盖在两张遮罩之上、所有内容之下，
-    // 白天 alpha 恒为 0，夜间跟随主题值淡入，只负责把灯罩硬边糊掉。
-    _lampBloomView = [[UIImageView alloc] initWithFrame:CGRectZero];
-    _lampBloomView.contentMode = UIViewContentModeScaleToFill;
-    _lampBloomView.clipsToBounds = YES;
-    _lampBloomView.userInteractionEnabled = NO;
-    _lampBloomView.alpha = 0.0;
-    [self.view addSubview:_lampBloomView];
 }
 
 /// 主题专用底图读取：先查 asset catalog，再查 bundle 根目录（png / jpg 双口径，
@@ -5486,8 +5464,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     // 白纱提亮，让白底图上的玻璃更干净
     _tabVeil = [[UIView alloc] initWithFrame:CGRectZero];
-    // 批次三十三：标签栏白纱 0.16 → 0.08
-    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    // 批次三十四：标签栏白纱 0.16 → 0.096（原值 0.6 倍）
+    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.096];
     _tabVeil.userInteractionEnabled = NO;
     [_tabBar.contentView addSubview:_tabVeil];
 
@@ -6200,7 +6178,6 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _nightImageView.frame = themeImageRect;
     _dayShadeView.frame = bounds;
     _nightShadeView.frame = bounds;
-    [self layoutLampBloomLayerInImageRect:themeImageRect];
 
     CGRect lampRect = [self lampRectInView];
     if (CGRectIsEmpty(lampRect)) {
@@ -6216,136 +6193,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     }
 }
 
-/// 批次三十三：把「灯区归一化框」换算到屏幕，并在尺寸变化时重新烘焙光晕图。
-/// 光晕只在上半屏展开，下沿拉长做渐变，避免出现方块边。
-- (void)layoutLampBloomLayerInImageRect:(CGRect)imageRect {
-    if (!_lampBloomView) return;
-    if (CGRectIsEmpty(imageRect) || CGRectGetWidth(imageRect) < 16.0) {
-        _lampBloomView.hidden = YES;
-        return;
-    }
 
-    CGRect bloomRect = CGRectMake(CGRectGetMinX(imageRect) + kLampBloomNormX0 * CGRectGetWidth(imageRect),
-                                  CGRectGetMinY(imageRect) + kLampBloomNormY0 * CGRectGetHeight(imageRect),
-                                  (kLampBloomNormX1 - kLampBloomNormX0) * CGRectGetWidth(imageRect),
-                                  (kLampBloomNormY1 - kLampBloomNormY0) * CGRectGetHeight(imageRect));
-    _lampBloomView.frame = bloomRect;
 
-    UIImage *night = [self glassNightImage];
-    if (!night || !night.CGImage) {
-        _lampBloomView.hidden = YES;
-        return;
-    }
-    _lampBloomView.hidden = NO;
-
-    CGFloat scale = night.scale > 0.0 ? night.scale : 1.0;
-    CGRect px = CGRectIntegral(CGRectMake(kLampBloomNormX0 * night.size.width * scale,
-                                          kLampBloomNormY0 * night.size.height * scale,
-                                          (kLampBloomNormX1 - kLampBloomNormX0) * night.size.width * scale,
-                                          (kLampBloomNormY1 - kLampBloomNormY0) * night.size.height * scale));
-
-    if (_lampBloomSourceImage != night || !CGSizeEqualToSize(_lampBloomPixelSize, px.size)) {
-        _lampBloomImage = [self lampBloomImageFromImage:night pixelRect:px];
-        _lampBloomSourceImage = night;
-        _lampBloomPixelSize = px.size;
-        _lampBloomView.image = _lampBloomImage;
-    }
-}
-
-/// 从夜间底图裁出灯区 → 高斯模糊 → 横纵双向羽化。
-/// 目的只有一个：把灯罩上下沿的 1~2px 亮度突变抹成柔光，底图文件本身不改。
-- (UIImage *)lampBloomImageFromImage:(UIImage *)src pixelRect:(CGRect)pixelRect {
-    if (!src || !src.CGImage || CGRectIsEmpty(pixelRect)) return nil;
-
-    CGRect imageBounds = CGRectMake(0.0, 0.0, CGImageGetWidth(src.CGImage), CGImageGetHeight(src.CGImage));
-    CGRect safe = CGRectIntersection(CGRectIntegral(pixelRect), imageBounds);
-    if (CGRectIsEmpty(safe) || safe.size.width < 8.0 || safe.size.height < 8.0) return nil;
-
-    CGImageRef crop = CGImageCreateWithImageInRect(src.CGImage, safe);
-    if (!crop) return nil;
-
-    CIImage *ci = [CIImage imageWithCGImage:crop];
-    CGImageRelease(crop);
-    if (!ci) return nil;
-
-    CGFloat sigma = MAX(6.0, CGRectGetWidth(safe) / 90.0);
-    CIImage *blurred = ci;
-    if ([CIFilter class]) {
-        CIFilter *blur = [CIFilter filterWithName:@"CIGaussianBlur"];
-        if (blur) {
-            [blur setValue:ci forKey:kCIInputImageKey];
-            [blur setValue:@(sigma) forKey:kCIInputRadiusKey];
-            if (blur.outputImage) blurred = blur.outputImage;
-        }
-    }
-    // 模糊会把边缘往外扩，裁回原尺寸，避免四周多出一圈半透明
-    blurred = [blurred imageByCroppingToRect:CGRectMake(0.0, 0.0, CGRectGetWidth(safe), CGRectGetHeight(safe))];
-
-    static CIContext *ciContext = nil;
-    if (!ciContext) ciContext = [CIContext contextWithOptions:nil];
-    CGImageRef blurredCG = [ciContext createCGImage:blurred
-                                           fromRect:CGRectMake(0.0, 0.0, CGRectGetWidth(safe), CGRectGetHeight(safe))];
-    if (!blurredCG) return nil;
-
-    size_t w = CGImageGetWidth(blurredCG);
-    size_t h = CGImageGetHeight(blurredCG);
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, cs,
-                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(cs);
-    if (!ctx) {
-        CGImageRelease(blurredCG);
-        return nil;
-    }
-    CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, (CGFloat)w, (CGFloat)h), blurredCG);
-    CGImageRelease(blurredCG);
-
-    // 横向羽化：左右各留一段渐变，灯罩两端不留直边
-    [self featherBitmapContext:ctx vertical:NO alphas:@[@0.0, @1.0, @1.0, @0.0]
-                     locations:@[@0.0, @0.22, @0.78, @1.0]];
-    // 纵向羽化：上沿略收、下沿拉长，让灯光顺着墙面散开（位图 y 轴向上，先底后顶）
-    [self featherBitmapContext:ctx vertical:YES alphas:@[@0.0, @0.55, @1.0, @0.50]
-                     locations:@[@0.0, @0.38, @0.70, @1.0]];
-
-    CGImageRef masked = CGBitmapContextCreateImage(ctx);
-    CGContextRelease(ctx);
-    if (!masked) return nil;
-    UIImage *result = [UIImage imageWithCGImage:masked scale:1.0 orientation:UIImageOrientationUp];
-    CGImageRelease(masked);
-    return result;
-}
-
-/// 用线性渐变按 destinationIn 叠一次 alpha 蒙版
-- (void)featherBitmapContext:(CGContextRef)ctx
-                    vertical:(BOOL)vertical
-                      alphas:(NSArray<NSNumber *> *)alphas
-                   locations:(NSArray<NSNumber *> *)locations {
-    NSUInteger n = MIN(MIN(alphas.count, locations.count), (NSUInteger)8);
-    if (n < 2) return;
-
-    CGFloat locs[8];
-    CGFloat comps[32];
-    for (NSUInteger i = 0; i < n; i++) {
-        locs[i] = locations[i].doubleValue;
-        comps[i * 4 + 0] = 0.0;
-        comps[i * 4 + 1] = 0.0;
-        comps[i * 4 + 2] = 0.0;
-        comps[i * 4 + 3] = alphas[i].doubleValue;
-    }
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGGradientRef gradient = CGGradientCreateWithColorComponents(cs, comps, locs, n);
-    CGColorSpaceRelease(cs);
-    if (!gradient) return;
-
-    CGFloat w = (CGFloat)CGBitmapContextGetWidth(ctx);
-    CGFloat h = (CGFloat)CGBitmapContextGetHeight(ctx);
-    CGPoint start = CGPointMake(0.0, 0.0);
-    CGPoint end = vertical ? CGPointMake(0.0, h) : CGPointMake(w, 0.0);
-    CGContextSetBlendMode(ctx, kCGBlendModeDestinationIn);
-    CGContextDrawLinearGradient(ctx, gradient, start, end, 0);
-    CGContextSetBlendMode(ctx, kCGBlendModeNormal);
-    CGGradientRelease(gradient);
-}
 
 /// 批次三十三：底图映射。横屏沿用 1.3.10 的 ScaleAspectFill 等价换算（两侧裁切），
 /// 竖屏改用「灯架完整优先」——先把整盏灯收进屏宽 94%，再顶对齐铺开，底部空出的部分
@@ -6654,8 +6503,6 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     nightPhase = nightPhase * nightPhase * (3.0 - 2.0 * nightPhase);
     _dayShadeView.alpha = kDayShadeAlpha * dayPhase;
     _nightShadeView.alpha = kNightShadeAlpha * nightPhase;
-    // 批次三十三：光晕只在夜间出场，白天恒 0，不给日间留任何白雾
-    _lampBloomView.alpha = kLampBloomAlphaMax * nightPhase;
 
     [self applyChromeThemeNight:night];
     [self syncThemeMaterialsIfNeeded];
@@ -6707,8 +6554,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _searchField.tintColor = MenuThemeSubInk(night);
 
     _tabVeil.backgroundColor =
-        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.08],
-                      [UIColor colorWithWhite:1.0 alpha:0.025], night);
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.096],
+                      [UIColor colorWithWhite:1.0 alpha:0.03], night);
     _tabBarHost.layer.shadowOpacity = (float)(0.14 + 0.12 * night);
 
     for (MenuTabItem *item in _tabItems) {

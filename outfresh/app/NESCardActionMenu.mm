@@ -161,8 +161,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
     _dimView = [[UIView alloc] initWithFrame:self.bounds];
-    // 批次三十三：0.18 → 0.09
-    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.09];
+    // 批次三十四：0.18 → 0.11（原值 0.6 倍）
+    _dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.11];
     _dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_dimView];
 
@@ -182,15 +182,15 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     _glass = [[UIVisualEffectView alloc] initWithFrame:CGRectZero];
     _glass.layer.cornerRadius = kNESMenuCorner;
     _glass.layer.masksToBounds = YES;
-    // 批次三十三：玻璃层由 1.00 收到 0.34，卡面不再是一块实心磨砂
-    _glass.alpha = 0.34;
+    // 批次三十四：霜层回到近满强度，保留真实磨砂模糊
+    _glass.alpha = 0.88;
     [_card addSubview:_glass];
 
     // 极淡 tint：保证毛玻璃通透的同时，文字仍然可读
     _tint = [[UIView alloc] initWithFrame:CGRectZero];
     _tint.userInteractionEnabled = NO;
-    // 批次三十三：0.10 → 0.05
-    _tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    // 批次三十四：0.10 → 0.06（原值 0.6 倍）
+    _tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     [_glass.contentView addSubview:_tint];
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -216,8 +216,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
                  night:(CGFloat)night {
     BOOL dark = self.night;
 
-    // 批次三十三：夜 0.26→0.13、昼 0.12→0.06
-    self.dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(dark ? 0.13 : 0.06)];
+    // 批次三十四：取原值 0.6 倍（夜 0.26→0.156、昼 0.12→0.072）
+    self.dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(dark ? 0.156 : 0.072)];
 
     if (@available(iOS 13.0, *)) {
         self.glass.effect = [UIBlurEffect effectWithStyle:(dark ? UIBlurEffectStyleSystemUltraThinMaterialDark
@@ -227,8 +227,8 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     }
 
     // 胶囊玻璃更通透：tint 压到极淡，只保证图标与副标题可读
-    // 批次三十三：0.06/0.05 → 0.03/0.025
-    self.tint.backgroundColor = [UIColor colorWithWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.03 : 0.025)];
+    // 批次三十四：取原值 0.6 倍（夜 0.06→0.036、昼 0.05→0.03）
+    self.tint.backgroundColor = [UIColor colorWithWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.036 : 0.03)];
 
     self.card.layer.borderWidth = 0.8;
     self.card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:(dark ? 0.20 : 0.46)].CGColor;

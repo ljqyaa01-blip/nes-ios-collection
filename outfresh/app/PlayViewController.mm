@@ -429,16 +429,15 @@ static const CGFloat kNESGlassCornerRadius = 20.0;
 /// 渐变填充 alpha 只留提亮（夜 0.58 / 日 0.52 → 0.15），不再压成深灰实心
 /// 批次50（P2）：口径改为「菜单面板纯实心」——填充 alpha 0.15 → 1.0，与快进/静音等锚点键
 /// 一样完全不透明；模糊层 alpha 归 0，不再从游戏画面取色，菜单里的文字/控件始终清晰。
-/// 批次三十三：以 1.3.10（0.26 / 0.32 / 1.00 / 0.10）为基准等比减半。
-/// 旧值的「实心」主因是霜层 1.00，一叠上去有效遮挡恒等于 1.0，填充再低也透不出来；
-/// 现在霜层 0.32 + 填充 0.13/0.16 + 外遮罩 0.05，叠层后有效遮挡落在 0.42~0.46，
-/// 游戏画面能隐约透过面板，同时磨砂质感与文字清晰度都保住。
-static const CGFloat kNESGlassFillAlphaNight = 0.05;
-static const CGFloat kNESGlassFillAlphaDay = 0.07;
-/// 主面板磨砂层透明度（1.3.10 原值 1.00 → 0.32）
-static const CGFloat kNESGlassFrostAlpha = 0.16;
-/// 面板外遮罩（1.3.10 原值 0.10 → 0.05）
-static const CGFloat kNESGlassDimAlpha = 0.02;
+/// 批次三十四：磨砂玻璃回归——霜层从 0.32 拉回 0.88 保留真实磨砂模糊，
+/// 填充/叠色/外遮罩按 1.3.10 原值的 0.6 倍取值（填充 0.18/0.15，叠色 0.19/0.17，外遮罩 0.06），
+/// 叠层后有效遮挡落在 0.35~0.45：既透又保留玻璃厚度感，文字靠暗影撑清晰度。
+static const CGFloat kNESGlassFillAlphaNight = 0.15;
+static const CGFloat kNESGlassFillAlphaDay = 0.18;
+/// 主面板磨砂层透明度（1.3.10 原值 1.00 → 0.88，接近满强度）
+static const CGFloat kNESGlassFrostAlpha = 0.88;
+/// 面板外遮罩（1.3.10 原值 0.10 → 0.06）
+static const CGFloat kNESGlassDimAlpha = 0.06;
 /// 面板内容底部内边距：批次45 三次调整 14 → 24，五模块上移后离面板下沿留出呼吸
 static const CGFloat kNESGlassBottomPadding = 24.0;
 /// 批次46：主面板贴屏底时向下探出的高度，用于把面板自身底部圆角挤出可视区，
@@ -3549,12 +3548,11 @@ NS_ASSUME_NONNULL_END
     CGFloat baseAlpha = 0.0;
     if (base) [base getWhite:NULL alpha:&baseAlpha];
     BOOL hasSolidBase = (baseAlpha >= 0.90);
-    // 批次三十三：叠色 0.34/0.30 → 0.17/0.15（减半）。
-    // 原来是「实心底面板把 tint 设透明、全靠满强度模糊层撑住」，现在模糊层只有 0.32，
-    // 这类面板改叠一层 0.12 的暗纱，白字对比度不至于掉下来。
-    tint.backgroundColor = hasSolidBase ? [UIColor colorWithWhite:0.0 alpha:0.09]
-                                        : (day ? [UIColor colorWithWhite:0.96 alpha:0.10]
-                                               : [UIColor colorWithWhite:0.12 alpha:0.085]);
+    // 批次三十四：叠色取 1.3.10 原值（0.34/0.30）的 0.6 倍 → 0.19/0.17。
+    // 实心底面板本身不透明，额外叠一层 0.13 的暗纱压住白字对比度。
+    tint.backgroundColor = hasSolidBase ? [UIColor colorWithWhite:0.0 alpha:0.13]
+                                        : (day ? [UIColor colorWithWhite:0.96 alpha:0.19]
+                                               : [UIColor colorWithWhite:0.12 alpha:0.17]);
     tint.userInteractionEnabled = NO;
     tint.tag = 9873;
     tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
