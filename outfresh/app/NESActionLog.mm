@@ -19,6 +19,12 @@ static NSString *const kNESLogDirectoryName = @"logs";
 static NSString *const kNESActionLogName    = @"action.log";
 static NSString *const kNESCrashLogName     = @"crash.log";
 
+/// 批次三十八：操作流水文件行数上限。超过后自动砍掉最旧的行，只保留最近的 5000 行，
+/// 避免长期使用把 action.log 顶到几十兆、导出与查看都变慢。
+static const NSInteger kNESActionLogMaxLines = 5000;
+/// 当前 action.log 的行数缓存；-1 表示还没统计过（进程内第一次写日志时统计一次）
+static NSInteger gNESActionLogLineCount = -1;
+
 /// 异常处理器实现放在文件末尾，这里先声明，供 installCrashHandler 注册使用
 static void NESLogUncaughtExceptionHandler(NSException *exception);
 
@@ -169,8 +175,69 @@ static void NESLogSignalHandler(int sig) {
 + (NSString *)clockTextFromDate:(NSDate *)date {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    // 批次三十八：加毫秒，方便看清「置顶 → 重排 → 点开游戏」这类连续动作的先后顺序
+    fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS";
     return [fmt stringFromDate:(date ?: [NSDate date])];
+}
+
+/// 统计文件里的换行数（即行数），只用于判断要不要截断
++ (NSInteger)lineCountOfFileAtPath:(NSString *)path {
+    if (path.length == 0) return 0;
+    NSError *readError = nil;
+    NSString *text = [NSString stringWithContentsOfFile:path
+                                               encoding:NSUTF8StringEncoding
+                                                  error:&readError];
+    if (text.length == 0) return 0;
+    NSInteger count = 0;
+    NSUInteger len = text.length;
+    unichar *buffer = (unichar *)malloc(sizeof(unichar) * len);
+    if (!buffer) return 0;
+    [text getCharacters:buffer range:NSMakeRange(0, len)];
+    for (NSUInteger i = 0; i < len; i++) {
+        if (buffer[i] == '\n') count++;
+    }
+    free(buffer);
+    return count;
+}
+
+/// 批次三十八：超过 5000 行就地截断，只留最后 4999 行（写完当前这行正好 5000 行）
++ (void)trimActionLogIfNeededAtPath:(NSString *)path {
+    if (path.length == 0) return;
+    @try {
+        if (gNESActionLogLineCount < 0) {
+            gNESActionLogLineCount = [NESActionLog lineCountOfFileAtPath:path];
+        }
+        gNESActionLogLineCount += 1;   // 刚追加的那一行
+        if (gNESActionLogLineCount <= kNESActionLogMaxLines) return;
+
+        NSString *text = [NSString stringWithContentsOfFile:path
+                                                   encoding:NSUTF8StringEncoding
+                                                      error:NULL];
+        if (text.length == 0) {
+            gNESActionLogLineCount = 0;
+            return;
+        }
+
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+            [lines addObject:line];
+        }];
+        if (lines.count == 0) {
+            gNESActionLogLineCount = 0;
+            return;
+        }
+
+        NSInteger keep = kNESActionLogMaxLines - 1;
+        if ((NSInteger)lines.count > keep) {
+            [lines removeObjectsInRange:NSMakeRange(0, lines.count - (NSUInteger)keep)];
+        }
+        NSString *trimmed = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+        [trimmed writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        gNESActionLogLineCount = (NSInteger)lines.count;
+    } @catch (NSException *exception) {
+        // 截断失败不影响写日志本身，下次再试
+        gNESActionLogLineCount = -1;
+    }
 }
 
 #pragma mark - 写入
@@ -185,20 +252,28 @@ static void NESLogSignalHandler(int sig) {
     NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length == 0) return;
 
+    BOOL isActionLog = [fileName isEqualToString:kNESActionLogName];
+
     NSFileManager *fm = [NSFileManager defaultManager];
     @try {
         if (![fm fileExistsAtPath:path]) {
             [data writeToFile:path atomically:YES];
+            if (isActionLog) gNESActionLogLineCount = 1;
             return;
         }
         NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
         if (!handle) {
             [data writeToFile:path atomically:YES];
+            if (isActionLog) gNESActionLogLineCount = -1;
             return;
         }
         [handle seekToEndOfFile];
         [handle writeData:data];
         [handle closeFile];
+        // 批次三十八：写完就地判断要不要截断到 5000 行
+        if (isActionLog) {
+            [NESActionLog trimActionLogIfNeededAtPath:path];
+        }
     } @catch (NSException *exception) {
         // 静默降级：日志不是关键路径
     }
@@ -319,7 +394,10 @@ static void NESLogSignalHandler(int sig) {
 
     [text appendString:@"\n【字段说明】\n"];
     [text appendString:@"操作流水每行格式：时间 | 动作 | 游戏ID | 游戏名 | 备注\n"];
-    [text appendString:@"备注段仅「删除」等动作会有，写明本次清掉了多少份存档。\n"];
+    [text appendString:@"时间精确到毫秒，形如 2026-12-11 15:04:05.123。\n"];
+    [text appendString:@"动作类型：收藏 / 取消收藏 / 置顶 / 取消置顶 / 删除 / 启动游戏 / 导出日志。\n"];
+    [text appendString:@"备注段：删除写明清掉多少份存档，启动游戏写明从哪个页面进入。\n"];
+    [text appendString:@"操作流水最多保留最近 5000 行，超出后自动丢弃最旧的行。\n"];
     [text appendString:@"系统直接杀进程、OOM、断电这类来不及执行代码的终止，无法留下记录。\n"];
 
     NSError *writeError = nil;
