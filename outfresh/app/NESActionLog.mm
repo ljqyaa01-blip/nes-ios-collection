@@ -1,0 +1,295 @@
+//
+//  NESActionLog.mm
+//  红白机合集 - 操作流水日志实现（批次三十六）
+//
+
+#import "NESActionLog.h"
+
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <time.h>
+
+static NSString *const kNESLogDirectoryName = @"logs";
+static NSString *const kNESActionLogName    = @"action.log";
+static NSString *const kNESCrashLogName     = @"crash.log";
+
+/// 异常处理器实现放在文件末尾，这里先声明，供 installCrashHandler 注册使用
+static void NESLogUncaughtExceptionHandler(NSException *exception);
+
+/// 串行队列：所有追加写都排在同一队列，避免多线程同时写同一文件交错
+static dispatch_queue_t NESLogQueue(void) {
+    static dispatch_queue_t queue = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.txapp.nes.actionlog", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+static NSString *NESLogDocumentsDirectory(void) {
+    NSArray *list = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    return list.firstObject ?: @"";
+}
+
+/// 异常退出也可能在文件系统初始化前触发，这里只用 C 里做过安全检查的调用。
+/// path 由调用方拼好（NSString/UTF8 指针在 handler 里取有时不安全），所以预先缓存。
+static char gCrashLogPath[PATH_MAX];
+
+static void NESLogWriteRaw(const char *path, const char *text) {
+    if (!path || !text) return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    size_t len = strlen(text);
+    ssize_t written = 0;
+    while (written < (ssize_t)len) {
+        ssize_t step = write(fd, text + written, len - (size_t)written);
+        if (step <= 0) break;
+        written += step;
+    }
+    close(fd);
+}
+
+static void NESLogSignalHandler(int sig) {
+    const char *name = "SIGNAL";
+    switch (sig) {
+        case SIGABRT: name = "SIGABRT"; break;
+        case SIGILL:  name = "SIGILL";  break;
+        case SIGSEGV: name = "SIGSEGV"; break;
+        case SIGFPE:  name = "SIGFPE";  break;
+        case SIGBUS:  name = "SIGBUS";  break;
+        case SIGPIPE: name = "SIGPIPE"; break;
+        case SIGTRAP: name = "SIGTRAP"; break;
+        default: break;
+    }
+
+    char buffer[512];
+    time_t now = time(NULL);
+    struct tm tmValue;
+    struct tm *tmPtr = localtime_r(&now, &tmValue);
+    char clockText[32] = "0000-00-00 00:00:00";
+    if (tmPtr) {
+        snprintf(clockText, sizeof(clockText), "%04d-%02d-%02d %02d:%02d:%02d",
+                 tmValue.tm_year + 1900, tmValue.tm_mon + 1, tmValue.tm_mday,
+                 tmValue.tm_hour, tmValue.tm_min, tmValue.tm_sec);
+    }
+    snprintf(buffer, sizeof(buffer), "%s | 异常退出 | 信号 %s(%d)\n", clockText, name, sig);
+
+    if (gCrashLogPath[0] != '\0') {
+        NESLogWriteRaw(gCrashLogPath, buffer);
+    }
+
+    // 恢复默认处理并重新抛出，保持系统原有的崩溃行为
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+@interface NESActionLog ()
+@property (nonatomic, assign) BOOL crashHandlerInstalled;
+@end
+
+@implementation NESActionLog
+
++ (instancetype)shared {
+    static NESActionLog *shared = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        shared = [[NESActionLog alloc] init];
+    });
+    return shared;
+}
+
+#pragma mark - 路径
+
++ (NSString *)logDirectoryPath {
+    NSString *docs = NESLogDocumentsDirectory();
+    if (docs.length == 0) return @"";
+    return [docs stringByAppendingPathComponent:kNESLogDirectoryName];
+}
+
++ (NSString *)actionLogPath {
+    NSString *dir = [self logDirectoryPath];
+    if (dir.length == 0) return @"";
+    return [dir stringByAppendingPathComponent:kNESActionLogName];
+}
+
++ (NSString *)crashLogPath {
+    NSString *dir = [self logDirectoryPath];
+    if (dir.length == 0) return @"";
+    return [dir stringByAppendingPathComponent:kNESCrashLogName];
+}
+
+/// 目录不存在就建，失败返回 NO（日志失败绝不影响主流程）
++ (BOOL)ensureLogDirectory {
+    NSString *dir = [self logDirectoryPath];
+    if (dir.length == 0) return NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if ([fm fileExistsAtPath:dir isDirectory:&isDir]) return isDir;
+    return [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+}
+
++ (NSString *)clockTextFromDate:(NSDate *)date {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    return [fmt stringFromDate:(date ?: [NSDate date])];
+}
+
+#pragma mark - 写入
+
+/// 追加一行到指定日志文件；整段包在 @try 里，磁盘满 / 权限异常一律吞掉
++ (void)appendLine:(NSString *)line toFile:(NSString *)fileName {
+    if (line.length == 0 || fileName.length == 0) return;
+    if (![self ensureLogDirectory]) return;
+
+    NSString *dir = [self logDirectoryPath];
+    NSString *path = [dir stringByAppendingPathComponent:fileName];
+    NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length == 0) return;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    @try {
+        if (![fm fileExistsAtPath:path]) {
+            [data writeToFile:path atomically:YES];
+            return;
+        }
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!handle) {
+            [data writeToFile:path atomically:YES];
+            return;
+        }
+        [handle seekToEndOfFile];
+        [handle writeData:data];
+        [handle closeFile];
+    } @catch (NSException *exception) {
+        // 静默降级：日志不是关键路径
+    }
+}
+
++ (void)logAction:(NSString *)action identifier:(NSString *)identifier title:(NSString *)title {
+    NSString *actionText = ([action isKindOfClass:[NSString class]] && action.length > 0) ? action : @"未知动作";
+    NSString *idText = ([identifier isKindOfClass:[NSString class]] && identifier.length > 0) ? identifier : @"-";
+    NSString *titleText = ([title isKindOfClass:[NSString class]] && title.length > 0) ? title : @"-";
+
+    dispatch_async(NESLogQueue(), ^{
+        NSString *line = [NSString stringWithFormat:@"%@ | %@ | %@ | %@",
+                          [NESActionLog clockTextFromDate:[NSDate date]],
+                          actionText, idText, titleText];
+        [NESActionLog appendLine:line toFile:kNESActionLogName];
+    });
+}
+
+#pragma mark - 异常退出
+
++ (void)installCrashHandler {
+    NESActionLog *log = [self shared];
+    if (log.crashHandlerInstalled) return;
+    log.crashHandlerInstalled = YES;
+
+    [self ensureLogDirectory];
+
+    // 预先缓存 UTF8 路径，信号处理里不再触碰 Objective-C 对象
+    NSString *crashPath = [self crashLogPath];
+    if (crashPath.length > 0) {
+        const char *utf8 = [crashPath fileSystemRepresentation];
+        if (utf8) {
+            strncpy(gCrashLogPath, utf8, sizeof(gCrashLogPath) - 1);
+            gCrashLogPath[sizeof(gCrashLogPath) - 1] = '\0';
+        }
+    }
+
+    NSSetUncaughtExceptionHandler(&NESLogUncaughtExceptionHandler);
+
+    int signals[] = { SIGABRT, SIGILL, SIGSEGV, SIGFPE, SIGBUS, SIGPIPE, SIGTRAP };
+    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+        signal(signals[i], NESLogSignalHandler);
+    }
+}
+
+#pragma mark - 导出
+
++ (NSString *)exportLogToDocuments {
+    NSString *docs = NESLogDocumentsDirectory();
+    if (docs.length == 0) return nil;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [self ensureLogDirectory];
+
+    NSDate *now = [NSDate date];
+    NSDateFormatter *nameFmt = [[NSDateFormatter alloc] init];
+    nameFmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    nameFmt.dateFormat = @"yyyyMMdd_HHmmss";
+    NSString *fileName = [NSString stringWithFormat:@"NES日志_%@.txt", [nameFmt stringFromDate:now]];
+    NSString *outPath = [docs stringByAppendingPathComponent:fileName];
+
+    NSMutableString *text = [NSMutableString string];
+    [text appendString:@"红白机合集 · 操作日志\n"];
+    [text appendFormat:@"导出时间：%@\n", [self clockTextFromDate:now]];
+
+    NSString *version = ([[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"]) ?: @"-";
+    NSString *build = ([[NSBundle mainBundle] infoDictionary][@"CFBundleVersion"]) ?: @"-";
+    [text appendFormat:@"版本：%@ (Build %@)\n", version, build];
+    [text appendString:@"================================\n\n"];
+
+    [text appendString:@"【操作流水】\n"];
+    NSString *actionPath = [self actionLogPath];
+    NSString *actionText = (actionPath.length > 0 && [fm fileExistsAtPath:actionPath])
+        ? [NSString stringWithContentsOfFile:actionPath encoding:NSUTF8StringEncoding error:NULL]
+        : nil;
+    if (actionText.length > 0) {
+        [text appendString:actionText];
+        if (![actionText hasSuffix:@"\n"]) [text appendString:@"\n"];
+    } else {
+        [text appendString:@"（暂无操作记录）\n"];
+    }
+
+    [text appendString:@"\n【异常记录】\n"];
+    NSString *crashPath = [self crashLogPath];
+    NSString *crashText = (crashPath.length > 0 && [fm fileExistsAtPath:crashPath])
+        ? [NSString stringWithContentsOfFile:crashPath encoding:NSUTF8StringEncoding error:NULL]
+        : nil;
+    if (crashText.length > 0) {
+        [text appendString:crashText];
+        if (![crashText hasSuffix:@"\n"]) [text appendString:@"\n"];
+    } else {
+        [text appendString:@"（暂无异常记录）\n"];
+    }
+
+    NSError *writeError = nil;
+    BOOL ok = [text writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:&writeError];
+    if (!ok) {
+        return nil;
+    }
+
+    // 导出动作本身也留一条流水，方便追溯导出过几次
+    [self logAction:@"导出日志" identifier:nil title:fileName];
+    return outPath;
+}
+
+@end
+
+/// 未捕获异常：记录异常名、原因与调用栈顶部若干帧，随后交回系统默认处理
+static void NESLogUncaughtExceptionHandler(NSException *exception) {
+    @try {
+        NSString *name = exception.name ?: @"未知异常";
+        NSString *reason = exception.reason ?: @"";
+        NSArray<NSString *> *symbols = exception.callStackSymbols ?: @[];
+
+        NSMutableString *line = [NSMutableString string];
+        [line appendFormat:@"%@ | 异常退出 | %@ | %@", [NESActionLog clockTextFromDate:[NSDate date]], name, reason];
+        if (symbols.count > 0) {
+            NSUInteger limit = MIN(symbols.count, (NSUInteger)12);
+            for (NSUInteger i = 0; i < limit; i++) {
+                [line appendFormat:@"\n    %@", symbols[i]];
+            }
+        }
+        [NESActionLog appendLine:line toFile:kNESCrashLogName];
+    } @catch (NSException *inner) {
+        // 异常处理器本身绝不能再抛
+    }
+}

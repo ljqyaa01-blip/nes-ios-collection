@@ -5,6 +5,7 @@
 
 #import "AppDelegate.h"
 #import "MenuViewController.h"
+#import "NESActionLog.h"
 #import <math.h>
 
 @interface AppDelegate ()
@@ -18,6 +19,9 @@
 @implementation AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    // 批次三十六：异常退出也要进日志，注册越早越好，先于任何 UI 搭建
+    [NESActionLog installCrashHandler];
+
     // 批次50（P3）：优先用窗口场景建窗口。[UIScreen mainScreen].bounds 在冷启动那一瞬
     // 有可能仍是竖屏宽高比，直接拿它建窗口会让首页按竖向几何排一次版（这正是 iPad
     // 进首页不横屏、灯架被第一行游戏卡压住的直接来源）。

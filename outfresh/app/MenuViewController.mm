@@ -29,6 +29,7 @@
 #import "NESSearchIndex.h"
 #import "NESGameArchiveStore.h"
 #import "NESCardActionMenu.h"
+#import "NESActionLog.h"
 #import "AudioOut.h"
 
 #import <math.h>
@@ -1579,9 +1580,18 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
                 night:(CGFloat)night
         confirmTitle:(NSString *)confirmTitle
             onConfirm:(void (^)(void))onConfirm;
+/// 批次三十六：note 下排再多一行小字说明（如「删除后游戏从包体直接移除」）
++ (void)presentInView:(UIView *)host
+                title:(NSString *)title
+                 note:(NSString *)note
+                 hint:(NSString *)hint
+                night:(CGFloat)night
+        confirmTitle:(NSString *)confirmTitle
+            onConfirm:(void (^)(void))onConfirm;
 + (void)dismissAllFromView:(UIView *)host animated:(BOOL)animated;
 - (void)buildWithTitle:(NSString *)title
                   note:(NSString *)note
+                  hint:(NSString *)hint
           confirmTitle:(NSString *)confirmTitle;
 @end
 
@@ -1594,6 +1604,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     CAShapeLayer *_cardRim;
     UILabel *_titleLabel;
     UILabel *_noteLabel;
+    UILabel *_hintLabel;
     UIButton *_cancelButton;
     UIButton *_confirmButton;
     void (^_onConfirm)(void);
@@ -1606,10 +1617,26 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
                 night:(CGFloat)night
         confirmTitle:(NSString *)confirmTitle
             onConfirm:(void (^)(void))onConfirm {
+    [self presentInView:host
+                  title:title
+                   note:note
+                   hint:nil
+                  night:night
+           confirmTitle:confirmTitle
+              onConfirm:onConfirm];
+}
+
++ (void)presentInView:(UIView *)host
+                title:(NSString *)title
+                 note:(NSString *)note
+                 hint:(NSString *)hint
+                night:(CGFloat)night
+        confirmTitle:(NSString *)confirmTitle
+            onConfirm:(void (^)(void))onConfirm {
     if (!host) return;
     NESGlassConfirmView *view = [[NESGlassConfirmView alloc] initWithFrame:host.bounds];
     view->_nightT = MAX(0.0, MIN(1.0, night));
-    [view buildWithTitle:title note:note confirmTitle:confirmTitle];
+    [view buildWithTitle:title note:note hint:hint confirmTitle:confirmTitle];
     view->_onConfirm = [onConfirm copy];
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [host addSubview:view];
@@ -1627,6 +1654,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
 
 - (void)buildWithTitle:(NSString *)title
                   note:(NSString *)note
+                  hint:(NSString *)hint
           confirmTitle:(NSString *)confirmTitle {
     self.backgroundColor = [UIColor clearColor];
 
@@ -1714,6 +1742,23 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _noteLabel.textColor = [cardInk colorWithAlphaComponent:0.62];
     [_cardBlur.contentView addSubview:_noteLabel];
 
+    // 批次三十六：可选的下排小字（删除确认用来写明「从包体直接移除」）
+    NSString *hintText = ([hint isKindOfClass:[NSString class]] ? hint : nil);
+    if (hintText.length > 0) {
+        _hintLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _hintLabel.text = hintText;
+        _hintLabel.textAlignment = NSTextAlignmentCenter;
+        _hintLabel.numberOfLines = 1;
+        _hintLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightRegular];
+        _hintLabel.textColor = [cardInk colorWithAlphaComponent:0.46];
+        _hintLabel.layer.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.70].CGColor;
+        _hintLabel.layer.shadowOffset = CGSizeZero;
+        _hintLabel.layer.shadowRadius = 1.2;
+        _hintLabel.layer.shadowOpacity = 1.0;
+        _hintLabel.layer.masksToBounds = NO;
+        [_cardBlur.contentView addSubview:_hintLabel];
+    }
+
     _cancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_cancelButton setTitle:@"取消" forState:UIControlStateNormal];
     _cancelButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
@@ -1787,7 +1832,8 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _scrim.frame = self.bounds;
 
     CGFloat cardW = MIN(300.0, MAX(240.0, W - 84.0));
-    CGFloat cardH = 176.0;
+    // 批次三十六：带小字说明时卡片加高 22pt，避免 hint 压到按钮
+    CGFloat cardH = (_hintLabel ? 198.0 : 176.0);
     _card.frame = CGRectMake(round((W - cardW) * 0.5), round((H - cardH) * 0.5), cardW, cardH);
 
     _cardBlur.frame = _card.bounds;
@@ -1799,6 +1845,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
 
     _titleLabel.frame = CGRectMake(18.0, 26.0, cardW - 36.0, 22.0);
     _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, 30.0);
+    if (_hintLabel) {
+        _hintLabel.frame = CGRectMake(18.0, 84.0, cardW - 36.0, 16.0);
+    }
 
     CGFloat btnH = 38.0;
     CGFloat gap = 10.0;
@@ -3269,6 +3318,328 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
 @end
 
+#pragma mark - NESSettingsRowView（批次三十六：设置页的一行）
+
+@interface NESSettingsRowView : UIView
+@property (nonatomic, copy) void (^onTap)(void);
+- (instancetype)initWithIcon:(UIImage *)icon
+                   dayIcon:(UIImage *)dayIcon
+                      title:(NSString *)title
+                   subtitle:(NSString *)subtitle
+                   tappable:(BOOL)tappable;
+- (void)applyThemeNight:(CGFloat)night;
+@end
+
+@implementation NESSettingsRowView {
+    UIView *_card;
+    UIImageView *_iconView;
+    UILabel *_titleLabel;
+    UILabel *_subtitleLabel;
+    UILabel *_chevronLabel;
+    UIImage *_nightIcon;
+    UIImage *_dayIcon;
+    CGFloat _themeNight;
+    BOOL _tappable;
+    BOOL _pressed;
+}
+
+- (instancetype)initWithIcon:(UIImage *)icon
+                     dayIcon:(UIImage *)dayIcon
+                       title:(NSString *)title
+                    subtitle:(NSString *)subtitle
+                    tappable:(BOOL)tappable {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+
+    _nightIcon = icon;
+    _dayIcon = (dayIcon ? dayIcon : icon);
+    _tappable = tappable;
+
+    _card = [[UIView alloc] initWithFrame:CGRectZero];
+    _card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.62];
+    _card.layer.cornerRadius = 14.0;
+    _card.layer.borderWidth = 1.0;
+    _card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
+    _card.layer.shadowColor = [UIColor blackColor].CGColor;
+    _card.layer.shadowOpacity = 0.10;
+    _card.layer.shadowRadius = 10.0;
+    _card.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+    _card.userInteractionEnabled = NO;
+    [self addSubview:_card];
+
+    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.image = _dayIcon;
+    [_card addSubview:_iconView];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = title;
+    _titleLabel.textAlignment = NSTextAlignmentLeft;
+    _titleLabel.textColor = [UIColor colorWithWhite:0.16 alpha:0.94];
+    _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    [_card addSubview:_titleLabel];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _subtitleLabel.text = subtitle;
+    _subtitleLabel.textAlignment = NSTextAlignmentLeft;
+    _subtitleLabel.textColor = [UIColor colorWithWhite:0.18 alpha:0.50];
+    _subtitleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
+    _subtitleLabel.hidden = (subtitle.length == 0);
+    [_card addSubview:_subtitleLabel];
+
+    _chevronLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _chevronLabel.text = @"›";
+    _chevronLabel.textAlignment = NSTextAlignmentCenter;
+    _chevronLabel.textColor = [UIColor colorWithWhite:0.18 alpha:0.34];
+    _chevronLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightSemibold];
+    _chevronLabel.hidden = !_tappable;
+    [_card addSubview:_chevronLabel];
+
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    _card.frame = self.bounds;
+    _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds
+                                                        cornerRadius:_card.layer.cornerRadius].CGPath;
+
+    CGFloat iconBox = 30.0;
+    CGFloat padX = 16.0;
+    _iconView.frame = CGRectMake(padX, floor((H - iconBox) * 0.5), iconBox, iconBox);
+
+    CGFloat textX = padX + iconBox + 12.0;
+    CGFloat textW = W - textX - (_tappable ? 32.0 : 14.0);
+    if (textW < 40.0) textW = 40.0;
+
+    if (_subtitleLabel.hidden) {
+        _titleLabel.frame = CGRectMake(textX, 0.0, textW, H);
+    } else {
+        _titleLabel.frame = CGRectMake(textX, floor(H * 0.5) - 19.0, textW, 20.0);
+        _subtitleLabel.frame = CGRectMake(textX, floor(H * 0.5) + 2.0, textW, 15.0);
+    }
+    _chevronLabel.frame = CGRectMake(W - 28.0, 0.0, 18.0, H);
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tappable) return;
+    _pressed = YES;
+    [UIView animateWithDuration:0.10 animations:^{
+        self->_card.transform = CGAffineTransformMakeScale(0.985, 0.985);
+        self->_card.alpha = 0.82;
+    }];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tappable) return;
+    BOOL wasPressed = _pressed;
+    _pressed = NO;
+    [UIView animateWithDuration:0.16 animations:^{
+        self->_card.transform = CGAffineTransformIdentity;
+        self->_card.alpha = 1.0;
+    }];
+
+    UITouch *touch = touches.anyObject;
+    CGPoint p = [touch locationInView:self];
+    if (!wasPressed || !CGRectContainsPoint(self.bounds, p)) return;
+    if (self.onTap) self.onTap();
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tappable) return;
+    _pressed = NO;
+    [UIView animateWithDuration:0.16 animations:^{
+        self->_card.transform = CGAffineTransformIdentity;
+        self->_card.alpha = 1.0;
+    }];
+}
+
+- (void)applyThemeNight:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+
+    _card.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.62],
+                                           [UIColor colorWithWhite:0.09 alpha:0.46], night);
+    _card.layer.borderColor =
+        MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.85],
+                      [UIColor colorWithWhite:1.0 alpha:0.20], night).CGColor;
+    _card.layer.shadowOpacity = 0.10 + 0.18 * night;
+
+    _iconView.image = (night >= 0.35 ? _nightIcon : _dayIcon);
+
+    _titleLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.16 alpha:0.94],
+                                          [UIColor colorWithWhite:0.96 alpha:0.94], night);
+    _subtitleLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.18 alpha:0.50],
+                                             [UIColor colorWithWhite:0.90 alpha:0.62], night);
+    _chevronLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.18 alpha:0.34],
+                                            [UIColor colorWithWhite:0.92 alpha:0.48], night);
+}
+
+@end
+
+#pragma mark - NESSettingsPageView（批次三十六：设置页，左右两栏各竖排）
+
+@interface NESSettingsPageView : UIView
+@property (nonatomic, copy) void (^onExportLog)(void);
+- (void)applyThemeNight:(CGFloat)night;
+@end
+
+@implementation NESSettingsPageView {
+    UILabel *_titleLabel;
+    UILabel *_leftGroupLabel;
+    UILabel *_rightGroupLabel;
+    UIView *_leftColumn;
+    UIView *_rightColumn;
+    NSMutableArray<UIView *> *_leftItems;
+    NSMutableArray<UIView *> *_rightItems;
+    NESSettingsRowView *_exportRow;
+    CGFloat _themeNight;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor clearColor];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = @"设置";
+    _titleLabel.textAlignment = NSTextAlignmentLeft;
+    _titleLabel.textColor = [UIColor colorWithRed:0.702 green:0.071 blue:0.090 alpha:1.0];
+    _titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
+    [self addSubview:_titleLabel];
+
+    _leftColumn = [[UIView alloc] initWithFrame:CGRectZero];
+    _leftColumn.backgroundColor = [UIColor clearColor];
+    [self addSubview:_leftColumn];
+
+    _rightColumn = [[UIView alloc] initWithFrame:CGRectZero];
+    _rightColumn.backgroundColor = [UIColor clearColor];
+    [self addSubview:_rightColumn];
+
+    _leftGroupLabel = [self makeGroupLabelWithText:@"操作日志"];
+    [_leftColumn addSubview:_leftGroupLabel];
+
+    _rightGroupLabel = [self makeGroupLabelWithText:@"关于"];
+    [_rightColumn addSubview:_rightGroupLabel];
+
+    // 左栏：唯一的入口
+    __weak typeof(self) weakSelf = self;
+    _exportRow = [[NESSettingsRowView alloc] initWithIcon:[UIImage imageNamed:@"settings_exportlog"]
+                                                  dayIcon:[UIImage imageNamed:@"settings_exportlog_day"]
+                                                    title:@"导出日志"
+                                                 subtitle:@"生成 txt 保存到「文件」App"
+                                                 tappable:YES];
+    _exportRow.onTap = ^{
+        if (weakSelf.onExportLog) weakSelf.onExportLog();
+    };
+    [_leftColumn addSubview:_exportRow];
+
+    // 右栏：只读信息，不承载入口
+    NSString *version = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *build = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"];
+    NSString *versionText = [NSString stringWithFormat:@"版本 %@（Build %@）",
+                             (version.length > 0 ? version : @"-"),
+                             (build.length > 0 ? build : @"-")];
+    NESSettingsRowView *versionRow = [[NESSettingsRowView alloc] initWithIcon:nil
+                                                                     dayIcon:nil
+                                                                       title:versionText
+                                                                    subtitle:@"红白机合集"
+                                                                    tappable:NO];
+    [_rightColumn addSubview:versionRow];
+
+    NESSettingsRowView *logRow = [[NESSettingsRowView alloc] initWithIcon:nil
+                                                                 dayIcon:nil
+                                                                   title:@"日志位置"
+                                                                subtitle:@"Documents/logs（可在「文件」App 查看）"
+                                                                tappable:NO];
+    [_rightColumn addSubview:logRow];
+
+    _leftItems = [NSMutableArray arrayWithObjects:_leftGroupLabel, _exportRow, nil];
+    _rightItems = [NSMutableArray arrayWithObjects:_rightGroupLabel, versionRow, logRow, nil];
+
+    return self;
+}
+
+- (UILabel *)makeGroupLabelWithText:(NSString *)text {
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.text = text;
+    label.textAlignment = NSTextAlignmentLeft;
+    label.textColor = [UIColor colorWithWhite:0.18 alpha:0.52];
+    label.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    return label;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+
+    // 横屏适配：iPhone 窄、iPad 宽，统一限制内容最大宽度并居中，避免两栏被拉成两条细长条
+    CGFloat sideInset = (W >= 700.0 ? 52.0 : 30.0);
+    CGFloat maxWidth = 860.0;
+    CGFloat contentW = MIN(W - sideInset * 2.0, maxWidth);
+    if (contentW < 240.0) contentW = MAX(220.0, W - 24.0);
+    CGFloat x0 = round((W - contentW) * 0.5);
+
+    CGFloat titleTop = 44.0;
+    _titleLabel.frame = CGRectMake(x0, titleTop, contentW, 26.0);
+
+    CGFloat colTop = titleTop + 26.0 + 18.0;
+    CGFloat gap = (W >= 700.0 ? 30.0 : 18.0);
+    CGFloat colW = floor((contentW - gap) * 0.5);
+    CGFloat colH = MAX(140.0, H - colTop - 28.0);
+
+    _leftColumn.frame = CGRectMake(x0, colTop, colW, colH);
+    _rightColumn.frame = CGRectMake(x0 + colW + gap, colTop, colW, colH);
+
+    [self layoutColumn:_leftColumn items:_leftItems];
+    [self layoutColumn:_rightColumn items:_rightItems];
+}
+
+- (void)layoutColumn:(UIView *)column items:(NSArray<UIView *> *)items {
+    CGFloat colW = column.bounds.size.width;
+    CGFloat y = 0.0;
+    for (UIView *item in items) {
+        CGFloat h = ([item isKindOfClass:[UILabel class]] ? 20.0 : 58.0);
+        item.frame = CGRectMake(0.0, y, colW, h);
+        y += h + ([item isKindOfClass:[UILabel class]] ? 8.0 : 12.0);
+    }
+}
+
+- (void)applyThemeNight:(CGFloat)night {
+    if (night < 0.0) night = 0.0;
+    if (night > 1.0) night = 1.0;
+    _themeNight = night;
+
+    _titleLabel.textColor = MenuLerpColor([UIColor colorWithRed:0.702 green:0.071 blue:0.090 alpha:1.0],
+                                          [UIColor colorWithRed:0.976 green:0.827 blue:0.545 alpha:1.0], night);
+    UIColor *groupColor = MenuLerpColor([UIColor colorWithWhite:0.18 alpha:0.52],
+                                        [UIColor colorWithWhite:0.92 alpha:0.58], night);
+    _leftGroupLabel.textColor = groupColor;
+    _rightGroupLabel.textColor = groupColor;
+
+    for (UIView *item in _leftItems) {
+        if ([item isKindOfClass:[NESSettingsRowView class]]) {
+            [(NESSettingsRowView *)item applyThemeNight:night];
+        }
+    }
+    for (UIView *item in _rightItems) {
+        if ([item isKindOfClass:[NESSettingsRowView class]]) {
+            [(NESSettingsRowView *)item applyThemeNight:night];
+        }
+    }
+}
+
+@end
+
 #pragma mark - NESCategoryChip（P2 分类页：品类胶囊）
 
 // 分类页 P2 落骨架（胶囊 + 复用卡片网格），P3 在这一版上统一接动效：
@@ -4731,6 +5102,17 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier;
 - (void)launchGameAtIndex:(NSUInteger)gameIndex pendingStatePath:(NSString *)statePath;
 
+// 批次三十六：长按菜单的置顶 / 删除
+- (void)handlePinToggleForIdentifier:(NSString *)identifier title:(NSString *)title;
+- (void)presentDeleteConfirmForIdentifier:(NSString *)identifier title:(NSString *)title;
+- (void)commitHideGameWithIdentifier:(NSString *)identifier title:(NSString *)title;
+- (void)applyPinnedOrderingToGames;
+- (void)refreshLibraryAfterMutation;
+- (NSUInteger)removeStateFilesForIdentifier:(NSString *)identifier;
+- (void)presentExportLogConfirm;
+- (void)commitExportLogToDocuments;
+- (void)logFavoriteActionWithIdentifier:(NSString *)identifier favorited:(BOOL)favorited;
+
 @property (nonatomic, strong) UIView *tabBarHost;
 @property (nonatomic, strong) UIVisualEffectView *tabBar;
 @property (nonatomic, strong) UIView *tabVeil;
@@ -5031,25 +5413,65 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     }
     NSArray *list = [root isKindOfClass:[NSDictionary class]] ? root[@"games"] : nil;
     if (![list isKindOfClass:[NSArray class]]) list = @[];
-    _games = list;
 
-    // S3b：一次建索引，搜索时不再碰磁盘
+    // 批次三十六：先过滤逻辑删除（隐藏），再按置顶时间把置顶项提前。
+    // 顺序改动必须发生在建搜索索引与 _gameIndexById 之前，否则快速读档与收藏页反查会错位。
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    NSSet<NSString *> *hiddenSet = [NSSet setWithArray:[store hiddenIdentifiers]];
+    NSArray<NSString *> *pinnedOrder = [store pinnedIdentifiersByLatest];
+
+    NSMutableDictionary<NSString *, NSDictionary *> *gameById = [NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary *> *physicalOrder = [NSMutableArray arrayWithCapacity:list.count];
+    for (id item in list) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            [physicalOrder addObject:item];
+            continue;
+        }
+        id ident = ((NSDictionary *)item)[@"id"];
+        if ([ident isKindOfClass:[NSString class]] && ((NSString *)ident).length > 0) {
+            gameById[(NSString *)ident] = (NSDictionary *)item;
+            if ([hiddenSet containsObject:(NSString *)ident]) continue;   // 逻辑删除：不进库
+        }
+        [physicalOrder addObject:item];
+    }
+
+    NSMutableArray<NSDictionary *> *ordered = [NSMutableArray arrayWithCapacity:physicalOrder.count];
+    NSMutableSet<NSString *> *placedIdentifiers = [NSMutableSet setWithCapacity:pinnedOrder.count];
+    for (NSString *ident in pinnedOrder) {
+        NSDictionary *game = gameById[ident];
+        if (!game) continue;                          // 置顶记录里残留的无效 id 直接跳过
+        if ([hiddenSet containsObject:ident]) continue;
+        [ordered addObject:game];
+        [placedIdentifiers addObject:ident];
+    }
+    for (NSDictionary *game in physicalOrder) {
+        id ident = game[@"id"];
+        if ([ident isKindOfClass:[NSString class]] && [placedIdentifiers containsObject:(NSString *)ident]) continue;
+        [ordered addObject:game];
+    }
+    _games = ordered;
+
+    // S3b：一次建索引，搜索时不再碰磁盘（索引同样只含可见游戏）
     _searchIndex = [[NESSearchIndex alloc] initWithGames:_games];
 
     // 收藏 / 访问记录都按 id 存，这里建一张 id -> 下标 的表，收藏页 O(1) 反查
     _gameIndexById = [NSMutableDictionary dictionaryWithCapacity:_games.count];
-    NSMutableSet *validIdentifiers = [NSMutableSet setWithCapacity:_games.count];
+    NSMutableSet *validIdentifiers = [NSMutableSet setWithCapacity:gameById.count];
     for (NSUInteger i = 0; i < _games.count; i++) {
         NSDictionary *g = _games[i];
         if (![g isKindOfClass:[NSDictionary class]]) continue;
         id ident = g[@"id"];
         if (![ident isKindOfClass:[NSString class]] || ((NSString *)ident).length == 0) continue;
         _gameIndexById[(NSString *)ident] = @(i);
-        [validIdentifiers addObject:(NSString *)ident];
     }
-    // 库变过之后，把已经不存在的收藏与访问记录静默清掉，避免收藏页出现幽灵条目
+    // validIdentifiers 用包体全量 id（含被隐藏的），隐藏集合刻意不参与 prune：
+    // 否则被删游戏一旦从库中消失，隐藏记录会被当成脏数据清掉，游戏就会复活。
+    [validIdentifiers addObjectsFromArray:gameById.allKeys];
     [[NESGameArchiveStore sharedStore] pruneWithValidIdentifiers:validIdentifiers];
-    NSLog(@"[菜单] 载入 %lu 款游戏，搜索索引 %lu 条", (unsigned long)_games.count,
+    NSLog(@"[菜单] 载入 %lu 款游戏（隐藏 %lu，置顶 %lu），搜索索引 %lu 条",
+          (unsigned long)_games.count,
+          (unsigned long)hiddenSet.count,
+          (unsigned long)placedIdentifiers.count,
           (unsigned long)_searchIndex.count);
 }
 
@@ -5358,11 +5780,18 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
             [_pageContainer addSubview:page];
             break;
         }
-        case MenuTabIndexSettings:
-            page = [[MenuEmptyStateView alloc] initWithHeadline:@"设置"
-                                                         detail:@"即将开放"];
+        case MenuTabIndexSettings: {
+            // 批次三十六：设置页替掉「即将开放」空态，左右两栏竖排，当前只有「导出日志」一个入口
+            NESSettingsPageView *settings = [[NESSettingsPageView alloc] initWithFrame:CGRectZero];
+            __weak typeof(self) weakSelf = self;
+            settings.onExportLog = ^{
+                [weakSelf presentExportLogConfirm];
+            };
+            [settings applyThemeNight:_themeNight];
+            page = settings;
             [_pageContainer addSubview:page];
             break;
+        }
         default:
             break;
     }
@@ -6623,6 +7052,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     NSDictionary *item = [self favoriteItemForIdentifier:identifier];
     NSString *title = [item[@"title"] isKindOfClass:[NSString class]] ? item[@"title"] : @"未命名";
     BOOL favOn = [store isFavorite:identifier];
+    // 批次三十六：收藏页与库页共用同一套三行菜单，状态口径必须一致
+    BOOL pinned = [store isPinned:identifier];
+    BOOL hiddenEntry = [store isHidden:identifier];
 
     gMenuSuppressSelectionUntil = CACurrentMediaTime() + 1.0;
 
@@ -6638,6 +7070,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                      quickEnabled:(saveDesc.length > 0)
                     quickSubtitle:(saveDesc.length > 0 ? saveDesc : @"暂无即时存档")
                           favIsOn:favOn
+                           pinned:pinned
+                           hidden:hiddenEntry
                             night:_themeNight
                           onQuick:^{
         gTabSuppressUntil = CACurrentMediaTime() + 0.45;
@@ -6652,6 +7086,14 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
             GameCell *fresh = [weakSelf visibleGameCellForIdentifier:identifier];
             [weakSelf toggleFavoriteForIdentifier:identifier sourceCell:(fresh ? fresh : sourceCell)];
         }
+    }
+                            onPin:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        [weakSelf handlePinToggleForIdentifier:identifier title:title];
+    }
+                         onDelete:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        [weakSelf presentDeleteConfirmForIdentifier:identifier title:title];
     }];
 }
 
@@ -6695,6 +7137,9 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     id rawTitle = g[@"title"];
     NSString *title = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : @"未命名";
     BOOL favOn = [store isFavorite:ident];
+    // 批次三十六：三行菜单要按当前状态显示「置顶/取消置顶」与「删除/已删除」
+    BOOL pinned = [store isPinned:ident];
+    BOOL hiddenEntry = [store isHidden:ident];
 
     __weak typeof(self) weakSelf = self;
     [NESCardActionMenu showInView:self.view
@@ -6703,6 +7148,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                      quickEnabled:(saveDesc.length > 0)
                     quickSubtitle:(saveDesc.length > 0 ? saveDesc : @"暂无即时存档")
                           favIsOn:favOn
+                           pinned:pinned
+                           hidden:hiddenEntry
                             night:_themeNight
                           onQuick:^{
         gTabSuppressUntil = CACurrentMediaTime() + 0.45;
@@ -6711,7 +7158,196 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                             onFav:^{
         gTabSuppressUntil = CACurrentMediaTime() + 0.45;
         [weakSelf toggleFavoriteForIdentifier:ident sourceCell:cell];
+    }
+                            onPin:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        [weakSelf handlePinToggleForIdentifier:ident title:title];
+    }
+                         onDelete:^{
+        gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        [weakSelf presentDeleteConfirmForIdentifier:ident title:title];
     }];
+}
+
+#pragma mark - 批次三十六：置顶 / 删除（逻辑移除）
+
+/// 置顶 / 取消置顶：写 nesmenu.pinned.v1（id → 置顶时间戳），重排后四页一起刷新
+- (void)handlePinToggleForIdentifier:(NSString *)identifier title:(NSString *)title {
+    if (identifier.length == 0) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    BOOL wasPinned = [store isPinned:identifier];
+    [store setPinned:!wasPinned forIdentifier:identifier];
+    [NESActionLog logAction:(wasPinned ? @"取消置顶" : @"置顶") identifier:identifier title:title];
+
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen impactOccurred];
+
+    [self applyPinnedOrderingToGames];
+    [self refreshLibraryAfterMutation];
+
+    NSLog(@"[菜单] %@ %@", (wasPinned ? @"取消置顶" : @"置顶"), identifier);
+}
+
+/// 删除（逻辑移除）确认：沿用「清除经常访问」的玻璃确认框，下排多一行小字说明
+- (void)presentDeleteConfirmForIdentifier:(NSString *)identifier title:(NSString *)title {
+    if (identifier.length == 0) return;
+
+    NSString *safeTitle = (title.length > 0 ? title : @"这款游戏");
+    NSString *note = [NSString stringWithFormat:@"「%@」将从游戏库、分类、收藏与主页一并移除，本机不可恢复", safeTitle];
+    __weak typeof(self) weakSelf = self;
+    [NESGlassConfirmView presentInView:self.view
+                                 title:@"删除游戏？"
+                                  note:note
+                                  hint:@"删除后游戏从包体直接移除"
+                                 night:_themeNight
+                          confirmTitle:@"删除"
+                             onConfirm:^{
+        [weakSelf commitHideGameWithIdentifier:identifier title:safeTitle];
+    }];
+}
+
+#pragma mark - 批次三十六：导出日志
+
+/// 设置页「导出日志」：先弹确认，确认后落一份 txt 到 Documents
+- (void)presentExportLogConfirm {
+    __weak typeof(self) weakSelf = self;
+    [NESGlassConfirmView presentInView:self.view
+                                 title:@"是否导出日志？"
+                                  note:@"日志会生成一份 txt 存到「文件」App 的「红白机合集」目录"
+                                 night:_themeNight
+                          confirmTitle:@"导出"
+                             onConfirm:^{
+        [weakSelf commitExportLogToDocuments];
+    }];
+}
+
+- (void)commitExportLogToDocuments {
+    // exportLogToDocuments 内部会自己记一条「导出日志」流水，这里不再重复记
+    NSString *path = [NESActionLog exportLogToDocuments];
+
+    BOOL ok = (path.length > 0);
+    NSString *message = nil;
+    if (ok) {
+        message = [NSString stringWithFormat:@"%@\n可在「文件」App ›「我的 iPhone」›「红白机合集」中找到",
+                   path.lastPathComponent];
+    } else {
+        message = @"导出失败，请稍后重试";
+    }
+
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:(ok ? @"日志已导出" : @"导出失败")
+                                            message:message
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+
+    NSLog(@"[日志] 导出%@", (ok ? path : @"失败"));
+}
+
+/// 删除落库：写隐藏集合，并级联清掉收藏标记、访问记录与六个存档槽位
+- (void)commitHideGameWithIdentifier:(NSString *)identifier title:(NSString *)title {
+    if (identifier.length == 0) return;
+
+    NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    if ([store isHidden:identifier]) return;
+
+    [store setHidden:YES forIdentifier:identifier];
+    [store setFavorite:NO forIdentifier:identifier];
+    [store removeVisitRecordsForIdentifiers:@[identifier]];
+    NSUInteger removedStates = [self removeStateFilesForIdentifier:identifier];
+
+    [NESActionLog logAction:@"删除" identifier:identifier title:title];
+
+    [self applyPinnedOrderingToGames];
+    [self refreshLibraryAfterMutation];
+
+    NSLog(@"[菜单] 删除 %@（已清存档 %lu 份）", identifier, (unsigned long)removedStates);
+}
+
+/// 摘掉某个 id 的全部存档文件（Documents 下 `<id>.auto.sta` / `<id>.slotN.sta` / `<id>.quick.sta`）
+- (NSUInteger)removeStateFilesForIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return 0;
+
+    NSString *docs = DocsDirectory();
+    if (docs.length == 0) return 0;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:docs error:NULL];
+    if (names.count == 0) return 0;
+
+    NSString *prefix = [identifier stringByAppendingString:@"."];
+    NSUInteger removed = 0;
+    for (NSString *name in names) {
+        if (![name hasPrefix:prefix]) continue;
+        if (![name.lowercaseString hasSuffix:@".sta"]) continue;
+        NSString *full = [docs stringByAppendingPathComponent:name];
+        if ([fm removeItemAtPath:full error:NULL]) removed++;
+    }
+    return removed;
+}
+
+/// 按 nesmenu.pinned.v1 重排 _games：置顶按置顶时间倒序排最前，其余保持包体原序
+- (void)applyPinnedOrderingToGames {
+    if (_games.count == 0) return;
+
+    NSArray<NSString *> *pinnedOrder = [[NESGameArchiveStore sharedStore] pinnedIdentifiersByLatest];
+    NSSet<NSString *> *pinnedSet = (pinnedOrder.count > 0 ? [NSSet setWithArray:pinnedOrder] : [NSSet set]);
+
+    NSMutableDictionary<NSString *, NSDictionary *> *pinnedEntries = [NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary *> *rest = [NSMutableArray arrayWithCapacity:_games.count];
+    for (NSDictionary *game in _games) {
+        if (![game isKindOfClass:[NSDictionary class]]) continue;
+        id rawIdent = game[@"id"];
+        NSString *ident = [rawIdent isKindOfClass:[NSString class]] ? (NSString *)rawIdent : nil;
+        if (ident.length > 0 && [pinnedSet containsObject:ident]) {
+            pinnedEntries[ident] = game;
+        } else {
+            [rest addObject:game];
+        }
+    }
+
+    NSMutableArray<NSDictionary *> *ordered = [NSMutableArray arrayWithCapacity:_games.count];
+    for (NSString *ident in pinnedOrder) {
+        NSDictionary *game = pinnedEntries[ident];
+        if (game) [ordered addObject:game];
+    }
+    [ordered addObjectsFromArray:rest];
+
+    _games = ordered;
+
+    // 下标全变了：搜索索引与 id → 下标映射必须同步重建，
+    // 否则快速读档与收藏页反查会指向别的游戏
+    _searchIndex = [[NESSearchIndex alloc] initWithGames:_games];
+
+    NSMutableDictionary<NSString *, NSNumber *> *map = [NSMutableDictionary dictionaryWithCapacity:_games.count];
+    for (NSUInteger i = 0; i < _games.count; i++) {
+        NSDictionary *game = _games[i];
+        if (![game isKindOfClass:[NSDictionary class]]) continue;
+        id rawIdent = game[@"id"];
+        if (![rawIdent isKindOfClass:[NSString class]]) continue;
+        NSString *ident = (NSString *)rawIdent;
+        if (ident.length == 0 || map[ident]) continue;
+        map[ident] = @(i);
+    }
+    _gameIndexById = map;
+}
+
+/// 库结构变化（置顶 / 删除）后统一刷新：主页、分类页、收藏页与搜索态
+- (void)refreshLibraryAfterMutation {
+    if (_searching) {
+        [self performSearchWithKeyword:_searchField.text];
+    } else {
+        _displayGames = nil;
+        [_collectionView reloadData];
+        if (_collectionView.contentOffset.y > 0.0) {
+            [_collectionView setContentOffset:CGPointZero animated:NO];
+        }
+    }
+    [self refreshCategoryPage];
+    [self refreshFavoritesPageAnimated:YES];
+    [self refreshFavoriteMarks];
+    [self refreshSubtitleText];
 }
 
 /// 快速读档：取六个槽位里最新的那份存档，直接带着它进游戏
@@ -6731,6 +7367,14 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [self launchGameAtIndex:index.unsignedIntegerValue pendingStatePath:statePath];
 }
 
+/// 收藏类动作统一记一条流水（游戏名走 _gameIndexById 反查，取不到就记 -）
+- (void)logFavoriteActionWithIdentifier:(NSString *)identifier favorited:(BOOL)favorited {
+    if (identifier.length == 0) return;
+    NSDictionary *item = [self favoriteItemForIdentifier:identifier];
+    NSString *title = [item[@"title"] isKindOfClass:[NSString class]] ? item[@"title"] : nil;
+    [NESActionLog logAction:(favorited ? @"收藏" : @"取消收藏") identifier:identifier title:title];
+}
+
 /// 收藏 / 取消收藏：刷新星标，收藏时让卡带飞进底部标签，1 秒内震三下
 - (void)toggleFavoriteForIdentifier:(NSString *)identifier sourceCell:(GameCell *)cell {
     if (identifier.length == 0) return;
@@ -6738,6 +7382,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
     BOOL nowFavorite = [store toggleFavorite:identifier];
     NSLog(@"[收藏] %@ %@", identifier, nowFavorite ? @"已收藏" : @"已取消收藏");
+    // 批次三十六：收藏 / 取消收藏都进操作流水
+    [self logFavoriteActionWithIdentifier:identifier favorited:nowFavorite];
 
     [self refreshFavoriteMarks];
 
@@ -7041,6 +7687,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     [store setFavorite:NO forIdentifier:identifier];
     NSLog(@"[收藏] %@ 已取消收藏（收藏页长按）", identifier);
+    // 批次三十六：收藏页长按取消收藏同样进流水
+    [self logFavoriteActionWithIdentifier:identifier favorited:NO];
 
     // 取消收藏音效：三处取消都发声，这是收藏页长按那一处
     [MenuSoundPlayer playUnfavorite];
@@ -7092,6 +7740,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         if (![ident isKindOfClass:[NSString class]] || ((NSString *)ident).length == 0) continue;
         if (![store isFavorite:(NSString *)ident]) continue;
         [store setFavorite:NO forIdentifier:(NSString *)ident];
+        // 批次三十六：批量取消也逐款进流水
+        [self logFavoriteActionWithIdentifier:(NSString *)ident favorited:NO];
         removed++;
     }
     if (removed == 0) return;
@@ -7163,6 +7813,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         }
         if ([page isKindOfClass:[NESCategoryPageView class]]) {
             [(NESCategoryPageView *)page applyThemeNight:_themeNight];
+            continue;
+        }
+        if ([page isKindOfClass:[NESSettingsPageView class]]) {
+            [(NESSettingsPageView *)page applyThemeNight:_themeNight];
             continue;
         }
         if (![page isKindOfClass:[MenuEmptyStateView class]]) continue;

@@ -43,9 +43,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>
-	<string>62</string>
+	<string>64</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.14</string>
+	<string>1.4.1</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
 	<key>LSRequiresIPhoneOS</key>

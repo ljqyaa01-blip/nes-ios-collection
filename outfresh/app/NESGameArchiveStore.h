@@ -44,13 +44,38 @@ NS_ASSUME_NONNULL_BEGIN
 /// 按 id 摘除访问记录：没选中的条目次数、打开时间、顺序一律原样保留；返回实际删除条数
 - (NSUInteger)removeVisitRecordsForIdentifiers:(nullable NSArray<NSString *> *)identifiers;
 
-#pragma mark - 存档时间
+#pragma mark - 隐藏（批次三十六：逻辑删除）
 
+/// 已隐藏 id 列表；隐藏后游戏库 / 分类 / 收藏 / 主页全部不再出现
+- (NSArray<NSString *> *)hiddenIdentifiers;
+
+- (BOOL)isHidden:(nullable NSString *)identifier;
+
+/// 设定隐藏状态，返回操作后是否处于已隐藏
+- (BOOL)setHidden:(BOOL)hidden forIdentifier:(nullable NSString *)identifier;
+
+#pragma mark - 置顶（批次三十六）
+
+/// 置顶映射：id -> 置顶时间戳（秒），用于「最新置顶排最前」
+- (NSDictionary<NSString *, NSNumber *> *)pinnedMap;
+
+- (BOOL)isPinned:(nullable NSString *)identifier;
+
+/// 设定置顶状态，返回操作后是否处于已置顶
+- (BOOL)setPinned:(BOOL)pinned forIdentifier:(nullable NSString *)identifier;
+
+/// 置顶 id 按置顶时间倒序（最新置顶在最前）
+- (NSArray<NSString *> *)pinnedIdentifiersByLatest;
+
+#pragma mark - 存档时间
 /// 六个槽位（auto + slot1~5）里最新的存档修改时间，毫秒时间戳；没有任何存档返回 0
 - (NSTimeInterval)latestSaveTimeForIdentifier:(nullable NSString *)identifier;
 
 /// 六个槽位里最新存档的可读时间（MM-dd HH:mm），无存档返回 nil
 - (nullable NSString *)latestSaveDescriptionForIdentifier:(nullable NSString *)identifier;
+
+/// 最新存档的来源与时间，形如「自动存档 12-08 20:15」/「手动存档 12-08 20:15」；无存档返回 nil
+- (nullable NSString *)latestSaveSourceDescriptionForIdentifier:(nullable NSString *)identifier;
 
 /// 最新存档的绝对路径（快速读档用），无存档返回 nil
 - (nullable NSString *)latestSavePathForIdentifier:(nullable NSString *)identifier;

@@ -32,6 +32,14 @@ static const CGFloat kNESMenuPillW    = 148.0;
 static const CGFloat kNESMenuPillH    = 38.0;
 static const CGFloat kNESMenuPillIcon = 20.0;
 
+// 批次三十六：第三行「置顶 / 删除」双胶囊——等分卡片可用宽度，间距 10pt
+static const NSInteger kNESMenuPinButtonTag    = 9201;
+static const NSInteger kNESMenuDeleteButtonTag = 9202;
+// 双胶囊内部图标专用标记：不能复用 kNESMenuIconBoxTag，否则行收集时 viewWithTag: 会递归命中，
+// 把第三行误判成「单胶囊行」
+static const NSInteger kNESMenuTwinIconTag     = 9203;
+static const CGFloat kNESMenuTwinGap           = 10.0;
+
 // 批次十七：胶囊主题改为显式枚举，不再让配色直接吃隐式 dark 布尔。
 // 判定口径与 menu.night 完全一致（night 值 >= 0.35 即夜间），同时接受已解析的布尔，
 // 任一通道认定为夜间即按夜间出图，避免「面板走浅色、胶囊走深色」这类分支错位。
@@ -68,8 +76,29 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
 @property (nonatomic, assign) BOOL closing;
 @property (nonatomic, assign) BOOL quickEnabled;
 @property (nonatomic, assign) BOOL favIsOn;
+// 批次三十六：置顶/隐藏状态与第三行双胶囊（用 UIView 声明，避免类扩展先于行视图类出现）
+@property (nonatomic, assign) BOOL pinned;
+@property (nonatomic, assign) BOOL hiddenEntry;
+@property (nonatomic, strong) UIView *twinRow;
+@property (nonatomic, strong) UIView *pinButton;
+@property (nonatomic, strong) UIView *deleteButton;
 @property (nonatomic, copy) void (^onQuick)(void);
 @property (nonatomic, copy) void (^onFav)(void);
+@property (nonatomic, copy) void (^onPin)(void);
+@property (nonatomic, copy) void (^onDelete)(void);
+
+// 批次三十六：第三行在 buildWithTitle 内构建、在 layoutSubviews 内排版，
+// 两个方法都定义在调用点之后，这里先声明，避免 ARC 下的 method-not-found 警告。
+- (UIView *)makePillButtonWithIconNamed:(NSString *)iconName
+                                   text:(NSString *)text
+                              fillColor:(UIColor *)fill
+                               inkColor:(UIColor *)ink
+                              edgeColor:(UIColor *)edge
+                              available:(BOOL)available
+                                 action:(SEL)action;
+- (void)layoutTwinPill:(UIView *)pill inRect:(CGRect)rect;
+- (void)handlePinTap;
+- (void)handleDeleteTap;
 @end
 
 #pragma mark 菜单行视图（单一 tap 手势 + 自身触摸高亮，避免手势抢占导致点击失效）
@@ -111,9 +140,13 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
       quickEnabled:(BOOL)quickEnabled
      quickSubtitle:(NSString *)quickSubtitle
           favIsOn:(BOOL)favIsOn
+            pinned:(BOOL)pinned
+            hidden:(BOOL)hidden
              night:(CGFloat)night
            onQuick:(void (^)(void))onQuick
-             onFav:(void (^)(void))onFav {
+             onFav:(void (^)(void))onFav
+             onPin:(void (^)(void))onPin
+          onDelete:(void (^)(void))onDelete {
     if (!host) return;
 
     if (gNESPresentingMenu) {
@@ -126,8 +159,12 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     menu.night = (n >= 0.35);
     menu.quickEnabled = quickEnabled;
     menu.favIsOn = favIsOn;
+    menu.pinned = pinned;
+    menu.hiddenEntry = hidden;
     menu.onQuick = onQuick;
     menu.onFav = onFav;
+    menu.onPin = onPin;
+    menu.onDelete = onDelete;
 
     [menu buildWithTitle:title
               quickTitle:quickTitle
@@ -317,8 +354,43 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
         [favRow addSubview:favLabel];
     }
 
+    // 批次三十六：第三行「置顶 / 删除」双胶囊。配色与第二行收藏胶囊同源（同 pillFill / pillInk / pillEdge），
+    // 宽度在 layoutSubviews 里按卡片可用宽度等分，保证 iPhone 与 iPad 都不溢出。
+    UIView *twinRow = [[UIView alloc] initWithFrame:CGRectZero];
+    twinRow.backgroundColor = [UIColor clearColor];
+    twinRow.tag = kNESMenuRowTag;
+
+    NSString *pinText = self.pinned ? @"取消置顶" : @"置顶";
+    UIView *pinButton = [self makePillButtonWithIconNamed:@"card_pin"
+                                                     text:pinText
+                                                fillColor:pillFill
+                                                 inkColor:pillInk
+                                                edgeColor:pillEdge
+                                                available:YES
+                                                   action:@selector(handlePinTap)];
+    pinButton.tag = kNESMenuPinButtonTag;
+    pinButton.accessibilityLabel = pinText;
+    [twinRow addSubview:pinButton];
+
+    NSString *deleteText = self.hiddenEntry ? @"已删除" : @"删除";
+    UIView *deleteButton = [self makePillButtonWithIconNamed:@"card_delete"
+                                                        text:deleteText
+                                                   fillColor:pillFill
+                                                    inkColor:pillInk
+                                                   edgeColor:pillEdge
+                                                   available:(!self.hiddenEntry)
+                                                      action:@selector(handleDeleteTap)];
+    deleteButton.tag = kNESMenuDeleteButtonTag;
+    deleteButton.accessibilityLabel = deleteText;
+    [twinRow addSubview:deleteButton];
+
+    self.twinRow = twinRow;
+    self.pinButton = pinButton;
+    self.deleteButton = deleteButton;
+
     [self.card addSubview:quickRow];
     [self.card addSubview:favRow];
+    [self.card addSubview:twinRow];
 
     [self setNeedsLayout];
     [self layoutIfNeeded];
@@ -386,7 +458,56 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
     return row;
 }
 
-#pragma mark 交互
+#pragma mark - 批次三十六：双胶囊按钮（置顶 / 删除）
+
+/// 实心药丸按钮：整块就是胶囊本体（不再内嵌 iconBox），内含 20pt 模板图标 + 一行文字。
+/// 模板着色是刻意的：胶囊是实心对撞色，图标必须与文字同色才立得住。
+- (UIView *)makePillButtonWithIconNamed:(NSString *)iconName
+                                   text:(NSString *)text
+                              fillColor:(UIColor *)fill
+                               inkColor:(UIColor *)ink
+                              edgeColor:(UIColor *)edge
+                              available:(BOOL)available
+                                 action:(SEL)action {
+    NESCardActionRowView *button = [[NESCardActionRowView alloc] initWithFrame:CGRectZero];
+    button.backgroundColor = fill;
+    button.userInteractionEnabled = available;
+    button.alpha = available ? 1.0 : 0.38;
+    button.layer.cornerRadius = kNESMenuPillH * 0.5;
+    button.layer.borderWidth = 1.6;
+    button.layer.borderColor = edge.CGColor;
+    button.layer.masksToBounds = NO;
+    button.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:1.0].CGColor;
+    button.layer.shadowOpacity = 0.22;
+    button.layer.shadowRadius = 7.0;
+    button.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    iconView.contentMode = UIViewContentModeScaleAspectFit;
+    iconView.backgroundColor = [UIColor clearColor];
+    iconView.image = [NESMenuIconImage(iconName, self.night) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    iconView.tintColor = ink;
+    iconView.userInteractionEnabled = NO;
+    iconView.tag = kNESMenuTwinIconTag;
+    [button addSubview:iconView];
+
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    label.textColor = ink;
+    label.textAlignment = NSTextAlignmentLeft;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.userInteractionEnabled = NO;
+    [button addSubview:label];
+
+    if (available && action) {
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:action];
+        tap.cancelsTouchesInView = NO;
+        [button addGestureRecognizer:tap];
+    }
+
+    return button;
+}
 
 - (void)handleBackgroundTap:(UITapGestureRecognizer *)gesture {
     [self playDismissAnimationAnimated:YES];
@@ -407,6 +528,23 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
                            dispatch_get_main_queue(), ^{ cb(); });
 }
 
+// 批次三十六：置顶 / 删除与既有两行同节奏——先关弹层，80ms 后再回调，
+// 避免二次确认框叠在正在消失的弹层上。
+- (void)handlePinTap {
+    void (^cb)(void) = self.onPin;
+    [self playDismissAnimationAnimated:YES];
+    if (cb) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * (double)NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ cb(); });
+}
+
+- (void)handleDeleteTap {
+    if (self.hiddenEntry) return;
+    void (^cb)(void) = self.onDelete;
+    [self playDismissAnimationAnimated:YES];
+    if (cb) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * (double)NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ cb(); });
+}
+
 #pragma mark 布局
 
 - (void)layoutSubviews {
@@ -414,9 +552,15 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
 
     self.dimView.frame = self.bounds;
 
+    // 批次三十六：先收集行再算高度——行数不再写死 2 行，后续再加行也不会裁切或留白
+    NSMutableArray<UIView *> *rows = [NSMutableArray array];
+    for (UIView *sub in self.card.subviews) {
+        if (sub.tag == kNESMenuRowTag) [rows addObject:sub];
+    }
+
     CGFloat maxWidth = MAX(220.0, self.bounds.size.width - 56.0);
     CGFloat cardW = MIN(kNESMenuCardWidth, maxWidth);
-    CGFloat cardH = kNESMenuPadY * 2.0 + kNESMenuTitleH + 8.0 + kNESMenuRowH * 2.0;
+    CGFloat cardH = kNESMenuPadY * 2.0 + kNESMenuTitleH + 8.0 + kNESMenuRowH * (CGFloat)MAX((NSUInteger)1, rows.count);
 
     self.card.frame = CGRectMake(floor((self.bounds.size.width - cardW) * 0.5),
                                  floor((self.bounds.size.height - cardH) * 0.5) - 8.0,
@@ -434,13 +578,20 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
 
     CGFloat rowY = CGRectGetMaxY(self.separator.frame) + 4.0;
 
-    NSMutableArray<UIView *> *rows = [NSMutableArray array];
-    for (UIView *sub in self.card.subviews) {
-        if (sub.tag == kNESMenuRowTag) [rows addObject:sub];
-    }
     for (NSUInteger i = 0; i < rows.count; i++) {
         UIView *row = rows[i];
         row.frame = CGRectMake(kNESMenuPadX, rowY + (CGFloat)i * kNESMenuRowH, innerW, kNESMenuRowH);
+
+        // 批次三十六：第三行不走单胶囊/普通行逻辑，两个实心药丸按可用宽度等分
+        if (row == self.twinRow) {
+            CGFloat pillY = floor((kNESMenuRowH - kNESMenuPillH) * 0.5);
+            CGFloat pillW = floor((innerW - kNESMenuTwinGap) * 0.5);
+            [self layoutTwinPill:self.pinButton
+                          inRect:CGRectMake(0.0, pillY, pillW, kNESMenuPillH)];
+            [self layoutTwinPill:self.deleteButton
+                          inRect:CGRectMake(innerW - pillW, pillY, pillW, kNESMenuPillH)];
+            continue;
+        }
 
         UIView *iconBox = [row viewWithTag:kNESMenuIconBoxTag];
         UILabel *subLabel = (UILabel *)[row viewWithTag:kNESMenuSubTag];
@@ -478,6 +629,39 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
             CGFloat textW = innerW - textX - 10.0;
             subLabel.frame = CGRectMake(textX, floor((kNESMenuRowH - 16.0) * 0.5), textW, 16.0);
         }
+    }
+}
+
+/// 双胶囊内部排版：图标 20pt + 6pt 间距 + 文字，整体在药丸内水平垂直居中，
+/// 文字超宽先截断，绝不把图标挤出药丸。
+- (void)layoutTwinPill:(UIView *)pill inRect:(CGRect)rect {
+    if (!pill) return;
+
+    pill.frame = rect;
+    pill.layer.cornerRadius = CGRectGetHeight(rect) * 0.5;
+
+    UIImageView *iconView = (UIImageView *)[pill viewWithTag:kNESMenuTwinIconTag];
+    UILabel *textLabel = nil;
+    for (UIView *sub in pill.subviews) {
+        if ([sub isKindOfClass:[UILabel class]]) { textLabel = (UILabel *)sub; break; }
+    }
+
+    CGFloat iconSize = kNESMenuPillIcon;
+    CGFloat iconGap = 6.0;
+    CGFloat padX = 12.0;
+    CGFloat maxTextW = MAX(0.0, CGRectGetWidth(rect) - iconSize - iconGap - padX * 2.0);
+    CGSize fit = textLabel ? [textLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGRectGetHeight(rect))] : CGSizeZero;
+    CGFloat textW = MIN(ceil(fit.width), maxTextW);
+    CGFloat contentW = iconSize + (textW > 1.0 ? iconGap + textW : 0.0);
+    CGFloat startX = floor((CGRectGetWidth(rect) - contentW) * 0.5);
+
+    iconView.frame = CGRectMake(startX,
+                                floor((CGRectGetHeight(rect) - iconSize) * 0.5),
+                                iconSize, iconSize);
+    if (textLabel) {
+        textLabel.frame = CGRectMake(CGRectGetMaxX(iconView.frame) + (textW > 1.0 ? iconGap : 0.0),
+                                     floor((CGRectGetHeight(rect) - 18.0) * 0.5),
+                                     MAX(textW, 0.0), 18.0);
     }
 }
 

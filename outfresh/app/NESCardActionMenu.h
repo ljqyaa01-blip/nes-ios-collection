@@ -13,15 +13,20 @@ NS_ASSUME_NONNULL_BEGIN
 @interface NESCardActionMenu : UIView
 
 /// 弹出长按菜单。night 取 0~1 的夜间程度，与菜单页日夜同步。
+/// 批次三十六：三行布局（快速读档 / 收藏 / 置顶+删除），pinned 与 hidden 为该游戏当前状态。
 + (void)showInView:(UIView *)host
              title:(nullable NSString *)title
         quickTitle:(nullable NSString *)quickTitle
       quickEnabled:(BOOL)quickEnabled
      quickSubtitle:(nullable NSString *)quickSubtitle
           favIsOn:(BOOL)favIsOn
+            pinned:(BOOL)pinned
+            hidden:(BOOL)hidden
              night:(CGFloat)night
            onQuick:(nullable void (^)(void))onQuick
-             onFav:(nullable void (^)(void))onFav;
+             onFav:(nullable void (^)(void))onFav
+             onPin:(nullable void (^)(void))onPin
+          onDelete:(nullable void (^)(void))onDelete;
 
 /// 强制关闭（切页、进游戏前都可调）
 + (void)dismissFromView:(nullable UIView *)host animated:(BOOL)animated;

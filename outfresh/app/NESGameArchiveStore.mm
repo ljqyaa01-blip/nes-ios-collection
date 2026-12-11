@@ -7,6 +7,9 @@
 
 static NSString *const kNESFavListKey   = @"nesmenu.favorites.v1";
 static NSString *const kNESVisitMapKey  = @"nesmenu.visits.v1";
+// 批次三十六：逻辑删除（隐藏）与置顶，键名与口径一致，均为 v1
+static NSString *const kNESHiddenListKey = @"nesmenu.hidden.v1";
+static NSString *const kNESPinnedMapKey  = @"nesmenu.pinned.v1";
 static const NSUInteger kNESVisitLimit  = 40;   // 访问记录最多保留 40 条，防无限膨胀
 
 /// 与 PlayViewController 的 kSaveSlotCount 保持一致
@@ -208,10 +211,119 @@ static NSString *NESStoreDocumentsDirectory(void) {
     return removed;
 }
 
+#pragma mark - 隐藏（批次三十六：逻辑删除）
+
+- (NSArray<NSString *> *)hiddenIdentifiers {
+    id raw = [[self defaults] objectForKey:kNESHiddenListKey];
+    if (![raw isKindOfClass:[NSArray class]]) return @[];
+
+    NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:((NSArray *)raw).count];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id item in (NSArray *)raw) {
+        if (!NESStoreValidId(item)) continue;
+        if ([seen containsObject:item]) continue;
+        [seen addObject:item];
+        [clean addObject:item];
+    }
+    return clean;
+}
+
+- (void)saveHiddenIdentifiers:(NSArray<NSString *> *)list {
+    [[self defaults] setObject:(list ?: @[]) forKey:kNESHiddenListKey];
+}
+
+- (BOOL)isHidden:(NSString *)identifier {
+    if (!NESStoreValidId(identifier)) return NO;
+    return [[self hiddenIdentifiers] containsObject:identifier];
+}
+
+- (BOOL)setHidden:(BOOL)hidden forIdentifier:(NSString *)identifier {
+    if (!NESStoreValidId(identifier)) return NO;
+
+    NSMutableArray<NSString *> *list = [[self hiddenIdentifiers] mutableCopy];
+    BOOL nowHidden = [list containsObject:identifier];
+
+    if (hidden && !nowHidden) {
+        [list addObject:identifier];
+    } else if (!hidden && nowHidden) {
+        [list removeObject:identifier];
+    } else {
+        return nowHidden;
+    }
+
+    [self saveHiddenIdentifiers:list];
+    return hidden;
+}
+
+#pragma mark - 置顶（批次三十六）
+
+- (NSDictionary<NSString *, NSNumber *> *)pinnedMap {
+    id raw = [[self defaults] objectForKey:kNESPinnedMapKey];
+    if (![raw isKindOfClass:[NSDictionary class]]) return @{};
+
+    NSMutableDictionary<NSString *, NSNumber *> *clean = [NSMutableDictionary dictionary];
+    for (id key in (NSDictionary *)raw) {
+        if (!NESStoreValidId(key)) continue;
+        id value = ((NSDictionary *)raw)[key];
+        if (![value isKindOfClass:[NSNumber class]]) continue;
+        clean[(NSString *)key] = (NSNumber *)value;
+    }
+    return clean;
+}
+
+- (void)savePinnedMap:(NSDictionary<NSString *, NSNumber *> *)map {
+    [[self defaults] setObject:(map ?: @{}) forKey:kNESPinnedMapKey];
+}
+
+- (BOOL)isPinned:(NSString *)identifier {
+    if (!NESStoreValidId(identifier)) return NO;
+    return [[self pinnedMap] objectForKey:identifier] != nil;
+}
+
+- (BOOL)setPinned:(BOOL)pinned forIdentifier:(NSString *)identifier {
+    if (!NESStoreValidId(identifier)) return NO;
+
+    NSMutableDictionary<NSString *, NSNumber *> *map = [[self pinnedMap] mutableCopy];
+    BOOL nowPinned = (map[identifier] != nil);
+
+    if (pinned && !nowPinned) {
+        // 重排只认时间戳：新置顶取当前时间，保证「最新置顶排最前」
+        map[identifier] = @([[NSDate date] timeIntervalSince1970]);
+    } else if (!pinned && nowPinned) {
+        [map removeObjectForKey:identifier];
+    } else {
+        return nowPinned;
+    }
+
+    [self savePinnedMap:map];
+    return pinned;
+}
+
+- (NSArray<NSString *> *)pinnedIdentifiersByLatest {
+    NSDictionary<NSString *, NSNumber *> *map = [self pinnedMap];
+    if (map.count == 0) return @[];
+
+    NSArray<NSString *> *keys = map.allKeys;
+    return [keys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSTimeInterval ta = [map[a] doubleValue];
+        NSTimeInterval tb = [map[b] doubleValue];
+        if (ta != tb) return (ta > tb) ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];   // 同一秒内按 id 兜底，保证顺序稳定
+    }];
+}
+
 #pragma mark - 存档时间
 
 /// 返回该 id 六个槽位里最新的存档文件路径，无存档返回 nil
 - (NSString *)latestSavePathForIdentifier:(NSString *)identifier {
+    return [self latestSavePathWithSource:NULL forIdentifier:identifier];
+}
+
+/// 扫描自动存档与六个手动槽位，回传最新路径；
+/// sourceOut 顺带回传这份存档的来源（自动存档 / 手动存档），供长按弹层副标题标注
+- (NSString *)latestSavePathWithSource:(NSString **)sourceOut forIdentifier:(NSString *)identifier {
+    if (sourceOut) *sourceOut = nil;
+    if (identifier.length == 0) return nil;
     NSString *docs = NESStoreDocumentsDirectory();
     if (docs.length == 0) return nil;
 
@@ -236,6 +348,9 @@ static NSString *NESStoreDocumentsDirectory(void) {
         if (t > bestTime) {
             bestTime = t;
             bestPath = path;
+            if (sourceOut) {
+                *sourceOut = ([name hasSuffix:@".auto.sta"] ? @"自动存档" : @"手动存档");
+            }
         }
     }
     return bestPath;
@@ -257,6 +372,16 @@ static NSString *NESStoreDocumentsDirectory(void) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"MM-dd HH:mm";
     return [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]];
+}
+
+- (NSString *)latestSaveSourceDescriptionForIdentifier:(NSString *)identifier {
+    NSString *source = nil;
+    NSString *path = [self latestSavePathWithSource:&source forIdentifier:identifier];
+    if (path.length == 0 || source.length == 0) return nil;
+
+    NSString *clock = [self latestSaveDescriptionForIdentifier:identifier];
+    if (clock.length == 0) return source;
+    return [NSString stringWithFormat:@"%@ %@", source, clock];
 }
 
 #pragma mark - 维护
@@ -284,6 +409,18 @@ static NSString *NESStoreDocumentsDirectory(void) {
     }
     if (keptVisits.count != map.count) {
         [self saveVisitMap:keptVisits];
+    }
+
+    // 置顶：只清理包里已经不存在的 id；隐藏集合刻意不参与清理，
+    // 否则被删游戏若从库中消失，会连带丢掉隐藏记录导致其复活。
+    NSDictionary<NSString *, NSNumber *> *pinned = [self pinnedMap];
+    NSMutableDictionary<NSString *, NSNumber *> *keptPinned = [NSMutableDictionary dictionaryWithCapacity:pinned.count];
+    for (id key in pinned) {
+        if (![validIdentifiers containsObject:(NSString *)key]) continue;
+        keptPinned[key] = pinned[key];
+    }
+    if (keptPinned.count != pinned.count) {
+        [self savePinnedMap:keptPinned];
     }
 }
 
