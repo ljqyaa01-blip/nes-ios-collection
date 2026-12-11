@@ -13,7 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface NESActionLog : NSObject
 
-/// 日志目录 Documents/logs
+/// 日志目录 Documents/NESLogs
 + (NSString *)logDirectoryPath;
 
 /// 操作流水文件 Documents/logs/action.log
@@ -29,6 +29,12 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)logAction:(nullable NSString *)action
        identifier:(nullable NSString *)identifier
             title:(nullable NSString *)title;
+
+/// 同上，末尾多带一段备注（如删除时的清存档份数）
++ (void)logAction:(nullable NSString *)action
+       identifier:(nullable NSString *)identifier
+            title:(nullable NSString *)title
+           detail:(nullable NSString *)detail;
 
 /// 导出日志：把操作流水与异常记录合并成一份 txt 写入 Documents，返回文件绝对路径；失败返回 nil
 + (nullable NSString *)exportLogToDocuments;

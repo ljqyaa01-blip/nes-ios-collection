@@ -1689,7 +1689,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     // （含按钮）不参与 hitTest，表现为弹窗可见但点击无响应，故必须保持为 YES。
     _cardBlur.userInteractionEnabled = YES;
     // 批次三十四：卡片霜层回到近满强度（0.88）保留真实磨砂模糊，叠色按 0.6 倍，有效遮挡落在 0.35–0.45
-    _cardBlur.alpha = 0.88;
+    // 批次三十七：父层不再压 alpha。此前 0.88 会把挂在 contentView 上的所有 label
+    // 一起打薄，文字再叠自己的 alpha 就成了双重衰减（发虚主因）。
+    _cardBlur.alpha = 1.0;
     _cardBlur.layer.cornerRadius = 18.0;
     _cardBlur.layer.masksToBounds = YES;
     [_card addSubview:_cardBlur];
@@ -1722,24 +1724,25 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     UIColor *cardInk = nightCard ? [UIColor colorWithWhite:0.97 alpha:0.96] : MenuDeepRed();
     _titleLabel.textColor = cardInk;
-    _titleLabel.layer.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
+    // 深色低半径投影：白阴影低锐度扩散正是「发虚」观感的来源
+    _titleLabel.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.34].CGColor;
     _titleLabel.layer.shadowOffset = CGSizeZero;
-    _titleLabel.layer.shadowRadius = 1.5;
+    _titleLabel.layer.shadowRadius = 0.5;
     _titleLabel.layer.shadowOpacity = 1.0;
     _titleLabel.layer.masksToBounds = NO;
     [_cardBlur.contentView addSubview:_titleLabel];
 
     _noteLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _noteLabel.layer.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
+    _noteLabel.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.30].CGColor;
     _noteLabel.layer.shadowOffset = CGSizeZero;
-    _noteLabel.layer.shadowRadius = 1.4;
+    _noteLabel.layer.shadowRadius = 0.5;
     _noteLabel.layer.shadowOpacity = 1.0;
     _noteLabel.layer.masksToBounds = NO;
     _noteLabel.text = note;
     _noteLabel.textAlignment = NSTextAlignmentCenter;
     _noteLabel.numberOfLines = 2;
-    _noteLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
-    _noteLabel.textColor = [cardInk colorWithAlphaComponent:0.62];
+    _noteLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+    _noteLabel.textColor = [cardInk colorWithAlphaComponent:0.98];
     [_cardBlur.contentView addSubview:_noteLabel];
 
     // 批次三十六：可选的下排小字（删除确认用来写明「从包体直接移除」）
@@ -1749,11 +1752,11 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
         _hintLabel.text = hintText;
         _hintLabel.textAlignment = NSTextAlignmentCenter;
         _hintLabel.numberOfLines = 1;
-        _hintLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightRegular];
-        _hintLabel.textColor = [cardInk colorWithAlphaComponent:0.46];
-        _hintLabel.layer.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.70].CGColor;
+        _hintLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _hintLabel.textColor = [cardInk colorWithAlphaComponent:0.88];
+        _hintLabel.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.28].CGColor;
         _hintLabel.layer.shadowOffset = CGSizeZero;
-        _hintLabel.layer.shadowRadius = 1.2;
+        _hintLabel.layer.shadowRadius = 0.5;
         _hintLabel.layer.shadowOpacity = 1.0;
         _hintLabel.layer.masksToBounds = NO;
         [_cardBlur.contentView addSubview:_hintLabel];
@@ -1832,8 +1835,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _scrim.frame = self.bounds;
 
     CGFloat cardW = MIN(300.0, MAX(240.0, W - 84.0));
-    // 批次三十六：带小字说明时卡片加高 22pt，避免 hint 压到按钮
-    CGFloat cardH = (_hintLabel ? 198.0 : 176.0);
+    // 批次三十六：带小字说明时卡片加高，避免 hint 压到按钮
+    // 批次三十七：note 12pt / hint 11pt 后行高变大，同步加高卡片，保证两行不截断
+    CGFloat cardH = (_hintLabel ? 206.0 : 182.0);
     _card.frame = CGRectMake(round((W - cardW) * 0.5), round((H - cardH) * 0.5), cardW, cardH);
 
     _cardBlur.frame = _card.bounds;
@@ -1844,9 +1848,9 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
                                               cornerRadius:17.5].CGPath;
 
     _titleLabel.frame = CGRectMake(18.0, 26.0, cardW - 36.0, 22.0);
-    _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, 30.0);
+    _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, 36.0);
     if (_hintLabel) {
-        _hintLabel.frame = CGRectMake(18.0, 84.0, cardW - 36.0, 16.0);
+        _hintLabel.frame = CGRectMake(18.0, 92.0, cardW - 36.0, 18.0);
     }
 
     CGFloat btnH = 38.0;
@@ -3485,7 +3489,7 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
 #pragma mark - NESSettingsPageView（批次三十六：设置页，左右两栏各竖排）
 
-@interface NESSettingsPageView : UIView
+@interface NESSettingsPageView : UIScrollView
 @property (nonatomic, copy) void (^onExportLog)(void);
 - (void)applyThemeNight:(CGFloat)night;
 @end
@@ -3507,6 +3511,12 @@ static CGFloat NESWoodRand(uint32_t *seed) {
     if (!self) return nil;
 
     self.backgroundColor = [UIColor clearColor];
+    // 批次三十七：容器改为 UIScrollView，内容超出时上下滚动，不再被父容器裁切
+    self.scrollEnabled = YES;
+    self.alwaysBounceVertical = YES;
+    self.showsVerticalScrollIndicator = YES;
+    self.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    self.contentInset = UIEdgeInsetsZero;
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _titleLabel.text = @"设置";
@@ -3557,7 +3567,7 @@ static CGFloat NESWoodRand(uint32_t *seed) {
     NESSettingsRowView *logRow = [[NESSettingsRowView alloc] initWithIcon:nil
                                                                  dayIcon:nil
                                                                    title:@"日志位置"
-                                                                subtitle:@"Documents/logs（可在「文件」App 查看）"
+                                                                subtitle:@"导出文件在「文件」App ›「我的 iPhone」›「红白机合集」"
                                                                 tappable:NO];
     [_rightColumn addSubview:logRow];
 
@@ -3581,6 +3591,7 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
     CGFloat W = self.bounds.size.width;
     CGFloat H = self.bounds.size.height;
+    if (W <= 0.0) return;
 
     // 横屏适配：iPhone 窄、iPad 宽，统一限制内容最大宽度并居中，避免两栏被拉成两条细长条
     CGFloat sideInset = (W >= 700.0 ? 52.0 : 30.0);
@@ -3595,13 +3606,31 @@ static CGFloat NESWoodRand(uint32_t *seed) {
     CGFloat colTop = titleTop + 26.0 + 18.0;
     CGFloat gap = (W >= 700.0 ? 30.0 : 18.0);
     CGFloat colW = floor((contentW - gap) * 0.5);
-    CGFloat colH = MAX(140.0, H - colTop - 28.0);
 
-    _leftColumn.frame = CGRectMake(x0, colTop, colW, colH);
-    _rightColumn.frame = CGRectMake(x0 + colW + gap, colTop, colW, colH);
+    // 批次三十七：两栏各按自身内容取高，容器按较高者铺内容高度，超出一屏即可滚动
+    CGFloat leftNeed = [self contentHeightForItems:_leftItems];
+    CGFloat rightNeed = [self contentHeightForItems:_rightItems];
+    CGFloat needH = MAX(leftNeed, rightNeed);
+
+    _leftColumn.frame = CGRectMake(x0, colTop, colW, leftNeed);
+    _rightColumn.frame = CGRectMake(x0 + colW + gap, colTop, colW, rightNeed);
 
     [self layoutColumn:_leftColumn items:_leftItems];
     [self layoutColumn:_rightColumn items:_rightItems];
+
+    CGFloat contentH = MAX(H, colTop + needH + 28.0);
+    if (fabs(self.contentSize.height - contentH) > 0.5 || fabs(self.contentSize.width - W) > 0.5) {
+        self.contentSize = CGSizeMake(W, contentH);
+    }
+}
+/// 一栏内容的总高：分组标题 20pt、行 58pt，间距 8 / 12
+- (CGFloat)contentHeightForItems:(NSArray<UIView *> *)items {
+    CGFloat y = 0.0;
+    for (UIView *item in items) {
+        BOOL isGroup = [item isKindOfClass:[UILabel class]];
+        y += (isGroup ? 20.0 : 58.0) + (isGroup ? 8.0 : 12.0);
+    }
+    return y;
 }
 
 - (void)layoutColumn:(UIView *)column items:(NSArray<UIView *> *)items {
@@ -5086,6 +5115,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
 // 收藏框架：id -> 下标索引（收藏页反查游戏用），随 loadGameIndex 一起重建
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *gameIndexById;
+// 批次三十七：导出日志后「打开文件位置」用，需要强引用到交互结束
+@property (nonatomic, strong) UIDocumentInteractionController *logDocController;
 
 - (void)handleLibraryLongPress:(UILongPressGestureRecognizer *)gesture;
 - (void)refreshFavoritesPageAnimated:(BOOL)animated;
@@ -5111,6 +5142,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (NSUInteger)removeStateFilesForIdentifier:(NSString *)identifier;
 - (void)presentExportLogConfirm;
 - (void)commitExportLogToDocuments;
+- (void)revealExportedLogAtPath:(NSString *)path;
 - (void)logFavoriteActionWithIdentifier:(NSString *)identifier favorited:(BOOL)favorited;
 
 @property (nonatomic, strong) UIView *tabBarHost;
@@ -6299,6 +6331,13 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         return;
     }
 
+    // 批次三十七：逻辑删除兜底。隐藏项即便被搜索、置顶、收藏等路径反查到下标，
+    // 也一律拦在启动之前，保证「删除后无法再打开」。
+    if (ident.length > 0 && [[NESGameArchiveStore sharedStore] isHidden:ident]) {
+        NSLog(@"[菜单] 已删除条目，拒绝启动: %@", ident);
+        return;
+    }
+
     // 访问计数：每天开一次都算一次，收藏页「经常访问」按它排序
     if (ident.length > 0) {
         [[NESGameArchiveStore sharedStore] recordOpenForIdentifier:ident];
@@ -7194,12 +7233,14 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     if (identifier.length == 0) return;
 
     NSString *safeTitle = (title.length > 0 ? title : @"这款游戏");
-    NSString *note = [NSString stringWithFormat:@"「%@」将从游戏库、分类、收藏与主页一并移除，本机不可恢复", safeTitle];
+    // 批次三十七：确认框只保留一句结论。此前 note 写「本机不可恢复」、hint 又写
+    // 「ROM 仍保留在包体内」，两句自相矛盾；列表层的语义就是「删除后无法再打开」。
+    NSString *note = @"（删除后无法再打开）";
     __weak typeof(self) weakSelf = self;
     [NESGlassConfirmView presentInView:self.view
-                                 title:@"删除游戏？"
+                                 title:@"是否确认删除"
                                   note:note
-                                  hint:@"仅从列表移除，游戏本体与 ROM 文件仍保留在包体内"
+                                  hint:nil
                                  night:_themeNight
                           confirmTitle:@"删除"
                              onConfirm:^{
@@ -7214,7 +7255,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     __weak typeof(self) weakSelf = self;
     [NESGlassConfirmView presentInView:self.view
                                  title:@"是否导出日志？"
-                                  note:@"日志会生成一份 txt 存到「文件」App 的「红白机合集」目录"
+                                  note:@"将生成一份 txt 存到「文件」App ›「我的 iPhone」›「红白机合集」"
                                  night:_themeNight
                           confirmTitle:@"导出"
                              onConfirm:^{
@@ -7226,25 +7267,57 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     // exportLogToDocuments 内部会自己记一条「导出日志」流水，这里不再重复记
     NSString *path = [NESActionLog exportLogToDocuments];
 
-    BOOL ok = (path.length > 0);
-    NSString *message = nil;
-    if (ok) {
-        message = [NSString stringWithFormat:@"%@\n可在「文件」App ›「我的 iPhone」›「红白机合集」中找到",
-                   path.lastPathComponent];
-    } else {
-        message = @"导出失败，请稍后重试";
+    if (path.length == 0) {
+        UIAlertController *fail =
+            [UIAlertController alertControllerWithTitle:@"导出失败"
+                                                message:@"请稍后重试；若仍失败，请确认「文件」App ›「我的 iPhone」›「红白机合集」可用"
+                                 preferredStyle:UIAlertControllerStyleAlert];
+        [fail addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:fail animated:YES completion:nil];
+        NSLog(@"[日志] 导出失败");
+        return;
     }
 
-    UIAlertController *alert =
-        [UIAlertController alertControllerWithTitle:(ok ? @"日志已导出" : @"导出失败")
-                                            message:message
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-
-    NSLog(@"[日志] 导出%@", (ok ? path : @"失败"));
+    NSString *fileName = path.lastPathComponent;
+    UIAlertController *done =
+        [UIAlertController alertControllerWithTitle:@"日志已导出"
+                                            message:[NSString stringWithFormat:@"%@\n已保存到「文件」App ›「我的 iPhone」›「红白机合集」", fileName]
+                             preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    // 批次三十七：补「打开文件位置」。此前只报一个文件名，用户不知道该去哪找。
+    [done addAction:[UIAlertAction actionWithTitle:@"打开文件位置"
+                                            style:UIAlertActionStyleDefault
+                                          handler:^(UIAlertAction *action) {
+        [weakSelf revealExportedLogAtPath:path];
+    }]];
+    [done addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:done animated:YES completion:nil];
+    NSLog(@"[日志] 导出 %@", path);
 }
 
+/// 直接跳到刚导出的那份日志：优先用文档交互控制器（能预览、能「用其他应用打开」），
+/// 不可用时退回文件 URL 直开，「文件」App 会定位到该文件所在目录。
+- (void)revealExportedLogAtPath:(NSString *)path {
+    if (path.length == 0) return;
+
+    NSURL *url = [NSURL fileURLWithPath:path];
+    UIDocumentInteractionController *doc =
+        [UIDocumentInteractionController interactionControllerWithURL:url];
+    if (doc) {
+        // 必须持有到弹窗结束，否则菜单会闪一下
+        self.logDocController = doc;
+        UIView *host = self.view;
+        if (host) {
+            CGRect anchor = CGRectMake(CGRectGetMidX(host.bounds), CGRectGetMidY(host.bounds), 1.0, 1.0);
+            if ([doc presentOptionsMenuFromRect:anchor inView:host animated:YES]) return;
+            if ([doc presentPreviewAnimated:YES]) return;
+        }
+    }
+
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
+        if (!success) NSLog(@"[日志] 打开文件位置失败: %@", path);
+    }];
+}
 /// 删除落库：写隐藏集合，并级联清掉收藏标记、访问记录与六个存档槽位
 - (void)commitHideGameWithIdentifier:(NSString *)identifier title:(NSString *)title {
     if (identifier.length == 0) return;
@@ -7252,19 +7325,22 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
     if ([store isHidden:identifier]) return;
 
-    [store setHidden:YES forIdentifier:identifier];
+    // 批次三十七：顺序改为「先清附属数据、再落隐藏标记、最后重建索引」。
+    // ① 补 setPinned:NO——此前删掉一条置顶项后置顶集合仍留着它，下次重排会把它顶回最前；
+    // ② 清存档份数并入同一行流水，删除动作在导出的日志里可核对到底清了几个槽位。
     [store setFavorite:NO forIdentifier:identifier];
+    [store setPinned:NO forIdentifier:identifier];
     [store removeVisitRecordsForIdentifiers:@[identifier]];
     NSUInteger removedStates = [self removeStateFilesForIdentifier:identifier];
+    [store setHidden:YES forIdentifier:identifier];
 
-    [NESActionLog logAction:@"删除" identifier:identifier title:title];
+    NSString *detail = [NSString stringWithFormat:@"清存档 %lu 份", (unsigned long)removedStates];
+    [NESActionLog logAction:@"删除" identifier:identifier title:title detail:detail];
 
-    [self applyPinnedOrderingToGames];
     [self refreshLibraryAfterMutation];
 
     NSLog(@"[菜单] 删除 %@（已清存档 %lu 份）", identifier, (unsigned long)removedStates);
 }
-
 /// 摘掉某个 id 的全部存档文件（Documents 下 `<id>.auto.sta` / `<id>.slotN.sta` / `<id>.quick.sta`）
 - (NSUInteger)removeStateFilesForIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return 0;
@@ -7335,6 +7411,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
 /// 库结构变化（置顶 / 删除）后统一刷新：主页、分类页、收藏页与搜索态
 - (void)refreshLibraryAfterMutation {
+    // 批次三十七：先重建索引，再刷 UI。
+    // 隐藏 / 收藏 / 置顶都只落在持久层，_games、_searchIndex、_gameIndexById 必须由
+    // loadGameIndex 重新算一遍；此前这里只 reloadData，删除后的条目仍留在内存快照里，
+    // 所以列表不消失、还能点开。
+    [self loadGameIndex];
+
     if (_searching) {
         [self performSearchWithKeyword:_searchField.text];
     } else {
@@ -7349,7 +7431,6 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [self refreshFavoriteMarks];
     [self refreshSubtitleText];
 }
-
 /// 快速读档：取六个槽位里最新的那份存档，直接带着它进游戏
 - (void)quickLoadStateForIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return;

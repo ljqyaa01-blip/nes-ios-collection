@@ -4,6 +4,7 @@
 //
 
 #import "NESActionLog.h"
+#import <sys/sysctl.h>
 
 #include <signal.h>
 #include <unistd.h>
@@ -133,6 +134,38 @@ static void NESLogSignalHandler(int sig) {
     return [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
 }
 
+/// 机型标识（如 iPhone13,2）；取不到时返回 - 
++ (NSString *)machineModelIdentifier {
+    static NSString *cached = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        size_t size = 0;
+        if (sysctlbyname("hw.machine", NULL, &size, NULL, 0) == 0 && size > 0) {
+            char *machine = malloc(size);
+            if (machine) {
+                if (sysctlbyname("hw.machine", machine, &size, NULL, 0) == 0) {
+                    cached = [NSString stringWithUTF8String:machine];
+                }
+                free(machine);
+            }
+        }
+        if (cached.length == 0) cached = @"-";
+    });
+    return cached;
+}
+
+/// 非空行数，用于给导出的两段各带一个条数
++ (NSUInteger)nonEmptyLineCount:(NSString *)text {
+    if (text.length == 0) return 0;
+    __block NSUInteger count = 0;
+    [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+        if ([line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0) {
+            count++;
+        }
+    }];
+    return count;
+}
+
 + (NSString *)clockTextFromDate:(NSDate *)date {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
@@ -172,14 +205,29 @@ static void NESLogSignalHandler(int sig) {
 }
 
 + (void)logAction:(NSString *)action identifier:(NSString *)identifier title:(NSString *)title {
+    [self logAction:action identifier:identifier title:title detail:nil];
+}
+
++ (void)logAction:(NSString *)action
+       identifier:(NSString *)identifier
+            title:(NSString *)title
+           detail:(NSString *)detail {
     NSString *actionText = ([action isKindOfClass:[NSString class]] && action.length > 0) ? action : @"未知动作";
     NSString *idText = ([identifier isKindOfClass:[NSString class]] && identifier.length > 0) ? identifier : @"-";
     NSString *titleText = ([title isKindOfClass:[NSString class]] && title.length > 0) ? title : @"-";
+    // 批次三十七：备注可选，有值才追加，没值时保持原来的四段格式
+    NSString *detailText = ([detail isKindOfClass:[NSString class]] && detail.length > 0) ? detail : nil;
 
     dispatch_async(NESLogQueue(), ^{
-        NSString *line = [NSString stringWithFormat:@"%@ | %@ | %@ | %@",
-                          [NESActionLog clockTextFromDate:[NSDate date]],
-                          actionText, idText, titleText];
+        NSString *line = nil;
+        NSString *stamp = [NESActionLog clockTextFromDate:[NSDate date]];
+        if (detailText) {
+            line = [NSString stringWithFormat:@"%@ | %@ | %@ | %@ | %@",
+                    stamp, actionText, idText, titleText, detailText];
+        } else {
+            line = [NSString stringWithFormat:@"%@ | %@ | %@ | %@",
+                    stamp, actionText, idText, titleText];
+        }
         [NESActionLog appendLine:line toFile:kNESActionLogName];
     });
 }
@@ -234,6 +282,11 @@ static void NESLogSignalHandler(int sig) {
     NSString *version = ([[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"]) ?: @"-";
     NSString *build = ([[NSBundle mainBundle] infoDictionary][@"CFBundleVersion"]) ?: @"-";
     [text appendFormat:@"版本：%@ (Build %@)\n", version, build];
+    // 批次三十七：补设备与落盘位置，排查线上问题时不用再追问机型与系统版本
+    [text appendFormat:@"系统：iOS %@\n", [[NSProcessInfo processInfo] operatingSystemVersionString]];
+    [text appendFormat:@"机型：%@\n", [self machineModelIdentifier]];
+    [text appendFormat:@"导出文件：Documents/%@\n", fileName];
+    [text appendString:@"日志目录：Documents/NESLogs（以上两者均可在「文件」App ›「我的 iPhone」›「红白机合集」查看）\n"];
     [text appendString:@"================================\n\n"];
 
     [text appendString:@"【操作流水】\n"];
@@ -241,11 +294,13 @@ static void NESLogSignalHandler(int sig) {
     NSString *actionText = (actionPath.length > 0 && [fm fileExistsAtPath:actionPath])
         ? [NSString stringWithContentsOfFile:actionPath encoding:NSUTF8StringEncoding error:NULL]
         : nil;
+    NSUInteger actionLines = [self nonEmptyLineCount:actionText];
     if (actionText.length > 0) {
+        [text appendFormat:@"共 %lu 条\n", (unsigned long)actionLines];
         [text appendString:actionText];
         if (![actionText hasSuffix:@"\n"]) [text appendString:@"\n"];
     } else {
-        [text appendString:@"（暂无操作记录）\n"];
+        [text appendString:@"共 0 条\n（暂无操作记录）\n"];
     }
 
     [text appendString:@"\n【异常记录】\n"];
@@ -253,12 +308,19 @@ static void NESLogSignalHandler(int sig) {
     NSString *crashText = (crashPath.length > 0 && [fm fileExistsAtPath:crashPath])
         ? [NSString stringWithContentsOfFile:crashPath encoding:NSUTF8StringEncoding error:NULL]
         : nil;
+    NSUInteger crashLines = [self nonEmptyLineCount:crashText];
     if (crashText.length > 0) {
+        [text appendFormat:@"共 %lu 条\n", (unsigned long)crashLines];
         [text appendString:crashText];
         if (![crashText hasSuffix:@"\n"]) [text appendString:@"\n"];
     } else {
-        [text appendString:@"（暂无异常记录）\n"];
+        [text appendString:@"共 0 条\n（本次统计周期内无异常退出记录）\n"];
     }
+
+    [text appendString:@"\n【字段说明】\n"];
+    [text appendString:@"操作流水每行格式：时间 | 动作 | 游戏ID | 游戏名 | 备注\n"];
+    [text appendString:@"备注段仅「删除」等动作会有，写明本次清掉了多少份存档。\n"];
+    [text appendString:@"系统直接杀进程、OOM、断电这类来不及执行代码的终止，无法留下记录。\n"];
 
     NSError *writeError = nil;
     BOOL ok = [text writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:&writeError];
