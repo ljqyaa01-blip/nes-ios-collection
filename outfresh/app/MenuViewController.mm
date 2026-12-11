@@ -7199,7 +7199,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [NESGlassConfirmView presentInView:self.view
                                  title:@"删除游戏？"
                                   note:note
-                                  hint:@"删除后游戏从包体直接移除"
+                                  hint:@"仅从列表移除，游戏本体与 ROM 文件仍保留在包体内"
                                  night:_themeNight
                           confirmTitle:@"删除"
                              onConfirm:^{
