@@ -141,7 +141,7 @@ static void NESLogSignalHandler(int sig) {
     dispatch_once(&onceToken, ^{
         size_t size = 0;
         if (sysctlbyname("hw.machine", NULL, &size, NULL, 0) == 0 && size > 0) {
-            char *machine = malloc(size);
+            char *machine = (char *)malloc(size);
             if (machine) {
                 if (sysctlbyname("hw.machine", machine, &size, NULL, 0) == 0) {
                     cached = [NSString stringWithUTF8String:machine];
