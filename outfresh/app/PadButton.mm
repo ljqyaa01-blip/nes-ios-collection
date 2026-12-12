@@ -71,6 +71,57 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
     [self setNeedsDisplay];
 }
 
+- (void)setGlassCapsule:(BOOL)glassCapsule {
+    if (_glassCapsule == glassCapsule) return;
+    _glassCapsule = glassCapsule;
+    [self setNeedsDisplay];
+}
+
+- (void)setCapsuleCornerRadius:(CGFloat)capsuleCornerRadius {
+    _capsuleCornerRadius = capsuleCornerRadius;
+    [self setNeedsDisplay];
+}
+
+- (void)setBareIconOnly:(BOOL)bareIconOnly {
+    if (_bareIconOnly == bareIconOnly) return;
+    _bareIconOnly = bareIconOnly;
+    [self setNeedsDisplay];
+}
+
+/// 批次45：玻璃胶囊（浮层 SELECT / START 文字键）——不画键帽，只画玻璃底 + 细描边
+- (void)drawGlassCapsule {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGRect rect = CGRectInset(self.bounds, 0.5, 0.5);
+    if (rect.size.width <= 1.0 || rect.size.height <= 1.0) return;
+
+    CGFloat radius = _capsuleCornerRadius;
+    if (radius <= 0.0) radius = MIN(rect.size.width, rect.size.height) * 0.5;
+    radius = MIN(radius, MIN(rect.size.width, rect.size.height) * 0.5);
+
+    UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
+    // 与玻璃胶囊取值一致：填充 1.0/0.10，描边 1.0/0.55
+    [[UIColor colorWithWhite:1.0 alpha:(_pressed ? 0.20 : 0.10)] setFill];
+    [pill fill];
+    pill.lineWidth = _pressed ? 1.6 : 1.0;
+    [[UIColor colorWithWhite:1.0 alpha:0.55] setStroke];
+    [pill stroke];
+
+    if (_editingLayout) {
+        UIBezierPath *border = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
+        CGFloat dashes[2] = {4.0, 3.0};
+        [border setLineDash:dashes count:2 phase:0.0];
+        if (_selectedInEditing) {
+            border.lineWidth = 2.0;
+            [[UIColor colorWithRed:1.0 green:0.82 blue:0.20 alpha:0.95] setStroke];
+        } else {
+            border.lineWidth = 1.5;
+            [[UIColor colorWithWhite:1.0 alpha:0.30] setStroke];
+        }
+        [border stroke];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (_titleLabel) {
@@ -126,6 +177,20 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
 }
 
 - (void)drawRect:(CGRect)rect {
+
+    // 批次45 二次调整：浮层快捷按键纯图标态——不画键帽、不画任何框线底衬
+    if (_bareIconOnly) {
+        // 批次55：十字四向键仍是纯命中块，但编辑布局态的虚线轮廓改由
+        // NESDpadCrossView 底板统一画"整块居中一个框"。
+        // 原先是四块各画一个虚线框，四个框叠在一起视觉上就是一条偏心黄线。
+        return;
+    }
+
+    // 批次45：浮层 SELECT / START 走玻璃胶囊，不画键帽
+    if (_glassCapsule) {
+        [self drawGlassCapsule];
+        return;
+    }
 
     UIBezierPath *path = [self pathForCurrentShape];
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -354,6 +419,11 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
         _didMove = YES;
     }
     self.center = center;
+
+    // 批次56：拖动过程中就回调，连体控件（十字方向键底板）可实时跟手，不再等松手才移位
+    if (_didMove && _onDragging) {
+        _onDragging(self.center);
+    }
 }
 
 - (void)endDrag {

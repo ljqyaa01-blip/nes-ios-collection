@@ -38,11 +38,19 @@ typedef NS_ENUM(NSInteger, PadButtonShape) {
 @property (nonatomic, assign) BOOL selectedInEditing;
 /// 连发键外观：虚线环 + 不常亮
 @property (nonatomic, assign) BOOL emphasized;
+/// 批次45：玻璃胶囊外观（浮层 SELECT / START 无素材时使用），开启后不画键帽，只画玻璃胶囊 + 居中文字
+@property (nonatomic, assign) BOOL glassCapsule;
+/// 批次45：胶囊圆角半径，<=0 时按高度一半（胶囊形）
+@property (nonatomic, assign) CGFloat capsuleCornerRadius;
+/// 批次45 二次调整：纯图标无底衬（浮层七个快捷按键回退上一版外观，不画键帽、不描边）
+@property (nonatomic, assign) BOOL bareIconOnly;
 
 /// 编辑模式下被按下（设为当前选中项）
 @property (nonatomic, copy, nullable) void (^onSelectRequested)(void);
 /// 编辑模式下拖动松手（持久化位置）
 @property (nonatomic, copy, nullable) void (^onLayoutChanged)(void);
+/// 批次56：编辑模式下拖动过程中逐次回调，附带当前中心点（用于连体控件实时跟手）
+@property (nonatomic, copy, nullable) void (^onDragging)(CGPoint center);
 /// 按下 / 抬起状态变化（VC 据此维护按键状态并驱动核心）
 @property (nonatomic, copy, nullable) void (^onPressChanged)(BOOL pressed);
 

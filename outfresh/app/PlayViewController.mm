@@ -19,8 +19,152 @@ static NSString *const kSaveFileName = @"tunshi2.sav";
 static NSString *const kPrefPadScale = @"nespad.padscale";
 /// 自动存档开关持久化键
 static NSString *const kPrefAutoSave = @"nespad.autosave";
+/// 批次四十三：方向输入方式持久化键（NO = 摇杆，缺省；YES = 十字方向键）
+static NSString *const kPrefDpadMode = @"nespad.dpadmode";
 /// 自定义布局（归一化中心点 "x,y"，摇杆为 "x,y,r"）持久化键
 static NSString *const kPrefPadLayout = @"nespad.layout";
+
+#pragma mark - NESDpadCrossView（批次54：连体十字键底板）
+
+/// 批次54：四向键退成纯命中块之后，可见外形由这片连体十字统一承担，
+/// 视觉上是一个整体方向键，而不是四个各自成块的方键。
+static NSString *const kPadDpadCenterKey = @"dpad";   // 十字整体中心在布局偏好里的键名
+
+/// 折线顶点按 d 收圆：凹凸角通吃，十字内外角一并圆化后整块才像一颗键
+static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSInteger count, CGFloat d) {
+    if (count < 3) return;
+    for (NSInteger i = 0; i < count; i++) {
+        CGPoint prev = pts[(i + count - 1) % count];
+        CGPoint cur = pts[i];
+        CGPoint next = pts[(i + 1) % count];
+        CGFloat l1 = hypot(cur.x - prev.x, cur.y - prev.y);
+        CGFloat l2 = hypot(next.x - cur.x, next.y - cur.y);
+        if (l1 < 0.01 || l2 < 0.01) continue;
+        CGFloat d1 = MIN(d, l1 * 0.5);
+        CGFloat d2 = MIN(d, l2 * 0.5);
+        CGPoint p1 = CGPointMake(cur.x + (prev.x - cur.x) / l1 * d1, cur.y + (prev.y - cur.y) / l1 * d1);
+        CGPoint p2 = CGPointMake(cur.x + (next.x - cur.x) / l2 * d2, cur.y + (next.y - cur.y) / l2 * d2);
+        if (i == 0) CGPathMoveToPoint(path, NULL, p1.x, p1.y);
+        else CGPathAddLineToPoint(path, NULL, p1.x, p1.y);
+        CGPathAddQuadCurveToPoint(path, NULL, cur.x, cur.y, p2.x, p2.y);
+    }
+    CGPathCloseSubpath(path);
+}
+
+@interface NESDpadCrossView : UIView
+@property (nonatomic, assign) NSInteger directionMask;   // 已按住的方向位（与摇杆掩码同构）
+@property (nonatomic, assign) BOOL editingLayout;        // 批次55：编辑布局态由底板统一画虚线框
+@property (nonatomic, assign) BOOL selectedInEditing;    // 批次55：选中时整块外框高亮
+@end
+
+@implementation NESDpadCrossView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.opaque = NO;
+    self.userInteractionEnabled = NO;   // 只负责画，触摸仍交给四向命中块
+    return self;
+}
+
+- (void)setDirectionMask:(NSInteger)directionMask {
+    if (_directionMask == directionMask) return;
+    _directionMask = directionMask;
+    [self setNeedsDisplay];
+}
+
+- (void)setEditingLayout:(BOOL)editingLayout {
+    if (_editingLayout == editingLayout) return;
+    _editingLayout = editingLayout;
+    [self setNeedsDisplay];
+}
+
+- (void)setSelectedInEditing:(BOOL)selectedInEditing {
+    if (_selectedInEditing == selectedInEditing) return;
+    _selectedInEditing = selectedInEditing;
+    [self setNeedsDisplay];
+}
+
+/// 批次55 重绘：把十字收细收小——臂宽由 0.50S 收到 0.30S，整体内缩 3% 留白，
+/// 底板 / 描边 / 高亮统一降一档透明度，中心枢轴点更小，不再是一整块粗十字。
+- (void)drawRect:(CGRect)rect {
+    CGFloat S = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
+    if (S < 12.0) return;
+    CGFloat ox = (CGRectGetWidth(self.bounds) - S) * 0.5;
+    CGFloat oy = (CGRectGetHeight(self.bounds) - S) * 0.5;
+
+    CGFloat pad = S * 0.03;
+    CGFloat Si = S - pad * 2.0;
+    CGFloat x0 = ox + pad;
+    CGFloat y0 = oy + pad;
+
+    CGFloat arm = Si * 0.30;          // 臂宽：原 0.50S 过粗
+    CGFloat q = (Si - arm) * 0.5;
+    CGFloat tr = q + arm;
+
+    CGPoint pts[12] = {
+        {q, 0.0}, {tr, 0.0}, {tr, q}, {Si, q}, {Si, tr}, {tr, tr},
+        {tr, Si}, {q, Si}, {q, tr}, {0.0, tr}, {0.0, q}, {q, q}
+    };
+    for (NSInteger i = 0; i < 12; i++) {
+        pts[i].x += x0;
+        pts[i].y += y0;
+    }
+    CGMutablePathRef path = CGPathCreateMutable();
+    NESAddFilletedPolygon(path, pts, 12, MAX(2.0, Si * 0.075));
+    UIBezierPath *cross = [UIBezierPath bezierPathWithCGPath:path];
+    CGPathRelease(path);
+
+    // 底板：墨色半透明 + 细亮边（1.0pt）
+    [[UIColor colorWithWhite:0.0 alpha:0.28] setFill];
+    [cross fill];
+    cross.lineWidth = 1.0;
+    [[UIColor colorWithWhite:1.0 alpha:0.28] setStroke];
+    [cross stroke];
+
+    // 四臂按住高亮：只在按下时点亮；不再常态铺白（原 0.09 会让整块发灰显粗）
+    static const NSInteger kArmMasks[4] = {1, 2, 4, 8};
+    CGFloat half = Si * 0.5;
+    CGRect arms[4] = {
+        CGRectMake(x0 + q, y0, arm, half),
+        CGRectMake(x0 + q, y0 + half, arm, half),
+        CGRectMake(x0, y0 + q, half, arm),
+        CGRectMake(x0 + half, y0 + q, half, arm)
+    };
+    CGFloat armCorner = arm * 0.42;
+    for (NSInteger i = 0; i < 4; i++) {
+        if ((_directionMask & kArmMasks[i]) == 0) continue;
+        UIBezierPath *armPath = [UIBezierPath bezierPathWithRoundedRect:arms[i] cornerRadius:armCorner];
+        [[UIColor colorWithWhite:1.0 alpha:0.26] setFill];
+        [armPath fill];
+    }
+
+    // 中心枢轴小圆点
+    CGFloat dotR = Si * 0.045;
+    CGRect dotRect = CGRectMake(x0 + Si * 0.5 - dotR, y0 + Si * 0.5 - dotR, dotR * 2.0, dotR * 2.0);
+    [[UIColor colorWithWhite:1.0 alpha:(_directionMask != 0 ? 0.42 : 0.26)] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:dotRect] fill];
+
+    // 批次55：编辑布局态由整块底板画一个居中的统一虚线方框。
+    // 原先是四块各画各的虚线，黄虚线只框住其中一条臂，看起来就是"一条不在中心的黄线"。
+    if (_editingLayout) {
+        CGRect boxFrame = CGRectMake(x0, y0, Si, Si);
+        UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:boxFrame cornerRadius:Si * 0.16];
+        box.lineWidth = _selectedInEditing ? 2.0 : 1.2;
+        CGFloat dashes[2] = {4.0, 3.0};
+        [box setLineDash:dashes count:2 phase:0.0];
+        UIColor *boxColor = _selectedInEditing
+            ? [UIColor colorWithRed:1.0 green:0.82 blue:0.2 alpha:0.95]
+            : [UIColor colorWithWhite:1.0 alpha:0.30];
+        [boxColor setStroke];
+        [box stroke];
+    }
+}
+
+@end
+
+
 /// 单个控件尺寸倍率持久化键
 static NSString *const kPrefPadKeySize = @"nespad.keysize";
 /// 模拟按键透明度持久化键（0.15 ~ 1.0）
@@ -121,20 +265,33 @@ static NSString *const kPadToolIconBase[7] = {@"", @"pad_speed", @"pad_sound", @
 
 /// 摇杆标识
 static NSString *const kPadStickName = @"stick";
+/// 批次56：十字方向键的合成粘滞目标标识。
+/// 与摇杆同一套判定——按下后按「十字圆心 + 手指偏移」持续算方向，手指滑出十字边界也不断开。
+static NSString *const kPadDpadName = @"dpad_zone";
 /// 全部可编辑控件标识（顺序与 padControls 一致）
-static NSString *const kPadControlNames[8] = {@"stick", @"a", @"b", @"aturbo", @"bturbo", @"start", @"select", @"ab"};
+static NSString *const kPadControlNames[12] = {@"stick", @"a", @"b", @"aturbo", @"bturbo", @"start", @"select", @"ab",
+                                               @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"};
+/// 批次四十三：kPadControlNames / padControls 的总项数（摇杆 1 + 功能键 11），
+/// 所有"下标越界"校验一律引用它，避免再写死 8。
+static const NSInteger kPadControlCount = 12;
+/// 批次四十三：kPadButtonNames 的实际项数（= padButtons 项数，不含摇杆），下标校验用它，不再写死 7
+static const NSInteger kPadButtonNameCount = 11;
 /// 批次44：手柄区旧「开始 / 选择」只隐藏不再显示，也不能再被选进「按键位置 / 按键大小」，
 /// 因此面板里改用它这张白名单：下标是本面板顺序，值是该控件在 padControls 里的真实下标。
 /// 不能直接把 start / select 从 kPadControlNames 删掉——padControls 是 8 项，删名字会让索引错位。
-static const NSInteger kPadEditableControlIndex[6] = {0, 1, 2, 3, 4, 7};
-static const NSInteger kPadEditableControlCount = 6;
+/// 批次四十三：十字方向键四枚一并纳入编辑体系（真实下标 8~11），面板项数 6 -> 10
+static const NSInteger kPadEditableControlIndex[10] = {0, 1, 2, 3, 4, 7, 8, 9, 10, 11};
+static const NSInteger kPadEditableControlCount = 10;
 /// 面板顺序 -> 控件真实下标（越界回落到 0，调用方仍会再校验）
 static NSInteger PadControlIndexForEditable(NSInteger editableIndex) {
     if (editableIndex < 0 || editableIndex >= kPadEditableControlCount) return NSNotFound;
     return kPadEditableControlIndex[editableIndex];
 }
 /// 按键标识（顺序与 padButtons 一致）
-static NSString *const kPadButtonNames[7] = {@"a", @"b", @"aturbo", @"bturbo", @"start", @"select", @"ab"};
+/// 批次四十三：末尾追加十字方向键四枚（索引 7~10），与摇杆二选一显示；
+/// 索引必须固定不动，任何插入/删除都会让 tag、面板下标、布局默认位一起错位。
+static NSString *const kPadButtonNames[11] = {@"a", @"b", @"aturbo", @"bturbo", @"start", @"select", @"ab",
+                                              @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"};
 /// 批次44：手柄区旧「开始 / 选择」永久隐藏（入口只在底排胶囊），显隐逻辑每次都要尊重这个结论，
 /// 否则「按键显隐」读取旧持久化表时会把它们重新显示出来。
 static BOOL PadNameIsRetiredCoreKey(NSString *name) {
@@ -148,6 +305,18 @@ static const NSInteger kNESDirUp = 1 << 0;
 static const NSInteger kNESDirDown = 1 << 1;
 static const NSInteger kNESDirLeft = 1 << 2;
 static const NSInteger kNESDirRight = 1 << 3;
+/// 批次四十三：十字方向键判定（前缀 dpad_）
+static BOOL PadNameIsDpadKey(NSString *name) {
+    return name.length > 5 && [name hasPrefix:@"dpad_"];
+}
+/// 十字方向键名称 -> 方向位
+static NSInteger PadDirMaskForKey(NSString *name) {
+    if ([name isEqualToString:@"dpad_up"]) return kNESDirUp;
+    if ([name isEqualToString:@"dpad_down"]) return kNESDirDown;
+    if ([name isEqualToString:@"dpad_left"]) return kNESDirLeft;
+    if ([name isEqualToString:@"dpad_right"]) return kNESDirRight;
+    return 0;
+}
 
 static const NSInteger kSaveSlotCount = 5;
 static const double kAutoSaveIntervalSeconds = 5.0;
@@ -759,6 +928,20 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 
     /// AB 组合键（一次按下同时置位 A 与 B）
     PadButton *_btnAB;
+    // 批次四十三：十字方向键四枚（「摇杆/按键」的按键档，与摇杆互斥显示）
+    PadButton *_btnDpadUp;
+    PadButton *_btnDpadDown;
+    PadButton *_btnDpadLeft;
+    PadButton *_btnDpadRight;
+    /// 批次54：十字整体底板（四向键退成隐形命中块，可见外形由它承担）
+    NESDpadCrossView *_dpadCrossView;
+    /// 批次54：最近一次布局的键偏移，拖动任一方向键时据此反推十字整体中心
+    CGFloat _dpadKeyOffset;
+    /// 批次56：十字方向键粘滞判定状态（当前合成掩码 / 是否有手指锁定在十字上）
+    NSInteger _dpadStickyMask;
+    BOOL _dpadStickyActive;
+    /// 当前方向输入方式：NO = 摇杆（缺省），YES = 十字方向键
+    BOOL _dpadMode;
     /// 批次50（P4）：单指覆盖 A、B 两键即合成 AB（默认开启，无界面开关）
     BOOL _singleFingerABCombo;
     /// 摇杆起点：按手指 ref 分别记录，避免多指共用单一起点导致方向乱跳
@@ -831,6 +1014,16 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (BOOL)hasActiveStickRefExcluding:(nullable NSValue *)ref;
 - (CGPoint)normalizedStickOffset:(CGPoint)delta;
 - (CGPoint)stickFixedCenterPoint;
+
+// 批次56：十字方向键整体响应区（滑出边界不断开）+ 编辑态拖动实时跟手
+- (CGPoint)dpadCrossCenterPoint;
+- (CGFloat)dpadCrossRadius;
+- (CGPoint)normalizedDpadOffset:(CGPoint)delta radius:(CGFloat)radius;
+- (NSInteger)dpadMaskForPoint:(CGPoint)point;
+- (BOOL)isPointInDpadZone:(CGPoint)point;
+- (BOOL)hasActiveDpadRefExcluding:(nullable NSValue *)ref;
+- (void)applyDpadMask:(NSInteger)mask;
+- (void)dpadArmDraggedWithCenter:(CGPoint)center name:(NSString *)name;
 
 // 自绘存档面板
 - (void)showSaveSlotsPanel;
@@ -952,6 +1145,7 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (void)performAutoSave;
 - (void)handleResignActive;
 - (void)handleBecomeActive;
+- (void)handleAutoSavePrefChanged;
 - (void)setPaused:(BOOL)paused;
 - (void)saveBattery;
 - (NSArray<PadButton *> *)padButtons;
@@ -1005,6 +1199,11 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (void)exitLayoutEditMode;
 - (void)buildLayoutBar;
 - (void)selectPadControlAtIndex:(NSInteger)index;
+/// 批次四十三：十字方向键布局（复用摇杆中心与半径）、方向位合成、摇杆/按键切换
+- (void)layoutDpadControlsWithCenter:(CGPoint)center radius:(CGFloat)radius;
+- (void)refreshDpadDirectionMask;
+- (void)setDpadMode:(BOOL)mode;
+- (void)refreshGlassPanelOptionIcon;
 - (void)handleSizeSegmentChanged:(UISegmentedControl *)seg;
 - (void)handleResetLayoutTapped;
 - (void)handleLayoutDoneTapped;
@@ -1624,6 +1823,9 @@ NS_ASSUME_NONNULL_END
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(handleResignActive) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(handleBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    // 批次四十一：设置页切换自动存档后同步内存态，避免两处状态各说各话
+    [nc addObserver:self selector:@selector(handleAutoSavePrefChanged)
+               name:@"NESPrefAutoSaveDidChangeNotification" object:nil];
 
     [self loadGame];
 }
@@ -1641,6 +1843,9 @@ NS_ASSUME_NONNULL_END
     // 这里在真正上屏后再强制重排一次浮层，保证第一次进入与第二次进入表现一致
     [self refreshQuickButtonsVisibility];
     [self layoutQuickButtons];
+    // 批次四十三：首帧按偏好把摇杆 / 十字键的互斥显示落实到位
+    [self applyPadVisibility];
+    [self layoutPadControls];
     [self enforceViewOrder];
 }
 
@@ -1734,6 +1939,9 @@ NS_ASSUME_NONNULL_END
     } else {
         _autoSaveEnabled = [defaults boolForKey:kPrefAutoSave];
     }
+
+    // 批次四十三：方向输入方式（摇杆 / 十字方向键），缺省摇杆
+    _dpadMode = [defaults boolForKey:kPrefDpadMode];
 
     // 排布预设（classic / compact），缺省经典家用机
     NSString *preset = [defaults stringForKey:kPrefPadPreset];
@@ -1927,6 +2135,59 @@ NS_ASSUME_NONNULL_END
         [self.view addSubview:_btnAB];
     }
 
+    // 批次四十三：十字方向键四枚——「摇杆/按键」的按键档，默认不显示（摇杆档缺省）
+    if (!_btnDpadUp) {
+        NSString *dpadNameList[4] = {@"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"};
+        PadButtonShape dpadShapes[4] = {PadButtonShapeArrowUp, PadButtonShapeArrowDown,
+                                        PadButtonShapeArrowLeft, PadButtonShapeArrowRight};
+        PadButton *__strong *dpadSlots[4] = {&_btnDpadUp, &_btnDpadDown, &_btnDpadLeft, &_btnDpadRight};
+        for (NSInteger i = 0; i < 4; i++) {
+            PadButton *btn = [PadButton buttonWithShape:dpadShapes[i]];
+            btn.tag = 7 + i;
+            btn.inputEnabled = YES;
+            btn.titleLabel.text = @"";
+            // 批次54：四向键不再各画各的键帽，统一退成纯命中块，
+            // 可见外形交给 _dpadCrossView 的连体十字（编辑态仍会画虚线轮廓，不会选不中）
+            btn.bareIconOnly = YES;
+            NSString *controlName = dpadNameList[i];
+            NSInteger controlIndex = 8 + i;
+            __weak PlayViewController *weakDpad = self;
+            btn.onPressChanged = ^(BOOL pressed) {
+                __strong PlayViewController *ss = weakDpad;
+                if (!ss) return;
+                [ss setHeld:pressed forKey:controlName];
+            };
+            btn.onSelectRequested = ^{
+                __strong PlayViewController *ss = weakDpad;
+                if (!ss) return;
+                [ss selectPadControlAtIndex:controlIndex];
+            };
+            btn.onLayoutChanged = ^{
+                __strong PlayViewController *ss = weakDpad;
+                if (!ss) return;
+                [ss persistControlCenterAtIndex:controlIndex];
+            };
+            // 批次56：拖动过程中整块十字实时跟手，不再等松手才移位
+            btn.onDragging = ^(CGPoint center) {
+                __strong PlayViewController *ss = weakDpad;
+                if (!ss) return;
+                [ss dpadArmDraggedWithCenter:center name:controlName];
+            };
+            *dpadSlots[i] = btn;
+            [self.view addSubview:btn];
+        }
+
+        // 批次54：四向命中块之上压一片连体十字底板；底板在键之下，编辑态的虚线轮廓才不被挡住
+        if (!_dpadCrossView) {
+            _dpadCrossView = [[NESDpadCrossView alloc] initWithFrame:CGRectZero];
+            _dpadCrossView.hidden = YES;
+            [self.view addSubview:_dpadCrossView];
+        }
+        if (_dpadCrossView.superview == self.view && _btnDpadUp) {
+            [self.view insertSubview:_dpadCrossView belowSubview:_btnDpadUp];
+        }
+    }
+
     // 统一按键配色角色（供 PadButton 自绘取色）与文字颜色
     NSArray<PadButton *> *tintButtons = [self padButtons];
     for (NSUInteger ti = 0; ti < tintButtons.count; ti++) {
@@ -2110,6 +2371,9 @@ NS_ASSUME_NONNULL_END
         _btnAB.titleLabel.font = [UIFont systemFontOfSize:MAX(12.0, abW * 0.34) weight:UIFontWeightHeavy];
     }
 
+    // 批次四十三：十字方向键中心与基准尺寸全部复用摇杆——切到按键档后摇杆已保存的位置/大小照旧生效
+    [self layoutDpadControlsWithCenter:stickCenter radius:radius];
+
     // D 批：底排五图标与按键共用同一套缩放几何
     [self layoutPadTools];
 }
@@ -2238,6 +2502,8 @@ NS_ASSUME_NONNULL_END
         [self.view sendSubviewToBack:_screenView];
     }
     [self.view bringSubviewToFront:_stick];
+    // 批次54：十字底板只属按键档，层级压在摇杆之上、四向命中块之下（编辑虚线不被挡）
+    if (_dpadCrossView && _dpadCrossView.superview == self.view) [self.view bringSubviewToFront:_dpadCrossView];
     for (PadButton *button in [self padButtons]) {
         [self.view bringSubviewToFront:button];
     }
@@ -2514,6 +2780,16 @@ NS_ASSUME_NONNULL_END
     }
 }
 
+- (void)handleAutoSavePrefChanged {
+    // 设置页已写盘，这里只对齐内存态，不重复写默认值
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL enabled = ([defaults objectForKey:kPrefAutoSave] == nil) ? YES : [defaults boolForKey:kPrefAutoSave];
+    if (_autoSaveEnabled == enabled) return;
+    _autoSaveEnabled = enabled;
+    _autoSaveWarned = NO;
+    _lastAutoSaveTime = 0.0;
+}
+
 - (void)handleBecomeActive {
     // 批次十九：面板在场时保持暂停；仅普通暂停在回前台后恢复
     [self releasePauseSource:NESPauseSourceExternal];
@@ -2530,10 +2806,13 @@ NS_ASSUME_NONNULL_END
     // 暂停、编辑布局或整体隐藏按键时，控件不再驱动游戏输入
     BOOL inputOn = (!paused && !_layoutEditing && !_padAllHidden);
     for (PadButton *b in [self padButtons]) {
-        b.inputEnabled = (inputOn && ![self isPadControlHidden:[self nameForPadButton:b]]);
+        NSString *buttonName = [self nameForPadButton:b];
+        // 批次四十三：未选中的那套方向控件（摇杆 / 十字键）不喂输入
+        BOOL modeBlocked = PadNameIsDpadKey(buttonName) && !_dpadMode;
+        b.inputEnabled = (inputOn && !modeBlocked && ![self isPadControlHidden:buttonName]);
         if (!b.inputEnabled) [b releaseIfNeeded];
     }
-    _stick.inputEnabled = (inputOn && ![self isPadControlHidden:kPadStickName]);
+    _stick.inputEnabled = (inputOn && !_dpadMode && ![self isPadControlHidden:kPadStickName]);
     if (!_stick.inputEnabled) [_stick releaseIfNeeded];
 
     if (paused) {
@@ -2553,7 +2832,7 @@ NS_ASSUME_NONNULL_END
 
 /// 功能键（顺序与 kPadButtonNames 一致）
 - (NSArray<PadButton *> *)padButtons {
-    NSMutableArray<PadButton *> *list = [NSMutableArray arrayWithCapacity:7];
+    NSMutableArray<PadButton *> *list = [NSMutableArray arrayWithCapacity:(NSUInteger)kPadControlCount];
     if (_btnA) [list addObject:_btnA];
     if (_btnB) [list addObject:_btnB];
     if (_btnTurboA) [list addObject:_btnTurboA];
@@ -2561,6 +2840,11 @@ NS_ASSUME_NONNULL_END
     if (_btnStart) [list addObject:_btnStart];
     if (_btnSelect) [list addObject:_btnSelect];
     if (_btnAB) [list addObject:_btnAB];
+    // 批次四十三：方向键固定排在最末，与 kPadButtonNames 的 7~10 一一对应
+    if (_btnDpadUp) [list addObject:_btnDpadUp];
+    if (_btnDpadDown) [list addObject:_btnDpadDown];
+    if (_btnDpadLeft) [list addObject:_btnDpadLeft];
+    if (_btnDpadRight) [list addObject:_btnDpadRight];
     return list;
 }
 
@@ -2578,7 +2862,7 @@ NS_ASSUME_NONNULL_END
     if (!button) return nil;
     NSArray<PadButton *> *buttons = [self padButtons];
     NSInteger index = (NSInteger)[buttons indexOfObjectIdenticalTo:button];
-    if (index == NSNotFound || index < 0 || index >= 7) return nil;
+    if (index == NSNotFound || index < 0 || index >= kPadButtonNameCount) return nil;
     return kPadButtonNames[index];
 }
 
@@ -2609,6 +2893,12 @@ NS_ASSUME_NONNULL_END
 - (void)updateOutputForKey:(NSString *)key {
     if (!_core || key.length == 0) return;
 
+    // 批次四十三：十字方向键走方向位合成，不走 AB 通道
+    if (PadNameIsDpadKey(key)) {
+        [self refreshDpadDirectionMask];
+        return;
+    }
+
     if ([key isEqualToString:@"start"]) {
         [_core setButton:NESButtonStart pressed:[_heldKeys containsObject:@"start"]];
         return;
@@ -2633,6 +2923,134 @@ NS_ASSUME_NONNULL_END
     }
 }
 
+/// 批次四十三：十字方向键布局。中心/半径取自摇杆，十字外缘贴合原摇杆圆边；
+/// 每枚键独立读自己的尺寸档，单枚拖动后走 _customCenters 覆盖
+- (void)layoutDpadControlsWithCenter:(CGPoint)center radius:(CGFloat)radius {
+    PadButton *keys[4] = {_btnDpadUp, _btnDpadDown, _btnDpadLeft, _btnDpadRight};
+
+    CGSize viewSize = self.view.bounds.size;
+    if (viewSize.width <= 1.0 || viewSize.height <= 1.0) return;
+
+    // 批次54：四向键不再各自成块。四块等大命中块相切成 2x2 方阵，正好铺满连体十字，
+    // 十字外接边长 = 2 * 键块边长，可见外形统一由 _dpadCrossView 绘制。
+    // 尺寸档只认十字整体一档（取 dpad_up 的倍率），避免四臂粗细不一致把十字撑歪。
+    CGFloat scale = [self keyScaleForName:kPadButtonNames[7]];
+    if (!isfinite(scale) || scale < 0.6) scale = 1.0;
+    if (scale > 1.8) scale = 1.8;
+
+    // 批次55：十字整体再收一档（0.92 -> 0.74 倍，屏短边封顶 0.34 -> 0.30），
+    // 配合底板臂宽 0.50S -> 0.30S 的重绘，解决"太粗太大"。
+    CGFloat cap = MIN(viewSize.width, viewSize.height) * 0.30;
+    CGFloat sideW = radius * 0.74 * scale;
+    if (sideW > cap) sideW = cap;
+    if (sideW < 22.0) sideW = 22.0;
+
+    CGFloat offset = sideW * 0.5;   // 四块相切，零空隙
+    _dpadKeyOffset = offset;
+
+    // 整体中心：优先读十字整体自定义位置，缺省时沿用摇杆基准位（两套控件互斥显示、共用一处落点）
+    CGPoint crossCenter = center;
+    NSValue *custom = _customCenters[kPadDpadCenterKey];
+    if (custom) {
+        CGPoint n = custom.CGPointValue;
+        crossCenter = CGPointMake(n.x * viewSize.width, n.y * viewSize.height);
+    }
+    CGFloat halfCross = offset + sideW * 0.5;
+    crossCenter.x = MAX(halfCross + 2.0, MIN(viewSize.width - halfCross - 2.0, crossCenter.x));
+    crossCenter.y = MAX(halfCross + 2.0, MIN(viewSize.height - halfCross - 2.0, crossCenter.y));
+
+    for (NSInteger i = 0; i < 4; i++) {
+        PadButton *btn = keys[i];
+        if (!btn) continue;
+        CGPoint c = crossCenter;
+        switch (i) {
+            case 0: c = CGPointMake(crossCenter.x, crossCenter.y - offset); break;
+            case 1: c = CGPointMake(crossCenter.x, crossCenter.y + offset); break;
+            case 2: c = CGPointMake(crossCenter.x - offset, crossCenter.y); break;
+            default: c = CGPointMake(crossCenter.x + offset, crossCenter.y); break;
+        }
+        btn.bounds = CGRectMake(0.0, 0.0, sideW, sideW);
+        btn.center = c;
+    }
+
+    if (_dpadCrossView) {
+        _dpadCrossView.bounds = CGRectMake(0.0, 0.0, sideW * 2.0, sideW * 2.0);
+        _dpadCrossView.center = crossCenter;
+        [_dpadCrossView setNeedsDisplay];
+    }
+}
+
+/// 批次四十三：十字方向键按住状态合成方向位（可斜向），与摇杆走同一个输出出口
+- (void)refreshDpadDirectionMask {
+    if (!_dpadMode) return;
+
+    NSInteger mask = 0;
+    for (NSInteger i = 0; i < 4; i++) {
+        NSString *name = kPadButtonNames[7 + i];
+        if ([_heldKeys containsObject:name]) mask |= PadDirMaskForKey(name);
+    }
+    [self applyStickMask:mask];
+    // 批次54：底板的臂高亮跟着按住态走，十字才有被压下去的手感
+    if (_dpadCrossView) _dpadCrossView.directionMask = mask;
+}
+
+/// 批次56：编辑布局时拖动任意一条臂，整块十字实时跟手。
+/// 旧实现四臂各自移动、底板只在松手后才重排，所以图标要等手指停下才移位。
+- (void)dpadArmDraggedWithCenter:(CGPoint)center name:(NSString *)name {
+    CGFloat off = _dpadKeyOffset;
+    CGPoint delta = CGPointZero;
+    if ([name isEqualToString:@"dpad_up"]) delta = CGPointMake(0.0, -off);
+    else if ([name isEqualToString:@"dpad_down"]) delta = CGPointMake(0.0, off);
+    else if ([name isEqualToString:@"dpad_left"]) delta = CGPointMake(-off, 0.0);
+    else if ([name isEqualToString:@"dpad_right"]) delta = CGPointMake(off, 0.0);
+    else return;
+
+    CGPoint crossCenter = CGPointMake(center.x - delta.x, center.y - delta.y);
+
+    PadButton *keys[4] = {_btnDpadUp, _btnDpadDown, _btnDpadLeft, _btnDpadRight};
+    CGPoint offsets[4] = {CGPointMake(0.0, -off), CGPointMake(0.0, off),
+                          CGPointMake(-off, 0.0), CGPointMake(off, 0.0)};
+    for (NSInteger i = 0; i < 4; i++) {
+        if (!keys[i]) continue;
+        keys[i].center = CGPointMake(crossCenter.x + offsets[i].x, crossCenter.y + offsets[i].y);
+    }
+
+    if (_dpadCrossView && _dpadCrossView.superview == self.view) {
+        _dpadCrossView.center = crossCenter;
+    }
+}
+
+/// 批次四十三：摇杆 / 十字方向键切换。两套控件互斥显示但共用同一处位置与尺寸基准
+- (void)setDpadMode:(BOOL)mode {
+    if (_dpadMode == mode) {
+        [self applyPadVisibility];
+        return;
+    }
+
+    _dpadMode = mode;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:mode forKey:kPrefDpadMode];
+    [defaults synchronize];
+
+    [self applyStickMask:0];
+    if (_dpadCrossView) _dpadCrossView.directionMask = 0;
+    [self releaseAllPadButtons];
+    [self applyPadVisibility];
+    [self layoutPadControls];
+    [self enforceViewOrder];
+    [self refreshGlassPanelOptionIcon];
+}
+
+/// 批次四十三：面板上的「摇杆/按键」图标按当前档位换图（摇杆档显示摇杆图形，按键档显示十字键图形）
+- (void)refreshGlassPanelOptionIcon {
+    if (!_glassPanel) return;
+    NSString *iconName = _dpadMode ? @"panel2_dpad" : @"panel2_stick";
+    UIButton *btn = (UIButton *)[_glassPanel viewWithTag:101];
+    if ([btn isKindOfClass:[UIButton class]]) {
+        [btn setImage:[self solidIconNamed:iconName] forState:UIControlStateNormal];
+    }
+}
+
 /// 摇杆方向位 -> 四个方向键（对角线同时置位两个方向）
 - (void)applyStickMask:(NSInteger)mask {
     _stickMask = mask;
@@ -2653,6 +3071,9 @@ NS_ASSUME_NONNULL_END
     _fallbackStickActive = NO;
     _fallbackStickOrigin = CGPointZero;
     _stickMask = 0;
+    // 批次56：十字方向键粘滞状态一并复位
+    _dpadStickyActive = NO;
+    _dpadStickyMask = 0;
 
     for (PadButton *button in [self padButtons]) button.pressed = NO;
     if (_stick) [_stick applyExternalOffset:CGPointZero pressed:NO];
@@ -2673,14 +3094,19 @@ NS_ASSUME_NONNULL_END
 
 - (nullable PadButton *)padButtonAtPoint:(CGPoint)point {
     NSArray<PadButton *> *buttons = [self padButtons];
+    PadButton *slackHit = nil;   // 批次52：十字键贴边容错命中，优先级低于精确命中
     for (NSInteger i = (NSInteger)buttons.count - 1; i >= 0; i--) {
         PadButton *button = buttons[(NSUInteger)i];
         if (button.hidden || button.alpha <= 0.01) continue;
         if (!button.inputEnabled) continue;
         CGPoint local = [button convertPoint:point fromView:self.view];
         if (CGRectContainsPoint(button.bounds, local)) return button;
+        // 批次52：十字键四枚紧贴，斜向按压常落在键框外几 pt，这里给 8pt 容错区
+        if (!slackHit && PadNameIsDpadKey([self nameForPadButton:button])) {
+            if (CGRectContainsPoint(CGRectInset(button.bounds, -8.0, -8.0), local)) slackHit = button;
+        }
     }
-    return nil;
+    return slackHit;
 }
 
 #pragma mark - 批次50（P4）：单指覆盖 A、B 合成 AB
@@ -2748,6 +3174,14 @@ NS_ASSUME_NONNULL_END
     PadButton *hitButton = [self padButtonAtPoint:point];
     NSString *hitName = [self resolvedInputNameForButtonName:[self nameForPadButton:hitButton] point:point currentName:nil];
     if (hitName.length > 0) {
+        // 批次56：十字方向键锁成整体粘滞目标，滑出按键边界也保持响应
+        if (PadNameIsDpadKey(hitName)) {
+            _fallbackTargets[ref] = kPadDpadName;
+            NSInteger mask = [self dpadMaskForPoint:point];
+            if (mask == 0) mask = PadDirMaskForKey(hitName);
+            [self applyDpadMask:mask];
+            return;
+        }
         _fallbackTargets[ref] = hitName;
         [self setPadButtonAppearancePressed:YES forName:hitName];
         [self setHeld:YES forKey:hitName];
@@ -2766,6 +3200,13 @@ NS_ASSUME_NONNULL_END
 - (void)fallbackTouchMovedAtPoint:(CGPoint)point ref:(NSValue *)ref {
     if (!ref) return;
     NSString *target = _fallbackTargets[ref];
+    if (target.length == 0) return;
+
+    // 批次56：十字方向键按圆心偏移持续算方向，不因滑出边界而抬键
+    if ([target isEqualToString:kPadDpadName]) {
+        [self applyDpadMask:[self dpadMaskForPoint:point]];
+        return;
+    }
     if (![target isEqualToString:kPadStickName]) return;
 
     CGPoint delta = CGPointMake(point.x - _fallbackStickOrigin.x, point.y - _fallbackStickOrigin.y);
@@ -2785,6 +3226,13 @@ NS_ASSUME_NONNULL_END
         return;
     }
 
+    if ([target isEqualToString:kPadDpadName]) {
+        _dpadStickyActive = NO;
+        _dpadStickyMask = 0;
+        [self applyDpadMask:0];
+        return;
+    }
+
     [self setHeld:NO forKey:target];
     [self setPadButtonAppearancePressed:NO forName:target];
 }
@@ -2799,6 +3247,11 @@ NS_ASSUME_NONNULL_END
             _fallbackStickActive = NO;
             [self applyStickMask:0];
         }
+        if (_dpadStickyActive || _heldKeys.count > 0) {
+            _dpadStickyActive = NO;
+            _dpadStickyMask = 0;
+            [self applyDpadMask:0];
+        }
         return;
     }
 
@@ -2809,6 +3262,10 @@ NS_ASSUME_NONNULL_END
         if ([target isEqualToString:kPadStickName]) {
             _fallbackStickActive = NO;
             [self applyStickMask:0];
+        } else if ([target isEqualToString:kPadDpadName]) {
+            _dpadStickyActive = NO;
+            _dpadStickyMask = 0;
+            [self applyDpadMask:0];
         } else {
             [self setHeld:NO forKey:target];
         }
@@ -2867,6 +3324,107 @@ NS_ASSUME_NONNULL_END
     return CGPointMake(delta.x * k, delta.y * k);
 }
 
+#pragma mark - 批次56：十字方向键响应区（与摇杆同一套粘滞判定）
+
+/// 十字整体圆心（self.view 坐标系）
+- (CGPoint)dpadCrossCenterPoint {
+    if (_dpadCrossView && _dpadCrossView.bounds.size.width > 1.0 && _dpadCrossView.superview) {
+        UIView *host = _dpadCrossView.superview;
+        if (host != self.view) return [host convertPoint:_dpadCrossView.center toView:self.view];
+        return _dpadCrossView.center;
+    }
+    // 兜底：四臂中心均值（十字底板尚未落位时也能算出圆心）
+    CGFloat sx = 0.0;
+    CGFloat sy = 0.0;
+    NSInteger n = 0;
+    for (PadButton *button in [self padButtons]) {
+        if (!PadNameIsDpadKey([self nameForPadButton:button])) continue;
+        UIView *host = button.superview ?: self.view;
+        CGPoint c = [host convertPoint:button.center toView:self.view];
+        sx += c.x;
+        sy += c.y;
+        n++;
+    }
+    if (n == 0) return CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
+    return CGPointMake(sx / (CGFloat)n, sy / (CGFloat)n);
+}
+
+/// 十字外接半边长 = 方向判定半径基准（与可见十字外缘一致）
+- (CGFloat)dpadCrossRadius {
+    if (_dpadCrossView && _dpadCrossView.bounds.size.width > 1.0) {
+        return _dpadCrossView.bounds.size.width * 0.5;
+    }
+    CGFloat sideW = _btnDpadUp ? _btnDpadUp.bounds.size.width : 0.0;
+    if (sideW <= 1.0) sideW = 44.0;
+    return sideW;
+}
+
+/// 方向判定偏移：按十字半径 1.25 倍归一化，手指划得再远也能立刻换向（与摇杆同构）
+- (CGPoint)normalizedDpadOffset:(CGPoint)delta radius:(CGFloat)radius {
+    CGFloat limit = radius > 1.0 ? radius * 1.25 : 1.0;
+    CGFloat len = sqrt(delta.x * delta.x + delta.y * delta.y);
+    if (len <= limit || len < 0.0001) return delta;
+    CGFloat k = limit / len;
+    return CGPointMake(delta.x * k, delta.y * k);
+}
+
+/// 某个触点相对十字圆心的方向位（死区 0.25R，与摇杆完全一致）
+- (NSInteger)dpadMaskForPoint:(CGPoint)point {
+    CGPoint center = [self dpadCrossCenterPoint];
+    CGFloat radius = [self dpadCrossRadius];
+    if (radius < 1.0) return 0;
+    CGPoint delta = CGPointMake(point.x - center.x, point.y - center.y);
+    CGPoint judging = [self normalizedDpadOffset:delta radius:radius];
+    return [NESStickView directionMaskForOffset:judging radius:radius];
+}
+
+/// 十字起手区：圆心周围约 1.9 倍外接半径内都可起手（与摇杆「一圈外扩容错」同口径），
+/// 已锁定的手指走粘滞路径，不再调用此处。
+- (BOOL)isPointInDpadZone:(CGPoint)point {
+    if (!_dpadMode) return NO;
+    if (!_btnDpadUp || _btnDpadUp.hidden || _btnDpadUp.alpha <= 0.01) return NO;
+    CGFloat radius = [self dpadCrossRadius];
+    if (radius < 8.0) return NO;
+    if (self.view.bounds.size.width <= 1.0) return NO;
+    CGFloat topGuard = kStickZoneTopGuard;
+    if (@available(iOS 11.0, *)) {
+        topGuard = MAX(topGuard, self.view.safeAreaInsets.top + 12.0);
+    }
+    if (point.y < topGuard) return NO;
+    CGPoint center = [self dpadCrossCenterPoint];
+    CGFloat dx = point.x - center.x;
+    CGFloat dy = point.y - center.y;
+    CGFloat limit = radius * 1.9;
+    if (dx * dx + dy * dy > limit * limit) return NO;
+    // 兜底：按键优先，避免外扩区抢走其他按键
+    if ([self nameForPadButton:[self padButtonAtPoint:point]].length > 0) return NO;
+    return YES;
+}
+
+/// 是否已有另一根手指占用十字方向键（同一时刻只允许一根手指操作十字）
+- (BOOL)hasActiveDpadRefExcluding:(nullable NSValue *)ref {
+    for (NSValue *key in _fallbackTargets) {
+        if (ref && key == ref) continue;
+        if ([_fallbackTargets[key] isEqualToString:kPadDpadName]) return YES;
+    }
+    return NO;
+}
+
+/// 把「圆心偏移」算出的方向位落到四枚方向键上。
+/// 走 setHeld 同一条出口，因此方向合成、底板臂高亮、核心输出与单键点按完全一致。
+- (void)applyDpadMask:(NSInteger)mask {
+    NSString *names[4] = {@"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"};
+    for (NSInteger i = 0; i < 4; i++) {
+        BOOL want = ((mask & PadDirMaskForKey(names[i])) != 0);
+        BOOL held = [_heldKeys containsObject:names[i]];
+        if (want == held) continue;
+        [self setHeld:want forKey:names[i]];
+        [self setPadButtonAppearancePressed:want forName:names[i]];
+    }
+    // 无核心（加载中 / 已释放）时 setHeld 不会触发刷新，这里兜一次，保证底板高亮跟着走
+    [self refreshDpadDirectionMask];
+}
+
 #pragma mark - 通道 B 实现：全屏权威输入层
 
 - (BOOL)isPointInInteractiveChrome:(CGPoint)point {
@@ -2893,6 +3451,9 @@ NS_ASSUME_NONNULL_END
     NSMutableDictionary<NSString *, NSNumber *> *counts = [NSMutableDictionary dictionary];
     NSValue *stickMovePoint = nil;
     NSValue *stickMoveRef = nil;
+    // 批次56：本帧十字方向键合成出的方向位（可斜向）与是否仍有手指按在十字上
+    NSInteger dpadFrameMask = 0;
+    BOOL dpadFrameActive = NO;
 
     for (UITouch *touch in allTouches) {
         UITouchPhase phase = touch.phase;
@@ -2915,6 +3476,14 @@ NS_ASSUME_NONNULL_END
             continue;
         }
 
+        // 已锁定为十字方向键的手指：按「圆心 + 偏移」继续算方向，
+        // 手指划出按键边界（甚至划出十字外缘）也保持响应，与摇杆判定同一口径
+        if ([_fallbackTargets[ref] isEqualToString:kPadDpadName]) {
+            dpadFrameMask |= [self dpadMaskForPoint:point];
+            dpadFrameActive = YES;
+            continue;
+        }
+
         // 起手阶段：菜单键 / 布局工具条 / 底排五图标 / 存档面板区域不放行
         if ([self isPointInInteractiveChrome:point]) {
             [_fallbackTargets removeObjectForKey:ref];
@@ -2930,12 +3499,37 @@ NS_ASSUME_NONNULL_END
                                                               point:point
                                                         currentName:_fallbackTargets[ref]];
         if (buttonName.length > 0) {
-            _fallbackTargets[ref] = buttonName;
             [_stickOrigins removeObjectForKey:ref];
+            // 批次56：十字方向键改为「整体响应区」——命中任一方向臂都锁成同一个十字目标，
+            // 之后只按手指相对圆心的偏移算方向，滑出边界不再判为未触摸
+            if (PadNameIsDpadKey(buttonName)) {
+                if ([self hasActiveDpadRefExcluding:ref]) {
+                    // 十字已有一根手指在控方向，第二根手指不参与，避免两指方向互相打架
+                    [_fallbackTargets removeObjectForKey:ref];
+                    continue;
+                }
+                _fallbackTargets[ref] = kPadDpadName;
+                NSInteger mask = [self dpadMaskForPoint:point];
+                // 恰好压在十字中心死区时，至少按命中的那一臂给出方向，避免按了没反应
+                if (mask == 0) mask = PadDirMaskForKey(buttonName);
+                dpadFrameMask |= mask;
+                dpadFrameActive = YES;
+                continue;
+            }
+            _fallbackTargets[ref] = buttonName;
             // 单指合成出来的 AB 与真实 AB 键分开计数：后者要点亮 AB 键自身，
             // 前者只是把 A、B 两键一起按下去。
             NSString *countKey = ([buttonName isEqualToString:@"ab"] && ![rawName isEqualToString:@"ab"]) ? @"absyn" : buttonName;
             counts[countKey] = @(counts[countKey].integerValue + 1);
+            continue;
+        }
+
+        // 十字响应区：按键框外一圈也可起手（与摇杆「整个圆域 + 外扩容错」同一口径）
+        if ([self isPointInDpadZone:point] && ![self hasActiveDpadRefExcluding:ref]) {
+            _fallbackTargets[ref] = kPadDpadName;
+            [_stickOrigins removeObjectForKey:ref];
+            dpadFrameMask |= [self dpadMaskForPoint:point];
+            dpadFrameActive = YES;
             continue;
         }
 
@@ -2973,9 +3567,29 @@ NS_ASSUME_NONNULL_END
         [self applyStickMask:0];
     }
 
+    // 批次56：十字方向键整帧只提交一次合成掩码；手指仍在十字目标上就保持输出，
+    // 只有真正抬起（目标被清理）才整体松开，滑出边界不会掉键
+    if (dpadFrameActive) {
+        _dpadStickyActive = YES;
+        if (_dpadStickyMask != dpadFrameMask) {
+            _dpadStickyMask = dpadFrameMask;
+            [self applyDpadMask:dpadFrameMask];
+        }
+    } else if (_dpadStickyActive) {
+        _dpadStickyActive = NO;
+        _dpadStickyMask = 0;
+        [self applyDpadMask:0];
+    }
+
     NSArray<PadButton *> *buttons = [self padButtons];
-    for (NSUInteger i = 0; i < buttons.count && i < 7; i++) {
+    // 批次55 根因修复：这里原本只提交前 7 键（i < 7），方向键（索引 7~10）的 counts
+    // 虽然算出来了却从不写进 _heldKeys，而全屏输入层永远置顶、按键自身收不到触摸，
+    // 通道 A 实际不会走，于是十字方向键完全无响应。现改为覆盖全部 11 键。
+    for (NSUInteger i = 0; i < buttons.count && i < (NSUInteger)kPadButtonNameCount; i++) {
         NSString *name = kPadButtonNames[i];
+        // 批次56：十字方向键改由 applyDpadMask 统一驱动（要支持斜向与滑出边界保持），
+        // 本循环若继续按 counts 提交会把它按下的方向立刻清零，因此这里跳过方向键
+        if (PadNameIsDpadKey(name)) continue;
         BOOL pressed = counts[name].integerValue > 0;
         // 批次50（P4）：单指合成 AB 时，A、B 两键外观同步点亮（AB 键自身不亮）
         if (!pressed && counts[@"absyn"].integerValue > 0 && ([name isEqualToString:@"a"] || [name isEqualToString:@"b"])) {
@@ -3003,6 +3617,16 @@ NS_ASSUME_NONNULL_END
     PadButton *hitButton = [self padButtonAtPoint:point];
     NSString *buttonName = [self resolvedInputNameForButtonName:[self nameForPadButton:hitButton] point:point currentName:nil];
     if (buttonName.length > 0) {
+        // 批次56：十字方向键按整体响应区处理，滑出边界不断开
+        if (PadNameIsDpadKey(buttonName) && ![self hasActiveDpadRefExcluding:ref]) {
+            _fallbackTargets[ref] = kPadDpadName;
+            _dpadStickyActive = YES;
+            NSInteger mask = [self dpadMaskForPoint:point];
+            if (mask == 0) mask = PadDirMaskForKey(buttonName);
+            _dpadStickyMask = mask;
+            [self applyDpadMask:mask];
+            return;
+        }
         _fallbackTargets[ref] = buttonName;
         [self setPadButtonAppearancePressed:YES forName:buttonName];
         [self setHeld:YES forKey:buttonName];
@@ -3029,6 +3653,14 @@ NS_ASSUME_NONNULL_END
     if (!ref) return;
     NSString *target = _fallbackTargets[ref];
     if (target.length == 0) return;
+
+    // 批次56：十字方向键按圆心偏移持续算方向，与摇杆同一口径，滑出边界不断开
+    if ([target isEqualToString:kPadDpadName]) {
+        NSInteger mask = [self dpadMaskForPoint:point];
+        _dpadStickyMask = mask;
+        [self applyDpadMask:mask];
+        return;
+    }
 
     if ([target isEqualToString:kPadStickName]) {
         // 按手指各自的起点计算偏移，越界不裁剪、不自动回正
@@ -3073,6 +3705,13 @@ NS_ASSUME_NONNULL_END
         _fallbackStickActive = NO;
         [_stick applyExternalOffset:CGPointZero pressed:NO];
         [self applyStickMask:0];
+        return;
+    }
+
+    if ([target isEqualToString:kPadDpadName]) {
+        _dpadStickyActive = NO;
+        _dpadStickyMask = 0;
+        [self applyDpadMask:0];
         return;
     }
 
@@ -3463,11 +4102,13 @@ NS_ASSUME_NONNULL_END
     // 批次46：第二条分隔线下留白 14 → 10（五模块继续上移）
     y += 10.0 * rowScale;
 
-    // ---- 下部：存档槽 / 自动存档 / 快捷按键 / 按键位置 / 按键大小 ----
+    // ---- 下部：存档槽 / 摇杆·按键 / 快捷按键 / 按键位置 / 按键大小 ----
+    // 批次四十三：原「自动存档」已迁到设置页，本位置改为「摇杆/按键」方向控制切换
     // 批次44：图标在上、中文在下（与底排纯图标相反）；功能绑定保持原样，一项不丢
-    NSArray<NSString *> *titles = @[@"存档槽", @"自动存档", @"快捷按键", @"按键位置", @"按键大小"];
-    NSArray<NSString *> *iconNames = @[@"panel2_slots", @"panel2_autosave", @"panel2_quickkeys",
-                                       @"panel2_padpos", @"panel2_padsize"];
+    NSArray<NSString *> *titles = @[@"存档槽", @"摇杆/按键", @"快捷按键", @"按键位置", @"按键大小"];
+    // 批次四十三：第二格图标随档位换图——摇杆档画摇杆，按键档画十字键
+    NSArray<NSString *> *iconNames = @[@"panel2_slots", (_dpadMode ? @"panel2_dpad" : @"panel2_stick"),
+                                       @"panel2_quickkeys", @"panel2_padpos", @"panel2_padsize"];
     // 批次45 三次调整：五模块行高 62 → 56
     // 批次46：继续压到 52，做面板内部压缩
     CGFloat optionH = 52.0;
@@ -3485,8 +4126,8 @@ NS_ASSUME_NONNULL_END
         button.imageView.alpha = 1.0;
         [button addTarget:self action:@selector(glassOptionTapped:) forControlEvents:UIControlEventTouchUpInside];
         button.frame = CGRectMake(floor(pad + itemW * (CGFloat)i), y, floor(itemW), optionH);
-        // 批次45：自动存档开/关不再整体降透明度，改为关闭态红色描边 + 图标保持素材原色
-        if (i == 1) button.dangerStroke = !_autoSaveEnabled;
+        // 批次四十三：本格已改为「摇杆/按键」切换，不再是开关态，去掉原自动存档的红色描边
+        button.dangerStroke = NO;
         [content addSubview:button];
     }
     // 批次46：底部内边距由 24 收到 10（五模块贴近底沿），随后补一段与安全区同高的留白，
@@ -3633,13 +4274,14 @@ NS_ASSUME_NONNULL_END
             [self showSaveSlotsPanelPreferRead:NO];
             break;
         case 1:
-            // 批次45：自动存档原地切换，关闭态用红色描边标记，面板不关
-            [self setAutoSaveEnabled:!_autoSaveEnabled];
+            // 批次四十三：摇杆 / 十字方向键原地切换（自动存档已迁到设置页），面板不关
+            [self setDpadMode:!_dpadMode];
             if ([sender isKindOfClass:[PadToolButton class]]) {
-                ((PadToolButton *)sender).dangerStroke = !_autoSaveEnabled;
+                ((PadToolButton *)sender).dangerStroke = NO;
                 sender.alpha = 1.0;
             }
-            [self flashTip:(_autoSaveEnabled ? @"自动存档已开启" : @"自动存档已关闭") resumeAfter:NO];
+            [self refreshGlassPanelOptionIcon];
+            [self flashTip:(_dpadMode ? @"已切到十字方向键" : @"已切到摇杆") resumeAfter:NO];
             break;
         case 2:
             // 批次45：打开二级面板前先收起玻璃面板（不恢复运行，由二级面板接管暂停）
@@ -3740,15 +4382,14 @@ NS_ASSUME_NONNULL_END
         if (s) [s showQuickButtonsPanel];
     }]];
 
-    NSString *autoTitle = _autoSaveEnabled
-        ? [NSString stringWithFormat:@"自动存档：已开启（每 %d 秒）", (int)kAutoSaveIntervalSeconds]
-        : @"自动存档：已关闭";
-    [sheet addAction:[UIAlertAction actionWithTitle:autoTitle
+    // 批次四十三：自动存档开关已迁到设置页，本弹窗同位置改为「摇杆 / 按键」方向控制切换
+    NSString *dpadTitle = _dpadMode ? @"方向控制：十字方向键" : @"方向控制：摇杆";
+    [sheet addAction:[UIAlertAction actionWithTitle:dpadTitle
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction *a) {
         __strong PlayViewController *s = weakSelf;
         if (!s) return;
-        [s setAutoSaveEnabled:!s->_autoSaveEnabled];
+        [s setDpadMode:!s->_dpadMode];
         [s presentMainMenu];
     }]];
 
@@ -4097,7 +4738,7 @@ NS_ASSUME_NONNULL_END
 /// 拖动松手后按归一化坐标保存位置（摇杆额外保存半径）
 - (void)persistControlCenterAtIndex:(NSInteger)index {
     NSArray<UIView *> *controls = [self padControls];
-    if (index < 0 || index >= 8 || index >= (NSInteger)controls.count) return;
+    if (index < 0 || index >= kPadControlCount || index >= (NSInteger)controls.count) return;
 
     UIView *control = controls[(NSUInteger)index];
     CGSize containerSize = self.view.bounds.size;
@@ -4109,6 +4750,39 @@ NS_ASSUME_NONNULL_END
     ny = MAX(0.02, MIN(0.98, ny));
 
     NSString *name = kPadControlNames[index];
+
+    // 批次54：十字四向键共用一个整体中心——拖任何一条臂都按整块平移保存，
+    // 旧版逐键存的位置（dpad_up 等）一并作废，否则旧数据会把十字拆回四块。
+    if (PadNameIsDpadKey(name)) {
+        NSDictionary<NSString *, NSArray<NSNumber *> *> *offsets = @{
+            @"dpad_up":    @[@0.0, @(-_dpadKeyOffset)],
+            @"dpad_down":  @[@0.0, @(_dpadKeyOffset)],
+            @"dpad_left":  @[@(-_dpadKeyOffset), @0.0],
+            @"dpad_right": @[@(_dpadKeyOffset), @0.0]
+        };
+        NSArray<NSNumber *> *off = offsets[name];
+        CGPoint cross = control.center;
+        if (off.count == 2) {
+            cross.x -= off[0].doubleValue;
+            cross.y -= off[1].doubleValue;
+        }
+        CGFloat cnx = MAX(0.02, MIN(0.98, cross.x / containerSize.width));
+        CGFloat cny = MAX(0.02, MIN(0.98, cross.y / containerSize.height));
+        _customCenters[kPadDpadCenterKey] = [NSValue valueWithCGPoint:CGPointMake(cnx, cny)];
+        for (NSString *stale in offsets) [_customCenters removeObjectForKey:stale];
+
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *layout = [NSMutableDictionary dictionary];
+        NSDictionary *savedLayout = [defaults dictionaryForKey:kPrefPadLayout];
+        if ([savedLayout isKindOfClass:[NSDictionary class]]) [layout addEntriesFromDictionary:savedLayout];
+        for (NSString *stale in offsets) [layout removeObjectForKey:stale];
+        layout[kPadDpadCenterKey] = [NSString stringWithFormat:@"%.4f,%.4f", cnx, cny];
+        [defaults setObject:layout forKey:kPrefPadLayout];
+        [defaults synchronize];
+        [self layoutPadControls];
+        return;
+    }
+
     _customCenters[name] = [NSValue valueWithCGPoint:CGPointMake(nx, ny)];
 
     NSString *value = nil;
@@ -4173,6 +4847,9 @@ NS_ASSUME_NONNULL_END
 
     _stick.editingLayout = YES;
     _stick.selectedInEditing = NO;
+    // 批次55：十字整体由底板画一个居中虚线框，四块命中块不再各画虚线（避免偏心黄线）
+    _dpadCrossView.editingLayout = YES;
+    _dpadCrossView.selectedInEditing = NO;
     for (PadButton *b in [self padButtons]) {
         b.editingLayout = YES;
         b.selectedInEditing = NO;
@@ -4185,7 +4862,7 @@ NS_ASSUME_NONNULL_END
     [self buildLayoutBar];
     [self layoutPadControls];
     [self enforceViewOrder];
-    [self flashTip:@"拖动摇杆或按键调整位置（只改位置，大小请用菜单「按键大小」）" resumeAfter:NO];
+    [self flashTip:@"拖动摇杆 / 方向键或按键调整位置（只改位置，大小请用菜单「按键大小」）" resumeAfter:NO];
 }
 
 - (void)exitLayoutEditMode {
@@ -4196,6 +4873,8 @@ NS_ASSUME_NONNULL_END
 
     _stick.editingLayout = NO;
     _stick.selectedInEditing = NO;
+    _dpadCrossView.editingLayout = NO;
+    _dpadCrossView.selectedInEditing = NO;
     for (PadButton *b in [self padButtons]) {
         b.editingLayout = NO;
         b.selectedInEditing = NO;
@@ -4236,7 +4915,7 @@ NS_ASSUME_NONNULL_END
     bar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
 
     UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 6.0, barW - 28.0, 20.0)];
-    tip.text = @"拖动摇杆或按键调整位置（只改位置，大小请用菜单「按键大小」）";
+    tip.text = @"拖动摇杆 / 方向键或按键调整位置（只改位置，大小请用菜单「按键大小」）";
     tip.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
     tip.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
     [bar addSubview:tip];
@@ -4273,14 +4952,19 @@ NS_ASSUME_NONNULL_END
     if (!_layoutEditing) return;
 
     NSArray<UIView *> *controls = [self padControls];
-    if (index < 0 || index >= 8 || index >= (NSInteger)controls.count) return;
+    if (index < 0 || index >= kPadControlCount || index >= (NSInteger)controls.count) return;
 
     _selectedPadIndex = index;
 
     _stick.selectedInEditing = (index == 0);
+    // 批次55：选中十字里任何一条臂，都按"整块十字"高亮底板外框，四臂不再各自高亮
+    BOOL dpadSelected = (index >= 8 && index <= 11);
+    _dpadCrossView.selectedInEditing = dpadSelected;
     NSArray<PadButton *> *buttons = [self padButtons];
     for (NSUInteger i = 0; i < buttons.count; i++) {
-        buttons[i].selectedInEditing = ((NSInteger)i + 1 == index);
+        BOOL sel = ((NSInteger)i + 1 == index);
+        if (dpadSelected && PadNameIsDpadKey(kPadButtonNames[i])) sel = NO;
+        buttons[i].selectedInEditing = sel;
     }
 
     if (_sizeSegmented) {
@@ -4320,6 +5004,7 @@ NS_ASSUME_NONNULL_END
 
     _selectedPadIndex = NSNotFound;
     _stick.selectedInEditing = NO;
+    _dpadCrossView.selectedInEditing = NO;
     for (PadButton *b in [self padButtons]) {
         b.selectedInEditing = NO;
     }
@@ -4488,6 +5173,7 @@ NS_ASSUME_NONNULL_END
     _padOpacity = v;
 
     _stick.alpha = v;
+    if (_dpadCrossView) _dpadCrossView.alpha = v;
     for (PadButton *b in [self padButtons]) b.alpha = v;
     // 批次45：底排已废弃，透明度只作用于摇杆 / 手柄键 / 浮层快键
     // 批次46：左上（快进 / 静音）、右上（快速读档 / 快速存档）、底排 SELECT / START 这六颗锚点键不响应整体透明度，恒为 1.0
@@ -4569,6 +5255,9 @@ NS_ASSUME_NONNULL_END
 
 - (BOOL)isPadControlHidden:(NSString *)name {
     if (!name || name.length == 0) return NO;
+    // 批次52：十字方向键的显隐只由「摇杆/按键」档位决定，
+    // 不再读历史显隐表——旧表里一旦留过 YES，按键档四键就会整组不显示、按不到
+    if (PadNameIsDpadKey(name)) return NO;
     // 批次45：菜单键常驻，永远不隐藏
     if ([name isEqualToString:@"menu"]) return NO;
     if (!_padHiddenMap) [self loadPadHidePreferences];
@@ -4615,17 +5304,23 @@ NS_ASSUME_NONNULL_END
     BOOL allowInput = (!_paused && !_layoutEditing && !_padAllHidden);
 
     NSArray<PadButton *> *buttons = [self padButtons];
-    for (NSUInteger i = 0; i < buttons.count && i < 7; i++) {
+    for (NSUInteger i = 0; i < buttons.count; i++) {
         PadButton *btn = buttons[i];
         // 批次44：start / select 恒隐藏且不接收输入，旧显隐表也翻不回来
         BOOL hidden = PadNameIsRetiredCoreKey(kPadButtonNames[i]) ? YES : [self isPadControlHidden:kPadButtonNames[i]];
+        // 批次四十三：十字方向键只在该档显示，摇杆档整组隐藏
+        // 批次52：档位是唯一判据（上面已让 isPadControlHidden 对 dpad 直接返回 NO），一键隐藏仍整组让位
+        if (PadNameIsDpadKey(kPadButtonNames[i])) hidden = (!_dpadMode || _padAllHidden);
         btn.hidden = hidden;
         btn.inputEnabled = (allowInput && !hidden);
         if (!btn.inputEnabled) [btn releaseIfNeeded];
     }
 
-    BOOL stickHidden = [self isPadControlHidden:kPadStickName];
+    // 批次四十三：切到十字方向键后摇杆让位（位置与尺寸仍保存在偏好里，切回即恢复）
+    BOOL stickHidden = [self isPadControlHidden:kPadStickName] || _dpadMode;
     _stick.hidden = stickHidden;
+    // 批次54：十字底板与四向命中共进退——按键档才出来，摇杆档 / 一键隐藏一并让位
+    if (_dpadCrossView) _dpadCrossView.hidden = (!_dpadMode || _padAllHidden);
     _stick.inputEnabled = (allowInput && !stickHidden);
     if (!_stick.inputEnabled) [_stick releaseIfNeeded];
 
@@ -4797,15 +5492,16 @@ NS_ASSUME_NONNULL_END
     keyLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
     [panel addSubview:keyLabel];
 
-    // 单键目标选择：批次44 起只列 6 个可见控件（start / select 已隐藏，不再提供选中），两行三列
-    NSArray<NSString *> *titles = @[@"摇杆", @"A", @"B", @"连发A", @"连发B", @"A+B"];
+    // 单键目标选择：批次四十三起列 10 个可编辑控件（start / select 仍不提供），两行五列
+    NSArray<NSString *> *titles = @[@"摇杆", @"A", @"B", @"连发A", @"连发B", @"A+B", @"上", @"下", @"左", @"右"];
     CGFloat gap = 8.0;
-    CGFloat btnW = floor((panelW - 32.0 - gap * 2.0) / 3.0);
+    NSInteger perRow = 5;
+    CGFloat btnW = floor((panelW - 32.0 - gap * (perRow - 1)) / perRow);
     for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
         NSInteger realIndex = PadControlIndexForEditable(i);
         if (realIndex == NSNotFound) continue;
-        NSInteger row = i / 3;
-        NSInteger col = i % 3;
+        NSInteger row = i / perRow;
+        NSInteger col = i % perRow;
         UIButton *t = [UIButton buttonWithType:UIButtonTypeSystem];
         t.tag = 900 + realIndex;
         t.frame = CGRectMake(16.0 + col * (btnW + gap), 122.0 + row * 38.0, btnW, 32.0);
@@ -4827,7 +5523,7 @@ NS_ASSUME_NONNULL_END
     keySlider.minimumValue = (float)kPadScaleMin;
     keySlider.maximumValue = (float)kPadScaleMax;
     NSInteger sel = _selectedPadIndex;
-    if (sel != NSNotFound && sel >= 0 && sel < 8) {
+    if (sel != NSNotFound && sel >= 0 && sel < kPadControlCount) {
         keySlider.value = (float)[self keyScaleForName:kPadControlNames[sel]];
     } else {
         keySlider.value = 1.0f;
@@ -4899,7 +5595,7 @@ NS_ASSUME_NONNULL_END
 /// 选择要单独调大小的控件（不影响任何位置）
 - (void)keySizeTargetTapped:(UIButton *)sender {
     NSInteger idx = sender.tag - 900;
-    if (idx < 0 || idx >= 8) return;
+    if (idx < 0 || idx >= kPadControlCount) return;
     _selectedPadIndex = idx;
 
     for (NSInteger i = 0; i < kPadEditableControlCount; i++) {
@@ -5039,7 +5735,7 @@ NS_ASSUME_NONNULL_END
     UILabel *keyLabel = (UILabel *)[_tunePanel viewWithTag:803];
     if (keyLabel) {
         NSInteger idx = _selectedPadIndex;
-        if (idx == NSNotFound || idx < 0 || idx >= 8) {
+        if (idx == NSNotFound || idx < 0 || idx >= kPadControlCount) {
             keyLabel.text = @"单键大小：请先点选下方目标按键";
         } else {
             keyLabel.text = [NSString stringWithFormat:@"单键大小（%@）：%.2f 倍",
@@ -5093,7 +5789,7 @@ NS_ASSUME_NONNULL_END
 
 - (void)keyScaleSliderChanged:(UISlider *)slider {
     NSInteger idx = _selectedPadIndex;
-    if (idx == NSNotFound || idx < 0 || idx >= 8) return;
+    if (idx == NSNotFound || idx < 0 || idx >= kPadControlCount) return;
 
     double v = [self normalizedScale:(double)slider.value];
     NSString *name = kPadControlNames[idx];
@@ -5107,7 +5803,7 @@ NS_ASSUME_NONNULL_END
 
 - (void)keyScaleSliderCommitted:(UISlider *)slider {
     NSInteger idx = _selectedPadIndex;
-    if (idx == NSNotFound || idx < 0 || idx >= 8) return;
+    if (idx == NSNotFound || idx < 0 || idx >= kPadControlCount) return;
 
     double v = [self normalizedScale:(double)slider.value];
     [self persistKeyScale:v forName:kPadControlNames[idx]];
@@ -5128,7 +5824,7 @@ NS_ASSUME_NONNULL_END
     NSDictionary *saved = [defaults dictionaryForKey:kPrefPadLayout];
     if ([saved isKindOfClass:[NSDictionary class]] && saved.count > 0) {
         NSMutableDictionary *rest = [saved mutableCopy];
-        for (NSInteger i = 0; i < 8; i++) {
+        for (NSInteger i = 0; i < kPadControlCount; i++) {
             [rest removeObjectForKey:kPadControlNames[i]];
         }
         if (rest.count > 0) {
