@@ -1,9 +1,9 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 #
-# 鐗堟湰锛歷1.4.4 / Build 67锛堟壒娆′笁鍗佷節锛氱珫灞忔礊娲炴澘骞抽摵鐡︾墖 menu_peg_tile 绾冲叆璧勬簮鐧藉悕鍗曪級
-# 鍚為澶╁湴2 - iOS 鐩寸紪鏋勫缓鑴氭湰
-# 杩愯鐜锛歮acOS + Xcode Command Line Tools锛圙itHub Actions macos runner 浜﹀彲锛?
-# 浜х墿锛歜uild/Tunshi2.ipa锛堟湭绛惧悕鎴?ad-hoc 绛惧悕锛岄渶鏈湴鑷鍚庡畨瑁咃級
+# 版本：v1.4.6 / Build 69（批次四十一~四十三：设置页两排八列+图标、置顶动效与音效、摇杆/按键切换）
+# 吞食天地2 - iOS 直编构建脚本
+# 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
+# 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
 #
 set -euo pipefail
 
@@ -22,35 +22,35 @@ BUNDLE="$PAYLOAD_DIR/$APP_NAME.app"
 MIN_IOS="${MIN_IOS:-13.0}"
 ARCH="${ARCH:-arm64}"
 
-log() { printf '\033[1;36m[鏋勫缓]\033[0m %s\n' "$*"; }
-die() { printf '\033[1;31m[澶辫触]\033[0m %s\n' "$*" >&2; exit 1; }
+log() { printf '\033[1;36m[构建]\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m[失败]\033[0m %s\n' "$*" >&2; exit 1; }
 
-log "宸ョ▼鏍圭洰褰? $ROOT"
+log "工程根目录: $ROOT"
 
-# ---------- 浠庡帇缂╁寘杩樺師宸ョ▼锛堜粨搴撶簿绠€妯″紡锛?----------
+# ---------- 从压缩包还原工程（仓库精简模式） ----------
 if [ -f "$ROOT/core.zip" ] && [ ! -d "$CORE_ROOT" ]; then
-  log "瑙ｅ帇妯℃嫙鍣ㄦ牳蹇?core.zip..."
+  log "解压模拟器核心 core.zip..."
   unzip -q -o "$ROOT/core.zip" -d "$ROOT"
 fi
 if [ -f "$ROOT/app.zip" ] && [ ! -d "$APP_SRC" ]; then
-  log "瑙ｅ帇搴旂敤灞?app.zip..."
+  log "解压应用层 app.zip..."
   unzip -q -o "$ROOT/app.zip" -d "$ROOT"
 fi
 if [ -f "$ROOT/roms.zip" ] && [ ! -d "$ROOT/roms" ]; then
-  log "瑙ｅ帇娓告垙 ROM 鍖?roms.zip..."
+  log "解压游戏 ROM 包 roms.zip..."
   unzip -q -o "$ROOT/roms.zip" -d "$ROOT"
 fi
 
-[ -d "$APP_SRC" ] || die "鎵句笉鍒板簲鐢ㄦ簮鐮佺洰褰? $APP_SRC"
-[ -d "$CORE_DIR" ] || die "鎵句笉鍒版ā鎷熷櫒鏍稿績婧愮爜鐩綍: $CORE_DIR"
+[ -d "$APP_SRC" ] || die "找不到应用源码目录: $APP_SRC"
+[ -d "$CORE_DIR" ] || die "找不到模拟器核心源码目录: $CORE_DIR"
 
-command -v xcrun >/dev/null 2>&1 || die "鏈壘鍒?xcrun锛岃鍦?macOS 涓斿凡瀹夎 Xcode Command Line Tools 鐨勭幆澧冭繍琛?
+command -v xcrun >/dev/null 2>&1 || die "未找到 xcrun，请在 macOS 且已安装 Xcode Command Line Tools 的环境运行"
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 CC="$(xcrun --sdk iphoneos --find clang)"
 CXX="$(xcrun --sdk iphoneos --find clang++)"
 log "iOS SDK: $SDK"
-log "鐩爣: $ARCH-apple-ios$MIN_IOS"
+log "目标: $ARCH-apple-ios$MIN_IOS"
 
 COMMON=(-target "$ARCH-apple-ios$MIN_IOS" -isysroot "$SDK" -O2 -w -fno-common -DNDEBUG)
 COREDEFS=(-D__LIBRETRO__ -DPATH_MAX=1024 -DFCEU_VERSION_NUMERIC=9900 -DFRONTEND_SUPPORTS_RGB888)
@@ -62,7 +62,7 @@ CORE_INC=(
   -I"$CORE_DIR/boards"
 )
 
-# ---------- 鏀堕泦鏍稿績婧愭枃浠?----------
+# ---------- 收集核心源文件 ----------
 CORE_SRCS=()
 
 add_core() {
@@ -82,11 +82,11 @@ do
   add_core "$f"
 done
 
-# mapper锛堟墿灞曟澘锛変笌杈撳叆璁惧
+# mapper（扩展板）与输入设备
 while IFS= read -r -d '' f; do CORE_SRCS+=("$f"); done < <(find "$CORE_DIR/boards" -maxdepth 1 -name '*.c' -print0 | sort -z)
 while IFS= read -r -d '' f; do CORE_SRCS+=("$f"); done < <(find "$CORE_DIR/input" -maxdepth 1 -name '*.c' -print0 | sort -z)
 
-# libretro-common 杩愯鏃舵敮鎾?
+# libretro-common 运行时支撑
 for f in \
   compat/compat_posix_string.c \
   compat/compat_snprintf.c \
@@ -106,7 +106,7 @@ do
   fi
 done
 
-log "鏍稿績婧愭枃浠舵暟閲? ${#CORE_SRCS[@]}"
+log "核心源文件数量: ${#CORE_SRCS[@]}"
 
 rm -rf "$OBJ_DIR"
 mkdir -p "$OBJ_DIR" "$PAYLOAD_DIR"
@@ -122,9 +122,9 @@ for src in "${CORE_SRCS[@]}"; do
   "$CC" "${COMMON[@]}" "${COREDEFS[@]}" "${CORE_INC[@]}" -std=gnu99 -c "$src" -o "$obj"
   OBJS+=("$obj")
 done
-log "妯℃嫙鍣ㄦ牳蹇冪紪璇戝畬鎴? $idx 涓崟鍏?
+log "模拟器核心编译完成: $idx 个单元"
 
-# ---------- 缂栬瘧搴旂敤灞?----------
+# ---------- 编译应用层 ----------
 APP_IDX=0
 shopt -s nullglob
 for src in "$APP_SRC"/*.mm "$APP_SRC"/*.m "$APP_SRC"/*.c; do
@@ -135,11 +135,11 @@ for src in "$APP_SRC"/*.mm "$APP_SRC"/*.m "$APP_SRC"/*.c; do
   OBJS+=("$obj")
 done
 shopt -u nullglob
-[ "$APP_IDX" -gt 0 ] || die "搴旂敤灞傛病鏈夋壘鍒颁换浣曟簮鏂囦欢"
-log "搴旂敤灞傜紪璇戝畬鎴? $APP_IDX 涓崟鍏?
+[ "$APP_IDX" -gt 0 ] || die "应用层没有找到任何源文件"
+log "应用层编译完成: $APP_IDX 个单元"
 
-# ---------- 閾炬帴 ----------
-log "閾炬帴鍙墽琛屾枃浠?.."
+# ---------- 链接 ----------
+log "链接可执行文件..."
 "$CXX" -target "$ARCH-apple-ios$MIN_IOS" -isysroot "$SDK" \
   -fobjc-arc -fblocks \
   -o "$BUNDLE/$APP_NAME" "${OBJS[@]}" \
@@ -153,11 +153,11 @@ log "閾炬帴鍙墽琛屾枃浠?.."
   -framework CoreFoundation \
   -lc++ -lz
 
-# ---------- 缁勮 App 鍖?----------
+# ---------- 组装 App 包 ----------
 cp "$APP_SRC/Info.plist" "$BUNDLE/Info.plist"
 printf 'APPL????' > "$BUNDLE/PkgInfo"
 
-# ---------- 鍐呯疆 ROM 涓庣晫闈㈣祫婧?----------
+# ---------- 内置 ROM 与界面资源 ----------
 ROMS_DIR="$ROOT/roms"
 if [ -d "$ROMS_DIR" ]; then
   mkdir -p "$BUNDLE/roms"
@@ -166,33 +166,33 @@ if [ -d "$ROMS_DIR" ]; then
     cp "$ROMS_DIR/roms.json" "$BUNDLE/roms/roms.json"
   fi
   ROM_COUNT=$(ls -1 "$BUNDLE/roms"/*.nes 2>/dev/null | wc -l | tr -d ' ')
-  log "宸插唴缃?ROM: $ROM_COUNT 娆?
+  log "已内置 ROM: $ROM_COUNT 款"
 else
-  log "璀﹀憡: 鏈壘鍒?roms 鐩綍锛孉pp 灏嗘棤娉曞姞杞芥父鎴?
+  log "警告: 未找到 roms 目录，App 将无法加载游戏"
 fi
 
-# 鍏煎鏃ц矾寰勶細鍗?ROM 妯″紡
+# 兼容旧路径：单 ROM 模式
 if [ -f "$ROM_FILE" ]; then
   cp "$ROM_FILE" "$BUNDLE/game.nes"
-  log "宸插唴缃崟 ROM: $ROM_FILE"
+  log "已内置单 ROM: $ROM_FILE"
 fi
 
-# 搴旂敤鍥炬爣銆佽彍鍗曡儗鏅€佸崱甯︽鏋跺浘銆佹爣绛炬爮鍥炬爣涓庡崱闈㈠浘鏍囷紙鎵规B锛歵ab_*锛涙壒娆锛歝ard_* 涓夊€嶇巼鏃ュ涓ゅ蹇呴』杩?bundle锛屽惁鍒欏脊灞備笌鍕鹃€夐€€鍥炶嚜缁?绌虹櫧锛涙壒娆″崄鍏細pad_* 浜斿浘鏍囦笁鍊嶇巼鏃ュ涓ゅ杩?bundle锛涙壒娆?4锛歱anel_* / panel2_* 闈㈡澘鍥炬爣 9 缁勪笁鍊嶇巼鏃ュ涓ゅ杩?bundle锛涙壒娆′笁鍗佸叚锛歴ettings_* 璁剧疆椤靛浘鏍囪繘鍑烘棩蹇楀叆鍙ｏ紱鎵规涓夊崄涔濓細menu_peg* 绔栧睆娲炴礊鏉垮钩閾虹摝鐗囧繀椤昏繘 bundle锛屽惁鍒欑珫灞忛€€鍥炵函搴曡壊锛?
+# 应用图标、菜单背景、卡带框架图、标签栏图标与卡面图标（批次B：tab_*；批次C：card_* 三倍率日夜两套必须进 bundle，否则弹层与勾选退回自绘/空白；批次十八：pad_* 五图标三倍率日夜两套进 bundle；批次44：panel_* / panel2_* 面板图标 9 组三倍率日夜两套进 bundle；批次三十六：settings_* 设置页图标进出日志入口；批次三十九：menu_peg* 竖屏洞洞板平铺瓦片必须进 bundle，否则竖屏退回纯底色）
 for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/menu_peg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/settings_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/sfx_*.m4a; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
 done
-log "宸插鍒跺浘鏍囥€佽儗鏅€佸崱甯︽鏋朵笌鑿滃崟闊虫晥璧勬簮"
+log "已复制图标、背景、卡带框架与菜单音效资源"
 
-# ---------- 鎵规涓冿細姣忔 ROM 涓€寮?96脳90 鐪熷抚鐢婚潰锛坒rames/gNNN.png锛?---------
+# ---------- 批次七：每款 ROM 一张 96×90 真帧画面（frames/gNNN.png）----------
 if [ -d "$APP_SRC/frames" ]; then
   mkdir -p "$BUNDLE/frames"
   cp "$APP_SRC"/frames/*.png "$BUNDLE/frames"/ 2>/dev/null || true
   FRAME_COUNT=$(ls -1 "$BUNDLE/frames"/*.png 2>/dev/null | wc -l | tr -d ' ')
-  log "宸插唴缃湡甯х敾闈? $FRAME_COUNT 寮?
+  log "已内置真帧画面: $FRAME_COUNT 张"
 else
-  log "璀﹀憡: 鏈壘鍒?frames 鐩綍锛屾墍鏈夊崱鐗囧皢鍥為€€鍒板崰浣嶆牱寮?
+  log "警告: 未找到 frames 目录，所有卡片将回退到占位样式"
 fi
 
 xattr -cr "$BUNDLE" 2>/dev/null || true
@@ -200,14 +200,14 @@ rm -rf "$BUNDLE/_CodeSignature"
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - --timestamp=none "$BUNDLE" >/dev/null 2>&1 \
-    && log "宸插畬鎴?ad-hoc 绛惧悕" \
-    || log "ad-hoc 绛惧悕澶辫触锛岃烦杩囷紙鑷宸ュ叿浼氶噸鏂扮鍚嶏級"
+    && log "已完成 ad-hoc 签名" \
+    || log "ad-hoc 签名失败，跳过（自签工具会重新签名）"
 fi
 
-# ---------- 鎵撳寘 IPA ----------
-log "鎵撳寘 IPA..."
+# ---------- 打包 IPA ----------
+log "打包 IPA..."
 rm -f "$OUT_DIR/$APP_NAME.ipa"
 ( cd "$OUT_DIR" && zip -qr "$APP_NAME.ipa" Payload )
 
 ls -lh "$OUT_DIR/$APP_NAME.ipa"
-log "鏋勫缓鎴愬姛: $OUT_DIR/$APP_NAME.ipa"
+log "构建成功: $OUT_DIR/$APP_NAME.ipa"
