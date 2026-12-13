@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "bundle_version": "1.5.2",
+  "text_burned": false,
+  "note": "48 张无字版母版；五键字符由代码按 text_style 绘制，字符位置为画布正中心",
+  "canvas": {
+    "dpad": [
+      768,
+      768
+    ],
+    "joy": [
+      768,
+      768
+    ],
+    "button": [
+      512,
+      512
+    ]
+  },
+  "align": {
+    "dpad_up": [
+      279,
+      81,
+      490,
+      279
+    ],
+    "dpad_left": [
+      81,
+      279,
+      279,
+      490
+    ],
+    "dpad_down": [
+      279,
+      490,
+      490,
+      687
+    ],
+    "dpad_right": [
+      490,
+      279,
+      687,
+      490
+    ],
+    "dpad_center": [
+      279,
+      279,
+      490,
+      490
+    ],
+    "joy_cap": [
+      87,
+      87,
+      681,
+      681
+    ],
+    "joy_base": [
+      61,
+      61,
+      707,
+      707
+    ],
+    "button": [
+      53,
+      53,
+      459,
+      459
+    ]
+  },
+  "text_style": {
+    "font": "Arial-Black",
+    "anchor": [
+      0.5,
+      0.52
+    ],
+    "cap_ratio_single": 0.34,
+    "cap_ratio_double": 0.26,
+    "min_pt": 9,
+    "max_width_ratio": 0.58,
+    "plastic": {
+      "mode": "flat",
+      "fill": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "shadow": null,
+      "glow": null
+    },
+    "cartoon": {
+      "mode": "flat",
+      "fill": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "shadow": [
+        0,
+        0,
+        0,
+        85
+      ],
+      "glow": null
+    },
+    "glass": {
+      "mode": "flat",
+      "fill": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "shadow": [
+        0,
+        0,
+        0,
+        95
+      ],
+      "glow": [
+        210,
+        240,
+        255,
+        60
+      ]
+    },
+    "metal": {
+      "mode": "engrave",
+      "fill": [
+        56,
+        62,
+        72,
+        248
+      ],
+      "shadow": null,
+      "glow": null,
+      "hi": [
+        255,
+        255,
+        255,
+        62
+      ],
+      "hi_offset_ratio": 0.012
+    }
+  },
+  "skins": {
+    "plastic": {
+      "name": "真实塑料风",
+      "dir": "skin_real_plastic",
+      "files": [
+        "skin_plastic_dpad_up.png",
+        "skin_plastic_dpad_left.png",
+        "skin_plastic_dpad_down.png",
+        "skin_plastic_dpad_right.png",
+        "skin_plastic_dpad_center.png",
+        "skin_plastic_joy_base.png",
+        "skin_plastic_joy_cap.png",
+        "skin_plastic_btn_a_plus.png",
+        "skin_plastic_btn_a.png",
+        "skin_plastic_btn_ab.png",
+        "skin_plastic_btn_b.png",
+        "skin_plastic_btn_b_plus.png"
+      ]
+    },
+    "cartoon": {
+      "name": "卡通3D风",
+      "dir": "skin_cartoon3d",
+      "files": [
+        "skin_cartoon_dpad_up.png",
+        "skin_cartoon_dpad_left.png",
+        "skin_cartoon_dpad_down.png",
+        "skin_cartoon_dpad_right.png",
+        "skin_cartoon_dpad_center.png",
+        "skin_cartoon_joy_base.png",
+        "skin_cartoon_joy_cap.png",
+        "skin_cartoon_btn_a_plus.png",
+        "skin_cartoon_btn_a.png",
+        "skin_cartoon_btn_ab.png",
+        "skin_cartoon_btn_b.png",
+        "skin_cartoon_btn_b_plus.png"
+      ]
+    },
+    "glass": {
+      "name": "玻璃质感",
+      "dir": "skin_glass",
+      "files": [
+        "skin_glass_dpad_up.png",
+        "skin_glass_dpad_left.png",
+        "skin_glass_dpad_down.png",
+        "skin_glass_dpad_right.png",
+        "skin_glass_dpad_center.png",
+        "skin_glass_joy_base.png",
+        "skin_glass_joy_cap.png",
+        "skin_glass_btn_a_plus.png",
+        "skin_glass_btn_a.png",
+        "skin_glass_btn_ab.png",
+        "skin_glass_btn_b.png",
+        "skin_glass_btn_b_plus.png"
+      ]
+    },
+    "metal": {
+      "name": "金属质感",
+      "dir": "skin_metal",
+      "files": [
+        "skin_metal_dpad_up.png",
+        "skin_metal_dpad_left.png",
+        "skin_metal_dpad_down.png",
+        "skin_metal_dpad_right.png",
+        "skin_metal_dpad_center.png",
+        "skin_metal_joy_base.png",
+        "skin_metal_joy_cap.png",
+        "skin_metal_btn_a_plus.png",
+        "skin_metal_btn_a.png",
+        "skin_metal_btn_ab.png",
+        "skin_metal_btn_b.png",
+        "skin_metal_btn_b_plus.png"
+      ]
+    }
+  }
+}
