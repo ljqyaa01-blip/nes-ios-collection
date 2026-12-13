@@ -8,6 +8,7 @@
 #import "NESCore.h"
 #import "GameScreenView.h"
 #import "PadButton.h"
+#import "PadSkin.h"
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
@@ -86,11 +87,88 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     [self setNeedsDisplay];
 }
 
+/// 批次57：皮肤态十字键。素材画布 768、主体 602，五张图共用一个映射，
+/// 臂区画布坐标（279,83 / 279,490 / 83,279 / 490,279 / 279,279）按 S/602 缩放后落位，
+/// 完整保留素材真实比例，不再用矢量臂宽推算。
+- (void)drawSkinCrossInBounds:(CGRect)bounds side:(CGFloat)S {
+    CGFloat ox = (CGRectGetWidth(bounds) - S) * 0.5;
+    CGFloat oy = (CGRectGetHeight(bounds) - S) * 0.5;
+    CGFloat side = S * [PadSkin dpadImageRatio];       // 整幅图边长（主体 = S）
+    CGFloat imgX = ox + (S - side) * 0.5;
+    CGFloat imgY = oy + (S - side) * 0.5;
+    CGFloat k = S / 602.0;                             // 素材 1px ↔ 视图尺寸
+
+    NSArray<NSString *> *parts = @[@"dpad_center", @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
+    for (NSString *part in parts) {
+        UIImage *img = [PadSkin imageForPart:part];
+        if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
+    }
+
+    // 四臂按住高亮（区域与素材臂完全对齐，圆角内收防溢出）
+    static const NSInteger kArmMasks[4] = {1, 2, 4, 8};
+    CGRect arms[4] = {
+        CGRectMake(imgX + 279.0 * k, imgY + 83.0 * k,  211.0 * k, 196.0 * k),
+        CGRectMake(imgX + 279.0 * k, imgY + 490.0 * k, 211.0 * k, 195.0 * k),
+        CGRectMake(imgX + 83.0 * k,  imgY + 279.0 * k, 196.0 * k, 211.0 * k),
+        CGRectMake(imgX + 490.0 * k, imgY + 279.0 * k, 195.0 * k, 211.0 * k)
+    };
+    CGFloat armCorner = 211.0 * k * 0.28;
+    // 批次58（v1.5.3）：按下态与按键、摇杆统一为「0.96 缩放 + 白色 0.08 提亮」。
+    // 做法：裁到被按下的那一臂，把整幅十字图以整体中心为轴缩到 0.96 重绘一遍，
+    // 再叠一层白色 0.08，臂区之外的像素被裁掉，不会影响其余三臂与中心。
+    CGPoint crossCenter = CGPointMake(imgX + side * 0.5, imgY + side * 0.5);
+    for (NSInteger i = 0; i < 4; i++) {
+        if ((_directionMask & kArmMasks[i]) == 0) continue;
+        CGContextRef armCtx = UIGraphicsGetCurrentContext();
+        if (!armCtx) break;
+        CGContextSaveGState(armCtx);
+        UIBezierPath *armPath = [UIBezierPath bezierPathWithRoundedRect:arms[i] cornerRadius:armCorner];
+        [armPath addClip];
+        CGContextTranslateCTM(armCtx, crossCenter.x, crossCenter.y);
+        CGContextScaleCTM(armCtx, 0.96, 0.96);
+        CGContextTranslateCTM(armCtx, -crossCenter.x, -crossCenter.y);
+        for (NSString *part in parts) {
+            UIImage *img = [PadSkin imageForPart:part];
+            if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
+        }
+        [[UIColor colorWithWhite:1.0 alpha:0.08] setFill];
+        UIRectFill(bounds);
+        CGContextRestoreGState(armCtx);
+    }
+
+    // 中心枢轴按下时轻亮，对应原矢量中心点反馈
+    if (_directionMask != 0) {
+        CGRect dot = CGRectMake(imgX + 279.0 * k, imgY + 279.0 * k, 211.0 * k, 211.0 * k);
+        [[UIColor colorWithWhite:1.0 alpha:0.10] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(dot, dot.size.width * 0.22, dot.size.height * 0.22)] fill];
+    }
+
+    if (_editingLayout) {
+        CGFloat pad = S * 0.03;
+        CGRect boxFrame = CGRectMake(ox + pad, oy + pad, S - pad * 2.0, S - pad * 2.0);
+        UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:boxFrame cornerRadius:(S - pad * 2.0) * 0.16];
+        box.lineWidth = _selectedInEditing ? 2.0 : 1.2;
+        CGFloat dashes[2] = {4.0, 3.0};
+        [box setLineDash:dashes count:2 phase:0.0];
+        UIColor *boxColor = _selectedInEditing
+            ? [UIColor colorWithRed:1.0 green:0.82 blue:0.2 alpha:0.95]
+            : [UIColor colorWithWhite:1.0 alpha:0.30];
+        [boxColor setStroke];
+        [box stroke];
+    }
+}
+
 /// 批次55 重绘：把十字收细收小——臂宽由 0.50S 收到 0.30S，整体内缩 3% 留白，
 /// 底板 / 描边 / 高亮统一降一档透明度，中心枢轴点更小，不再是一整块粗十字。
 - (void)drawRect:(CGRect)rect {
     CGFloat S = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
     if (S < 12.0) return;
+
+    // 批次57：皮肤态优先（有素材贴图），取不到图才走下面的原矢量十字
+    if ([PadSkin imageForPart:@"dpad_up"]) {
+        [self drawSkinCrossInBounds:self.bounds side:S];
+        return;
+    }
     CGFloat ox = (CGRectGetWidth(self.bounds) - S) * 0.5;
     CGFloat oy = (CGRectGetHeight(self.bounds) - S) * 0.5;
 
@@ -1285,6 +1363,10 @@ NS_ASSUME_NONNULL_END
 
 @end
 
+/// 批次57：摇杆帽 / 底盘比例，取自素材实测（joy_cap 主体 590px / joy_base 主体 642px）。
+/// 摇杆按素材真实比例绘制，行程随之收缩，maxKnobRadius 与方向死区都由此推导。
+static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
+
 @implementation NESStickView {
     /// 当前跟踪的手指（松手时立即置 nil，不长期持有）
     UITouch *_activeTouch;
@@ -1354,7 +1436,10 @@ NS_ASSUME_NONNULL_END
 }
 
 - (CGFloat)maxKnobRadius {
-    CGFloat r = _radius * 0.58;   // R - 头半径(0.42R)
+    // 批次57：摇杆帽按素材真实比例占到底盘 0.9189R，可推行程只剩 R-headR。
+    // 保底 0.25R，避免帽贴边时推不出方向（死区已同步收到 0.11R）。
+    CGFloat r = _radius - _radius * kNESStickHeadRatio;
+    r = MAX(r, _radius * 0.25);
     return MAX(10.0, r);
 }
 
@@ -1362,7 +1447,9 @@ NS_ASSUME_NONNULL_END
 
 + (NSInteger)directionMaskForOffset:(CGPoint)offset radius:(CGFloat)radius {
     CGFloat R = radius > 1.0 ? radius : 1.0;
-    CGFloat dead = R * 0.25;
+    // 批次57：摇杆帽放大到 0.9189R 后可用行程只剩 0.25R，死区由 0.25R 收到 0.11R，
+    // 否则必须把摇杆推到底才刚过死区，方向出不来。
+    CGFloat dead = R * 0.11;
     CGFloat d = (CGFloat)sqrt((double)(offset.x * offset.x + offset.y * offset.y));
     if (d < dead) return 0;
 
@@ -1516,10 +1603,61 @@ NS_ASSUME_NONNULL_END
 
 #pragma mark 绘制
 
+/// 批次57：皮肤态摇杆。底盘图与摇杆帽图同为 768 画布，按「同一整幅尺寸、各自中心落位」
+/// 绘制，帽/盘 = 590/642 的素材真实比例自动成立，无需分别换算。
+- (BOOL)drawSkinArtworkInBounds:(CGRect)bounds radius:(CGFloat)R {
+    UIImage *baseImage = [PadSkin imageForPart:@"joy_base"];
+    UIImage *capImage = [PadSkin imageForPart:@"joy_cap"];
+    if (!baseImage || !capImage) return NO;
+
+    CGPoint c = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    CGFloat side = (R * 2.0) * [PadSkin stickImageRatio];      // 底盘主体 642 ↔ 2R
+    [baseImage drawInRect:CGRectMake(c.x - side * 0.5, c.y - side * 0.5, side, side)];
+
+    CGFloat headR = R * kNESStickHeadRatio;                    // 0.9189R，与素材一致
+    CGPoint kc = CGPointMake(c.x + _knobOffset.x, c.y + _knobOffset.y);
+    // 批次58（v1.5.3）：按下态与按键、十字键统一为「0.96 缩放 + 白色 0.08 提亮」，
+    // 缩放围绕摇杆帽自身中心，摇杆判定半径 _radius 不动。
+    CGFloat capSide = _pressed ? side * 0.96 : side;
+    [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)];
+
+    if (_pressed) {
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        if (ctx) {
+            CGFloat hr = headR * 0.96;
+            CGContextSaveGState(ctx);
+            CGContextAddEllipseInRect(ctx, CGRectMake(kc.x - hr, kc.y - hr, hr * 2.0, hr * 2.0));
+            CGContextClip(ctx);
+            [[UIColor colorWithWhite:1.0 alpha:0.08] setFill];
+            UIRectFill(bounds);
+            CGContextRestoreGState(ctx);
+        }
+    }
+
+    // 编辑模式：虚线边框提示可拖动，选中时金色高亮
+    if (_editingLayout) {
+        CGFloat inset = R * 0.42;
+        CGRect borderRect = CGRectInset(bounds, inset, inset);
+        UIBezierPath *border = [UIBezierPath bezierPathWithOvalInRect:borderRect];
+        CGFloat dashes[2] = {4.0, 3.0};
+        [border setLineDash:dashes count:2 phase:0.0];
+        border.lineWidth = _selectedInEditing ? 2.0 : 1.0;
+        UIColor *borderColor = _selectedInEditing
+            ? [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:1.0]
+            : [UIColor colorWithWhite:1.0 alpha:0.30];
+        [borderColor setStroke];
+        [border stroke];
+    }
+    return YES;
+}
+
 - (void)drawRect:(CGRect)rect {
     CGPoint c = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
     CGFloat R = _radius > 1.0 ? _radius : MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.5;
     if (R < 1.0) return;
+
+    // 批次57：皮肤态优先（有素材贴图），取不到图才走下面的原矢量摇杆
+    if ([self drawSkinArtworkInBounds:self.bounds radius:R]) return;
 
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
@@ -1719,10 +1857,30 @@ NS_ASSUME_NONNULL_END
 
 #pragma mark - 生命周期
 
+/// 批次57：递归标脏，皮肤切换后整棵手柄视图树按新素材重绘
+- (void)setNeedsDisplayRecursively:(UIView *)view {
+    if (!view) return;
+    [view setNeedsDisplay];
+    for (UIView *sub in view.subviews) {
+        [self setNeedsDisplayRecursively:sub];
+    }
+}
+
+- (void)handlePadSkinDidChange:(NSNotification *)notification {
+    if (![self isViewLoaded]) return;
+    [self setNeedsDisplayRecursively:self.view];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
 
     self.view.backgroundColor = [UIColor blackColor];
+
+    // 批次57：皮肤切换后按新素材重绘手柄
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handlePadSkinDidChange:)
+                                                 name:PadSkinDidChangeNotification
+                                               object:nil];
     // 根视图必须能同时接收多根手指，否则子视图也无法多点按压
     self.view.userInteractionEnabled = YES;
     self.view.multipleTouchEnabled = YES;
@@ -2046,9 +2204,17 @@ NS_ASSUME_NONNULL_END
     _btnSelect = [PadButton buttonWithShape:PadButtonShapeRoundedRect];
 
     _btnA.titleLabel.text = @"A";
+    _btnA.skinPartName = @"btn_a";
+    _btnA.skinGlyphText = @"A";
     _btnB.titleLabel.text = @"B";
+    _btnB.skinPartName = @"btn_b";
+    _btnB.skinGlyphText = @"B";
     _btnTurboA.titleLabel.text = @"A＋";
+    _btnTurboA.skinPartName = @"btn_a_plus";
+    _btnTurboA.skinGlyphText = @"A＋";
     _btnTurboB.titleLabel.text = @"B＋";
+    _btnTurboB.skinPartName = @"btn_b_plus";
+    _btnTurboB.skinGlyphText = @"B＋";
     _btnStart.titleLabel.text = @"开始";
     _btnSelect.titleLabel.text = @"选择";
 
@@ -2115,6 +2281,8 @@ NS_ASSUME_NONNULL_END
         _btnAB.tag = 6;
         _btnAB.inputEnabled = YES;
         _btnAB.titleLabel.text = @"AB";
+    _btnAB.skinPartName = @"btn_ab";
+    _btnAB.skinGlyphText = @"AB";
         _btnAB.titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.97];
         __weak PlayViewController *weakAB = self;
         _btnAB.onPressChanged = ^(BOOL pressed) {

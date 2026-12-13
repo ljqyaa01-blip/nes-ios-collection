@@ -31,6 +31,7 @@
 #import "NESCardActionMenu.h"
 #import "NESActionLog.h"
 #import "AudioOut.h"
+#import "PadSkin.h"
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
@@ -105,7 +106,13 @@ static const CGFloat kGridShelfSpace    = 12.0;   // 卡片下方为搁板预留
 // 批次三十八：置顶卡片落位规格
 // 行高 222 = 卡片高 145.5 + 倾斜后外接框多出来的部分（145.5*cos35 + 列宽*sin35 ≈ 193.8）留白，
 // 顶部内边距单独再留 34，避免倾斜后的上角顶到副标题。
-static const CGFloat kPinnedRowHeight      = 222.0;
+static const CGFloat kPinnedRowHeight      = 222.0;   // 批次四十起废弃：行高改按格宽动态算（pinnedRowHeightForWidth:）
+// 批次四十：置顶区改横向流式。倾斜 35° 后卡片外接框比卡面宽，一格里必须放得下外接框 + 列距，
+// 否则相邻两枚的边角会压在一起。格宽按屏宽均分后向下取整，排满自动换行。
+static const CGFloat kPinnedCellMinWidth   = 141.0;
+static const CGFloat kPinnedRowBottomPad   = 12.0;
+// 竖屏夜间压暗罩强度：与 nightShade 0.45 叠加后，252 的白孔约落到 75 灰（目标 72~78）
+static const CGFloat kPortraitDimmerAlpha  = 0.46;
 static const CGFloat kPinnedRowTopInset    = 34.0;
 static const CGFloat kPinnedCardScale      = 0.92;
 static const CGFloat kPinnedTiltDegrees    = 35.0;   // 逆时针 35 度
@@ -1687,6 +1694,13 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
                   note:(NSString *)note
                   hint:(NSString *)hint
           confirmTitle:(NSString *)confirmTitle;
+/// 批次四十：单按钮玻璃提示。日志位置这类「只报信息、不需要二选一」的弹框统一走这里，
+/// 与导出日志的确认框共用同一套磨砂参数（超薄材质 + 霜层 + 顶部高光 + 外环）。
++ (void)presentNoticeInView:(UIView *)host
+                      title:(NSString *)title
+                       note:(NSString *)note
+                      night:(CGFloat)night
+                buttonTitle:(NSString *)buttonTitle;
 @end
 
 @implementation NESGlassConfirmView {
@@ -1703,6 +1717,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     UIButton *_confirmButton;
     void (^_onConfirm)(void);
     CGFloat _nightT;
+    BOOL _singleButton;   // 批次四十：单按钮提示（日志位置这类只报信息的场景）
 }
 
 + (void)presentInView:(UIView *)host
@@ -1732,6 +1747,31 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     view->_nightT = MAX(0.0, MIN(1.0, night));
     [view buildWithTitle:title note:note hint:hint confirmTitle:confirmTitle];
     view->_onConfirm = [onConfirm copy];
+    view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [host addSubview:view];
+
+    view.alpha = 0.0;
+    view->_card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    [UIView animateWithDuration:0.22
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        view.alpha = 1.0;
+        view->_card.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
++ (void)presentNoticeInView:(UIView *)host
+                      title:(NSString *)title
+                       note:(NSString *)note
+                      night:(CGFloat)night
+                buttonTitle:(NSString *)buttonTitle {
+    if (!host) return;
+    [self dismissAllFromView:host animated:NO];
+    NESGlassConfirmView *view = [[NESGlassConfirmView alloc] initWithFrame:host.bounds];
+    view->_nightT = MAX(0.0, MIN(1.0, night));
+    view->_singleButton = YES;
+    [view buildWithTitle:title note:note hint:nil confirmTitle:buttonTitle];
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [host addSubview:view];
 
@@ -1834,7 +1874,8 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     _noteLabel.layer.masksToBounds = NO;
     _noteLabel.text = note;
     _noteLabel.textAlignment = NSTextAlignmentCenter;
-    _noteLabel.numberOfLines = 2;
+    // 批次四十：单按钮提示要铺开整段路径，放开行数限制
+    _noteLabel.numberOfLines = _singleButton ? 0 : 2;
     _noteLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     _noteLabel.textColor = [cardInk colorWithAlphaComponent:0.98];
     [_cardBlur.contentView addSubview:_noteLabel];
@@ -1868,6 +1909,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     // 按钮必须挂在 _card 上（而不是 _cardBlur.contentView）：UIVisualEffectView 的
     // contentView 交互行为受其父视图与 effect 状态影响，挂进去会出现弹窗可见但点不动
     [_cancelButton addTarget:self action:@selector(dismissSelf) forControlEvents:UIControlEventTouchUpInside];
+    _cancelButton.hidden = _singleButton;
     [_card addSubview:_cancelButton];
 
     _confirmButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1931,7 +1973,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     CGFloat cardW = MIN(300.0, MAX(240.0, W - 84.0));
     // 批次三十六：带小字说明时卡片加高，避免 hint 压到按钮
     // 批次三十七：note 12pt / hint 11pt 后行高变大，同步加高卡片，保证两行不截断
-    CGFloat cardH = (_hintLabel ? 206.0 : 182.0);
+    CGFloat cardH = _singleButton ? 232.0 : (_hintLabel ? 206.0 : 182.0);
     _card.frame = CGRectMake(round((W - cardW) * 0.5), round((H - cardH) * 0.5), cardW, cardH);
 
     _cardBlur.frame = _card.bounds;
@@ -1942,7 +1984,12 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
                                               cornerRadius:17.5].CGPath;
 
     _titleLabel.frame = CGRectMake(18.0, 26.0, cardW - 36.0, 22.0);
-    _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, 36.0);
+    if (_singleButton) {
+        // 单按钮：note 从标题下一直铺到按钮上方
+        _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, cardH - 52.0 - 38.0 - 30.0);
+    } else {
+        _noteLabel.frame = CGRectMake(18.0, 52.0, cardW - 36.0, 36.0);
+    }
     if (_hintLabel) {
         _hintLabel.frame = CGRectMake(18.0, 92.0, cardW - 36.0, 18.0);
     }
@@ -1950,8 +1997,13 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     CGFloat btnH = 38.0;
     CGFloat gap = 10.0;
     CGFloat btnW = round((cardW - 36.0 - gap) * 0.5);
-    _cancelButton.frame = CGRectMake(18.0, cardH - btnH - 22.0, btnW, btnH);
-    _confirmButton.frame = CGRectMake(18.0 + btnW + gap, cardH - btnH - 22.0, btnW, btnH);
+    if (_singleButton) {
+        _cancelButton.frame = CGRectZero;
+        _confirmButton.frame = CGRectMake(18.0, cardH - btnH - 22.0, cardW - 36.0, btnH);
+    } else {
+        _cancelButton.frame = CGRectMake(18.0, cardH - btnH - 22.0, btnW, btnH);
+        _confirmButton.frame = CGRectMake(18.0 + btnW + gap, cardH - btnH - 22.0, btnW, btnH);
+    }
 }
 
 @end
@@ -3443,14 +3495,16 @@ static const CGFloat kSettingsPillPadX   = 20.0;
 
     _tappable = tappable;
 
-    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+    // 批次四十：造型与材质对齐分类页品类胶囊——半透白底 + 亮描边，去掉投影。
+    // 原来是 0.94 的实白，压在洞洞板上就是一块不透明白片；改半透后能透出底纹，观感才统一。
+    // 尺寸（高 46 / 字号 15 / 内距 20）按需求保持不变。
+    self.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.60],
+                                         [UIColor colorWithWhite:0.06 alpha:0.46], 0.0);
     self.layer.cornerRadius = kSettingsPillHeight * 0.5;
     self.layer.borderWidth = 1.0;
-    self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.86].CGColor;
-    self.layer.shadowColor = [UIColor blackColor].CGColor;
-    self.layer.shadowOpacity = 0.10;
-    self.layer.shadowRadius = 8.0;
-    self.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+    self.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.82],
+                                           [UIColor colorWithWhite:1.0 alpha:0.16], 0.0).CGColor;
+    self.layer.shadowOpacity = 0.0;
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _titleLabel.text = title;
@@ -3497,11 +3551,12 @@ static const CGFloat kSettingsPillPadX   = 20.0;
 }
 
 - (void)applyThemeNight:(CGFloat)night {
-    self.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.94],
-                                        [UIColor colorWithWhite:0.22 alpha:0.92], night);
-    self.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.86],
-                                           [UIColor colorWithWhite:0.92 alpha:0.22], night).CGColor;
-    self.layer.shadowOpacity = 0.10 + 0.16 * night;
+    // 批次四十：与品类胶囊同一组透明度（日 白0.60 / 夜 黑0.46），描边同样日亮夜淡
+    self.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.60],
+                                         [UIColor colorWithWhite:0.06 alpha:0.46], night);
+    self.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.82],
+                                           [UIColor colorWithWhite:1.0 alpha:0.16], night).CGColor;
+    self.layer.shadowOpacity = 0.0;
     _titleLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.14 alpha:1.0],
                                           [UIColor colorWithWhite:0.96 alpha:1.0], night);
     _chevronLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.18 alpha:0.40],
@@ -3533,20 +3588,650 @@ static const CGFloat kSettingsPillPadX   = 20.0;
 
 @end
 
-#pragma mark - NESSettingsPageView（批次三十八：单列右对齐胶囊）
+#pragma mark - NESSettingsTileView（批次四十一：设置页图标卡片）
+
+// 批次四十四：设置页由「透明玻璃胶囊卡片」改为「磨砂玻璃图标底板 + 标题」。
+// 每格 = 42pt 磨砂玻璃底板（内置 22pt 模板图标）+ 12pt 两行标题，尺寸常量集中在这里。
+static const CGFloat kSettingsTileHeight    = 104.0;  // 卡片净高（批次54 加高，为状态胶囊留出固定行）
+static const CGFloat kSettingsTileTitleTop  = 62.0;   // 批次54：标题恒定的顶距，所有格子文字一条直线
+static const CGFloat kSettingsTilePillTop   = 81.0;   // 批次54：磨砂胶囊恒定顶距
+static const CGFloat kSettingsTilePillHeight = 18.0;  // 胶囊高度
+static const CGFloat kSettingsTilePillPadX  = 7.0;    // 胶囊左右内距
+static const CGFloat kSettingsTilePillRadius = 9.0;   // 胶囊圆角（拉满成半圆头）
+static const CGFloat kSettingsTileGapX      = 10.0;   // 横向间距
+static const CGFloat kSettingsTileGapY      = 14.0;   // 行间距
+static const CGFloat kSettingsTilePlateSize = 42.0;   // 磨砂玻璃底板边长
+static const CGFloat kSettingsTilePlateRadius = 13.0; // 磨砂玻璃底板圆角
+static const CGFloat kSettingsTileIconSize  = 22.0;   // 底板内图标边长（模板渲染，强对比）
+static const CGFloat kSettingsTileIconTop   = 13.0;   // 底板距卡片顶
+static const CGFloat kSettingsTileTextGap   = 8.0;    // 底板与标题间距
+static const CGFloat kSettingsTileTitleSize = 12.0;   // 标题字号
+static const CGFloat kSettingsTileSubSize   = 9.0;    // 副标题字号
+static const CGFloat kSettingsTilePadX      = 3.0;    // 标题左右内距（防长标题贴边）
+static const CGFloat kSettingsTilePadY      = 12.0;   // 网格上下留白
+static const CGFloat kSettingsTileRadius    = 16.0;   // 卡片圆角
+
+// 自动存档偏好键：与 PlayViewController 的 kPrefAutoSave 同键，两处必须一致
+static NSString *const kSettingsAutoSaveKey = @"nespad.autosave";
+// 设置页改完自动存档后广播，游戏内面板据此同步内存态
+static NSString *const kNESPrefAutoSaveDidChangeNotification = @"NESPrefAutoSaveDidChangeNotification";
+
+@interface NESSettingsTileView : UIView
+@property (nonatomic, copy) void (^onTap)(void);
+- (instancetype)initWithTitle:(NSString *)title icon:(NSString *)icon tappable:(BOOL)tappable;
+- (void)setSubtitle:(NSString *)subtitle highlighted:(BOOL)highlighted;
+- (void)applyThemeNight:(CGFloat)night;
+@end
+
+@implementation NESSettingsTileView {
+    NSString *_iconName;
+    BOOL _tappable;
+    UIView *_plateView;            // 批次四十四：磨砂玻璃图标底板（替代原透明胶囊卡片底）
+    CAGradientLayer *_plateSheen;  // 底板液面高光：上亮下透，玻璃才有厚度
+    UIImageView *_iconView;
+    UILabel *_titleLabel;
+    UILabel *_subtitleLabel;
+    UIView *_pillView;             // 批次54：状态文案 / 版号的磨砂玻璃胶囊
+    CAGradientLayer *_pillSheen;   // 胶囊液面高光，与图标底板同一套材质
+    BOOL _subtitleHighlighted;
+    CGFloat _night;
+}
+
+- (instancetype)initWithTitle:(NSString *)title icon:(NSString *)icon tappable:(BOOL)tappable {
+    self = [super initWithFrame:CGRectMake(0.0, 0.0, 88.0, kSettingsTileHeight)];
+    if (!self) return nil;
+    _iconName = [icon copy];
+    _tappable = tappable;
+    _night = 0.0;
+
+    // 批次四十四：卡片本体彻底去胶囊——不再有整块底色与描边，只留一个图标底板
+    self.backgroundColor = [UIColor clearColor];
+    self.layer.cornerRadius = 0.0;
+    self.layer.borderWidth = 0.0;
+    self.layer.shadowOpacity = 0.0;
+
+    // 磨砂玻璃底板：半透明底 + 顶部液面高光 + 1pt 亮边，全部自绘（不叠 UIVisualEffectView）
+    _plateView = [[UIView alloc] initWithFrame:CGRectZero];
+    _plateView.userInteractionEnabled = NO;
+    _plateView.backgroundColor = [UIColor clearColor];
+    _plateView.layer.cornerRadius = kSettingsTilePlateRadius;
+    _plateView.layer.masksToBounds = YES;
+    _plateView.layer.borderWidth = 1.0;
+    [self addSubview:_plateView];
+
+    _plateSheen = [CAGradientLayer layer];
+    _plateSheen.startPoint = CGPointMake(0.5, 0.0);
+    _plateSheen.endPoint = CGPointMake(0.5, 1.0);
+    [_plateView.layer addSublayer:_plateSheen];
+
+    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;   // 按底板内边长等比铺满，禁止拉伸变形
+    _iconView.backgroundColor = [UIColor clearColor];
+    [_plateView addSubview:_iconView];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = title;
+    _titleLabel.font = [UIFont systemFontOfSize:kSettingsTileTitleSize weight:UIFontWeightSemibold];
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.numberOfLines = 2;
+    _titleLabel.lineBreakMode = NSLineBreakByCharWrapping;
+    _titleLabel.backgroundColor = [UIColor clearColor];
+    [self addSubview:_titleLabel];
+
+    // 批次54：磨砂玻璃胶囊——状态文案 / 版号装在胶囊里，位置恒定成一条直线
+    _pillView = [[UIView alloc] initWithFrame:CGRectZero];
+    _pillView.userInteractionEnabled = NO;
+    _pillView.backgroundColor = [UIColor clearColor];
+    _pillView.layer.cornerRadius = kSettingsTilePillRadius;
+    _pillView.layer.masksToBounds = YES;
+    _pillView.layer.borderWidth = 1.0;
+    _pillView.hidden = YES;
+    [self addSubview:_pillView];
+
+    _pillSheen = [CAGradientLayer layer];
+    _pillSheen.startPoint = CGPointMake(0.5, 0.0);
+    _pillSheen.endPoint = CGPointMake(0.5, 1.0);
+    [_pillView.layer addSublayer:_pillSheen];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _subtitleLabel.font = [UIFont systemFontOfSize:kSettingsTileSubSize weight:UIFontWeightMedium];
+    _subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    _subtitleLabel.numberOfLines = 1;
+    _subtitleLabel.hidden = NO;      // 胶囊自带显隐，文字本身常态可见
+    _subtitleLabel.backgroundColor = [UIColor clearColor];
+    [_pillView addSubview:_subtitleLabel];
+
+    [self applyThemeNight:0.0];
+    return self;
+}
+
+- (void)setSubtitle:(NSString *)subtitle highlighted:(BOOL)highlighted {
+    _subtitleHighlighted = highlighted;
+    _subtitleLabel.text = subtitle;
+    _subtitleLabel.hidden = (subtitle.length == 0);
+    [self applyThemeNight:_night];
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGFloat W = CGRectGetWidth(self.bounds);
+    CGFloat H = CGRectGetHeight(self.bounds);
+    if (W <= 0.0 || H <= 0.0) return;
+
+    // 底板边长：格子被压窄时等比让位，不放大超过规格
+    CGFloat plateSize = MIN(kSettingsTilePlateSize, MAX(W - 10.0, 24.0));
+    CGFloat iconSize = MIN(kSettingsTileIconSize, MAX(plateSize - 10.0, 10.0));
+    // 批次54：底板距顶恒定，不再因为有副标题而整体上移 5pt
+    _plateView.frame = CGRectMake(round((W - plateSize) * 0.5), kSettingsTileIconTop, plateSize, plateSize);
+    _plateView.layer.cornerRadius = MIN(kSettingsTilePlateRadius, round(plateSize * 0.28));
+    _plateSheen.frame = _plateView.bounds;
+    _iconView.frame = CGRectMake(round((plateSize - iconSize) * 0.5),
+                                 round((plateSize - iconSize) * 0.5),
+                                 iconSize, iconSize);
+
+    // 批次54：标题一律单行、恒定顶距——有副标题的格子不再把标题抬高、图标上移，
+    // 12 格文字从此全部落在同一条直线上
+    CGFloat textW = MAX(W - kSettingsTilePadX * 2.0, 1.0);
+    _titleLabel.numberOfLines = 1;
+    _titleLabel.adjustsFontSizeToFitWidth = YES;
+    _titleLabel.minimumScaleFactor = 0.8;
+    _titleLabel.frame = CGRectMake(kSettingsTilePadX, kSettingsTileTitleTop, textW,
+                                   MAX(kSettingsTilePillTop - kSettingsTileTitleTop - 2.0, 1.0));
+
+    // 状态胶囊：文案决定宽度，位置与高度恒定，不会把上方元素顶歪
+    BOOL hasSub = (_subtitleLabel.text.length > 0);
+    _pillView.hidden = !hasSub;
+    if (!hasSub) {
+        _pillView.frame = CGRectZero;
+        _subtitleLabel.frame = CGRectZero;
+        return;
+    }
+    CGFloat innerW = MAX(textW - kSettingsTilePillPadX * 2.0, 1.0);
+    CGSize fit = [_subtitleLabel sizeThatFits:CGSizeMake(innerW, kSettingsTilePillHeight)];
+    CGFloat pillW = MIN(textW, ceil(fit.width) + kSettingsTilePillPadX * 2.0);
+    pillW = MAX(pillW, kSettingsTilePillHeight);   // 极短文案也保持胶囊外形
+    _pillView.frame = CGRectMake(round((W - pillW) * 0.5), kSettingsTilePillTop, pillW, kSettingsTilePillHeight);
+    _pillView.layer.cornerRadius = MIN(kSettingsTilePillRadius, round(kSettingsTilePillHeight * 0.5));
+    _pillSheen.frame = _pillView.bounds;
+    _subtitleLabel.frame = _pillView.bounds;
+}
+
+- (void)refreshIcon {
+    if (_iconName.length == 0) { _iconView.image = nil; return; }
+    // 批次四十四：改模板渲染——只用 alpha 通道，颜色交给 tintColor，
+    // 彻底解决原单色栅格 alpha 偏低、部分图形看不清的问题
+    UIImage *img = [UIImage imageNamed:_iconName];
+    if (!img) img = [UIImage imageNamed:[_iconName stringByAppendingString:@"_day"]];
+    _iconView.image = img ? [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : nil;
+}
+
+- (void)applyThemeNight:(CGFloat)night {
+    _night = night;
+
+    // 卡片本体恒为全透明：不画胶囊底、不描边、不投影
+    self.backgroundColor = [UIColor clearColor];
+    self.layer.borderWidth = 0.0;
+    self.layer.shadowOpacity = 0.0;
+
+    // 磨砂玻璃底板：日间白瓷半透 / 夜间深色半透，各自配一圈亮边
+    _plateView.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.72],
+                                                [UIColor colorWithWhite:1.0 alpha:0.12], night);
+    _plateView.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.95],
+                                                  [UIColor colorWithWhite:1.0 alpha:0.24], night).CGColor;
+
+    // 液面高光：上亮下透，磨砂玻璃的厚度感全靠这层
+    _plateSheen.colors = @[(id)MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.55],
+                                             [UIColor colorWithWhite:1.0 alpha:0.16], night).CGColor,
+                           (id)MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.06],
+                                             [UIColor colorWithWhite:0.0 alpha:0.10], night).CGColor];
+    _plateSheen.locations = @[@0.0, @1.0];
+
+    // 图标模板色：日间深墨、夜间近白
+    _iconView.tintColor = MenuLerpColor([UIColor colorWithWhite:0.14 alpha:1.0],
+                                        [UIColor colorWithWhite:0.97 alpha:1.0], night);
+
+    _titleLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.14 alpha:1.0],
+                                          [UIColor colorWithWhite:0.96 alpha:1.0], night);
+    // 批次54：状态胶囊——半透明底 + 1pt 亮边 + 上亮下透高光，与图标底板同一套磨砂玻璃语言
+    _pillView.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.58],
+                                               [UIColor colorWithWhite:1.0 alpha:0.12], night);
+    _pillView.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.92],
+                                                [UIColor colorWithWhite:1.0 alpha:0.22], night).CGColor;
+    _pillSheen.colors = @[(id)MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.48],
+                                            [UIColor colorWithWhite:1.0 alpha:0.12], night).CGColor,
+                          (id)MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.04],
+                                            [UIColor colorWithWhite:0.0 alpha:0.10], night).CGColor];
+    _pillSheen.locations = @[@0.0, @1.0];
+
+    // 胶囊内的文字必须压得住半透明白底：日间深一档、夜间提亮一档
+    if (_subtitleHighlighted) {
+        _subtitleLabel.textColor = MenuLerpColor([UIColor colorWithRed:0.04 green:0.42 blue:0.82 alpha:1.0],
+                                                 [UIColor colorWithRed:0.56 green:0.85 blue:1.0 alpha:1.0], night);
+    } else {
+        _subtitleLabel.textColor = MenuLerpColor([UIColor colorWithWhite:0.24 alpha:1.0],
+                                                 [UIColor colorWithWhite:0.88 alpha:1.0], night);
+    }
+    [self refreshIcon];
+}
+
+- (void)setPressed:(BOOL)pressed {
+    [UIView animateWithDuration:(pressed ? 0.12 : 0.18) animations:^{
+        self.transform = pressed ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
+        self.alpha = pressed ? 0.82 : 1.0;
+    }];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tappable) { [super touchesBegan:touches withEvent:event]; return; }
+    [self setPressed:YES];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tappable) { [super touchesEnded:touches withEvent:event]; return; }
+    [self setPressed:NO];
+    if (self.onTap) self.onTap();
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tappable) { [super touchesCancelled:touches withEvent:event]; return; }
+    [self setPressed:NO];
+}
+
+@end
+
+#pragma mark - 批次58：设置页统一自绘磨砂玻璃面板（高透）
+
+/// 设置页三个入口（按键皮肤 / 自动存档 / 版本信息）共用的弹层皮肤。
+/// 视觉参数与设置页图标底板同一套：半透明底 + 顶部液面高光 + 1pt 亮边，全部自绘，
+/// 不叠 UIVisualEffectView；只在设置页使用，游戏内 PlayViewController 的三处系统
+/// ActionSheet（方向控制 / 存档槽位 / 游戏变速）不受影响。
+@interface NESSettingsGlassPanel : UIView
+
+/// 列表/确认形态：标题 + 状态副标题 + 若干条目（自动追加「取消」行）+ 可选确认回调。
++ (void)presentInView:(UIView *)host
+                title:(NSString *)title
+              message:(NSString *)message
+                night:(CGFloat)night
+                items:(NSArray<NSString *> *)items
+             selected:(NSInteger)selectedIndex
+             onSelect:(void (^)(NSInteger index))onSelect;
+
+/// 提示形态：标题 + 多行说明 + 单个关闭按钮（版本信息用）。
++ (void)presentNoticeInView:(UIView *)host
+                      title:(NSString *)title
+                      lines:(NSArray<NSString *> *)lines
+                      night:(CGFloat)night
+                buttonTitle:(NSString *)buttonTitle;
+
+/// 清掉宿主视图上已经挂着的面板，避免连点叠层。
++ (void)dismissAllFromView:(UIView *)host;
+
+@end
+
+@interface NESSettingsGlassPanel ()
++ (void)installPanel:(NESSettingsGlassPanel *)panel inView:(UIView *)host;
+@end
+
+static __weak NESSettingsGlassPanel *sSettingsGlassPanel = nil;
+
+@implementation NESSettingsGlassPanel {
+    UIView *_scrim;
+    UIView *_card;
+    UIStackView *_stack;
+    CAGradientLayer *_sheen;
+    CGFloat _night;
+    void (^_onSelectBlock)(NSInteger);
+}
+
+#pragma mark 配色（与设置页底板同一函数组）
+
+- (UIColor *)panelInkColor {
+    return MenuLerpColor([UIColor colorWithWhite:0.14 alpha:1.0],
+                         [UIColor colorWithWhite:0.97 alpha:1.0], _night);
+}
+
+- (UIColor *)panelMutedInkColor {
+    return MenuLerpColor([UIColor colorWithWhite:0.42 alpha:1.0],
+                         [UIColor colorWithWhite:0.78 alpha:1.0], _night);
+}
+
+- (UIColor *)panelAccentColor {
+    return MenuLerpColor([UIColor colorWithRed:0.04 green:0.42 blue:0.82 alpha:1.0],
+                         [UIColor colorWithRed:0.56 green:0.85 blue:1.0 alpha:1.0], _night);
+}
+
+- (UIColor *)panelHairlineColor {
+    return MenuLerpColor([UIColor colorWithWhite:0.0 alpha:0.10],
+                         [UIColor colorWithWhite:1.0 alpha:0.12], _night);
+}
+
+#pragma mark 构建
+
+- (instancetype)initWithTitle:(NSString *)title
+                      message:(NSString *)message
+                        night:(CGFloat)night {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+
+    _night = night;
+    self.backgroundColor = [UIColor clearColor];
+    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    _scrim = [[UIView alloc] initWithFrame:CGRectZero];
+    _scrim.translatesAutoresizingMaskIntoConstraints = NO;
+    _scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.25];
+    [self addSubview:_scrim];
+
+    UITapGestureRecognizer *scrimTap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                              action:@selector(handleScrimTap:)];
+    scrimTap.cancelsTouchesInView = NO;
+    [_scrim addGestureRecognizer:scrimTap];
+
+    // 高透底：日间白瓷 0.70 / 夜间 0.14，比图标底板略透一档，背板内容仍可辨
+    _card = [[UIView alloc] initWithFrame:CGRectZero];
+    _card.translatesAutoresizingMaskIntoConstraints = NO;
+    _card.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.70],
+                                          [UIColor colorWithWhite:1.0 alpha:0.14], night);
+    _card.layer.cornerRadius = 20.0;
+    _card.layer.masksToBounds = YES;
+    _card.layer.borderWidth = 1.0;
+    _card.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.95],
+                                            [UIColor colorWithWhite:1.0 alpha:0.26], night).CGColor;
+    [self addSubview:_card];
+
+    _sheen = [CAGradientLayer layer];
+    _sheen.startPoint = CGPointMake(0.5, 0.0);
+    _sheen.endPoint = CGPointMake(0.5, 1.0);
+    _sheen.colors = @[(__bridge id)MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.55],
+                                                 [UIColor colorWithWhite:1.0 alpha:0.16], night).CGColor,
+                      (__bridge id)MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.06],
+                                                 [UIColor colorWithWhite:0.0 alpha:0.10], night).CGColor];
+    _sheen.locations = @[@0.0, @1.0];
+    [_card.layer addSublayer:_sheen];
+
+    _stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    _stack.translatesAutoresizingMaskIntoConstraints = NO;
+    _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.alignment = UIStackViewAlignmentFill;
+    _stack.spacing = 0.0;
+    [_card addSubview:_stack];
+
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    titleLabel.text = title;
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.numberOfLines = 1;
+    titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    titleLabel.textColor = [self panelInkColor];
+    [_stack addArrangedSubview:titleLabel];
+    [_stack setCustomSpacing:6.0 afterView:titleLabel];
+
+    if (message.length > 0) {
+        UILabel *msg = [[UILabel alloc] initWithFrame:CGRectZero];
+        msg.text = message;
+        msg.textAlignment = NSTextAlignmentCenter;
+        msg.numberOfLines = 1;
+        msg.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+        msg.textColor = [self panelMutedInkColor];
+        [_stack addArrangedSubview:msg];
+        [_stack setCustomSpacing:12.0 afterView:msg];
+    } else {
+        [_stack setCustomSpacing:14.0 afterView:titleLabel];
+    }
+
+    return self;
+}
+
+/// 列表行：整行都是按钮，命中区覆盖标题与勾选标记，取 tag 区分被点的条目。
+- (void)appendRowTitle:(NSString *)title
+               checked:(BOOL)checked
+                 index:(NSInteger)index {
+    UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    row.backgroundColor = [UIColor clearColor];
+    row.tag = 1000 + index;          // index = -1 表示「取消」行
+    row.showsTouchWhenHighlighted = NO;
+    [row addTarget:self action:@selector(handleRowTap:) forControlEvents:UIControlEventTouchUpInside];
+    [row.heightAnchor constraintEqualToConstant:46.0].active = YES;
+
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.text = title;
+    label.userInteractionEnabled = NO;
+    label.numberOfLines = 1;
+    BOOL isCancel = (index < 0);
+    label.font = [UIFont systemFontOfSize:(isCancel ? 15.0 : 16.0)
+                                   weight:(isCancel ? UIFontWeightRegular : UIFontWeightMedium)];
+    label.textColor = isCancel ? [self panelMutedInkColor] : [self panelInkColor];
+    [row addSubview:label];
+
+    UILabel *mark = [[UILabel alloc] initWithFrame:CGRectZero];
+    mark.translatesAutoresizingMaskIntoConstraints = NO;
+    mark.text = @"✓";
+    mark.userInteractionEnabled = NO;
+    mark.hidden = !checked;
+    mark.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
+    mark.textColor = [self panelAccentColor];
+    [row addSubview:mark];
+
+    UIView *line = [[UIView alloc] initWithFrame:CGRectZero];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    line.backgroundColor = [self panelHairlineColor];
+    [row addSubview:line];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [label.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:6.0],
+        [label.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [mark.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-6.0],
+        [mark.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [label.trailingAnchor constraintLessThanOrEqualToAnchor:mark.leadingAnchor constant:-8.0],
+        [line.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:6.0],
+        [line.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-6.0],
+        [line.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [line.heightAnchor constraintEqualToConstant:(1.0 / [UIScreen mainScreen].scale)],
+    ]];
+
+    [_stack addArrangedSubview:row];
+}
+
+- (void)appendPrimaryButtonTitle:(NSString *)title {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:[self panelInkColor] forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    // 按钮同样走「半透明底 + 1pt 亮边」，与面板材质连成一体
+    button.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.58],
+                                           [UIColor colorWithWhite:1.0 alpha:0.12], _night);
+    button.layer.cornerRadius = 13.0;
+    button.layer.borderWidth = 1.0;
+    button.layer.borderColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.92],
+                                             [UIColor colorWithWhite:1.0 alpha:0.22], _night).CGColor;
+    [button.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    [button addTarget:self action:@selector(handlePrimaryTap:) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:button];
+    [_stack setCustomSpacing:14.0 afterView:button];
+}
+
+#pragma mark 交互
+
+- (void)handleRowTap:(UIButton *)sender {
+    NSInteger index = (sender.tag == 1000 - 1) ? -1 : (sender.tag - 1000);
+    void (^block)(NSInteger) = _onSelectBlock;
+    _onSelectBlock = nil;
+    [self dismissPanelAnimated:YES];
+    if (index >= 0 && block) block(index);
+}
+
+- (void)handlePrimaryTap:(UIButton *)sender {
+    [self dismissPanelAnimated:YES];
+}
+
+- (void)handleScrimTap:(UITapGestureRecognizer *)gesture {
+    [self dismissPanelAnimated:YES];
+}
+
+- (void)dismissPanelAnimated:(BOOL)animated {
+    if (!animated) {
+        [self removeFromSuperview];
+        if (sSettingsGlassPanel == self) sSettingsGlassPanel = nil;
+        return;
+    }
+    [UIView animateWithDuration:0.16
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self->_card.alpha = 0.0;
+        self->_card.transform = CGAffineTransformMakeScale(0.96, 0.96);
+        self->_scrim.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        [self removeFromSuperview];
+        if (sSettingsGlassPanel == self) sSettingsGlassPanel = nil;
+    }];
+}
+
+- (void)appear {
+    _card.alpha = 0.0;
+    _card.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    _scrim.alpha = 0.0;
+    [UIView animateWithDuration:0.20
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self->_card.alpha = 1.0;
+        self->_card.transform = CGAffineTransformIdentity;
+        self->_scrim.alpha = 1.0;
+    } completion:nil];
+}
+
+#pragma mark 布局
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    // 卡片高度由内容撑开，先把卡片子树布局推进到位，再同步顶部高光渐变尺寸
+    [_card layoutIfNeeded];
+    _sheen.frame = _card.bounds;
+}
+
+#pragma mark 对外
+
++ (void)presentInView:(UIView *)host
+                title:(NSString *)title
+              message:(NSString *)message
+                night:(CGFloat)night
+                items:(NSArray<NSString *> *)items
+             selected:(NSInteger)selectedIndex
+             onSelect:(void (^)(NSInteger))onSelect {
+    if (!host) return;
+    [self dismissAllFromView:host];
+
+    NESSettingsGlassPanel *panel = [[self alloc] initWithTitle:title message:message night:night];
+    panel->_onSelectBlock = [onSelect copy];
+
+    NSInteger index = 0;
+    for (NSString *item in items) {
+        [panel appendRowTitle:item checked:(index == selectedIndex) index:index];
+        index += 1;
+    }
+    [panel appendRowTitle:@"取消" checked:NO index:-1];
+
+    [self installPanel:panel inView:host];
+}
+
++ (void)presentNoticeInView:(UIView *)host
+                      title:(NSString *)title
+                      lines:(NSArray<NSString *> *)lines
+                      night:(CGFloat)night
+                buttonTitle:(NSString *)buttonTitle {
+    if (!host) return;
+    [self dismissAllFromView:host];
+
+    NESSettingsGlassPanel *panel = [[self alloc] initWithTitle:title message:nil night:night];
+
+    for (NSString *line in lines) {
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+        label.text = line;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.numberOfLines = 0;
+        label.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
+        label.textColor = [panel panelMutedInkColor];
+        [panel->_stack addArrangedSubview:label];
+        [panel->_stack setCustomSpacing:5.0 afterView:label];
+    }
+    [panel appendPrimaryButtonTitle:(buttonTitle.length > 0 ? buttonTitle : @"好")];
+
+    [self installPanel:panel inView:host];
+}
+
++ (void)installPanel:(NESSettingsGlassPanel *)panel inView:(UIView *)host {
+    panel.frame = host.bounds;
+    [host addSubview:panel];
+    sSettingsGlassPanel = panel;
+
+    CGFloat hostW = MAX(CGRectGetWidth(host.bounds), 1.0);
+    CGFloat cardW = MIN(hostW - 44.0, 340.0);
+    if (cardW < 220.0) cardW = MAX(hostW - 24.0, 180.0);
+
+    [NSLayoutConstraint activateConstraints:@[
+        [panel->_scrim.topAnchor constraintEqualToAnchor:panel.topAnchor],
+        [panel->_scrim.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],
+        [panel->_scrim.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
+        [panel->_scrim.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor],
+
+        [panel->_card.centerXAnchor constraintEqualToAnchor:panel.centerXAnchor],
+        [panel->_card.centerYAnchor constraintEqualToAnchor:panel.centerYAnchor],
+        [panel->_card.widthAnchor constraintEqualToConstant:cardW],
+        [panel->_card.leadingAnchor constraintGreaterThanOrEqualToAnchor:panel.leadingAnchor constant:16.0],
+        [panel->_card.trailingAnchor constraintLessThanOrEqualToAnchor:panel.trailingAnchor constant:-16.0],
+
+        [panel->_stack.topAnchor constraintEqualToAnchor:panel->_card.topAnchor constant:20.0],
+        [panel->_stack.leadingAnchor constraintEqualToAnchor:panel->_card.leadingAnchor constant:16.0],
+        [panel->_stack.trailingAnchor constraintEqualToAnchor:panel->_card.trailingAnchor constant:-16.0],
+        [panel->_stack.bottomAnchor constraintEqualToAnchor:panel->_card.bottomAnchor constant:-18.0],
+    ]];
+
+    [panel layoutIfNeeded];
+    [panel appear];
+}
+
++ (void)dismissAllFromView:(UIView *)host {
+    NESSettingsGlassPanel *active = sSettingsGlassPanel;
+    if (active && active.superview) [active dismissPanelAnimated:NO];
+    sSettingsGlassPanel = nil;
+
+    if (!host) return;
+    for (UIView *sub in [host.subviews copy]) {
+        if ([sub isKindOfClass:[NESSettingsGlassPanel class]]) [sub removeFromSuperview];
+    }
+}
+
+@end
+
+#pragma mark - NESSettingsPageView（批次四十一：图标卡片网格）
 
 @interface NESSettingsPageView : UIScrollView
 @property (nonatomic, copy) void (^onExportLog)(void);
 @property (nonatomic, copy) void (^onShowLogPath)(void);
 - (void)applyThemeNight:(CGFloat)night;
+- (void)refreshAutoSaveState;
+// 批次57：按键皮肤
+- (void)refreshSkinState;
+- (void)presentSkinPicker;
+// 批次58：设置页三个入口统一走自绘磨砂玻璃面板
+- (void)presentAutoSavePanel;
+- (void)presentVersionPanel;
 @end
 
 @implementation NESSettingsPageView {
-    // 批次三十八：功能项数组。日后新增设置项一律 append 到这里，
-    // 天然排在三枚固定胶囊之前，不会挤到末尾。
+    // 批次四十一：第一排 8 枚功能项（本批次仅「自动存档」接功能，其余 7 枚只放图标）
     NSMutableArray<UIView *> *_featurePills;
-    // 固定在末尾的三枚，顺序不可变：导出日志 → 日志位置 → 版本号
+    // 固定在末尾的 3 枚，顺序不可变：导出日志 → 日志位置 → 版本信息
     NSMutableArray<UIView *> *_tailPills;
+    NESSettingsTileView *_autoSaveTile;
+    // 批次57：按键皮肤入口
+    NESSettingsTileView *_skinTile;
+    CGFloat _themeNight;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -3563,33 +4248,196 @@ static const CGFloat kSettingsPillPadX   = 20.0;
 
     _featurePills = [NSMutableArray array];
     _tailPills = [NSMutableArray array];
+    _themeNight = 0.0;
 
     __weak typeof(self) weakSelf = self;
 
-    NESSettingsPillView *exportPill = [[NESSettingsPillView alloc] initWithTitle:@"导出日志" tappable:YES];
-    exportPill.onTap = ^{
+    // 功能项顺序沿用素材目录，去掉三枚尾部项后顺次前移，第一排正好 8 格
+    NSArray<NSArray<NSString *> *> *featureSpecs = @[
+        @[@"停止所有音效", @"settings_sfxoff"],
+        @[@"双人游戏",     @"settings_twoplayer"],
+        @[@"屏幕镜像",     @"settings_mirror"],
+        @[@"帧率显示",     @"settings_fps"],
+        @[@"暂停其他音频", @"settings_audiopause"],
+        @[@"自动存档",     @"settings_autosave"],
+        @[@"确认提示",     @"settings_restart"],
+        @[@"震动开关",     @"settings_vibrate"],
+        @[@"按键皮肤",     @"settings_skin"],
+    ];
+    for (NSArray<NSString *> *spec in featureSpecs) {
+        NESSettingsTileView *tile = [[NESSettingsTileView alloc] initWithTitle:spec[0]
+                                                                          icon:spec[1]
+                                                                      tappable:YES];
+        [self addSubview:tile];
+        [_featurePills addObject:tile];
+    }
+
+    // 自动存档：读写 nespad.autosave 并广播给游戏内面板；
+    // 批次58 起点击不再直接翻转，改为弹自绘磨砂玻璃面板二次确认
+    _autoSaveTile = (NESSettingsTileView *)_featurePills[5];
+    _autoSaveTile.onTap = ^{ [weakSelf presentAutoSavePanel]; };
+    [self refreshAutoSaveState];
+
+    // 批次57：按键皮肤，点开选择四套外观，落库后游戏内手柄即时重绘
+    _skinTile = (NESSettingsTileView *)_featurePills[8];
+    _skinTile.onTap = ^{ [weakSelf presentSkinPicker]; };
+    [self refreshSkinState];
+
+    // 第二排 3 枚尾部项，保持原先「导出日志 → 日志位置 → 版本信息」的连续性
+    NESSettingsTileView *exportTile = [[NESSettingsTileView alloc] initWithTitle:@"导出日志"
+                                                                            icon:@"settings_exportlog"
+                                                                        tappable:YES];
+    exportTile.onTap = ^{
         if (weakSelf.onExportLog) weakSelf.onExportLog();
     };
-    [self addSubview:exportPill];
-    [_tailPills addObject:exportPill];
+    [self addSubview:exportTile];
+    [_tailPills addObject:exportTile];
 
-    NESSettingsPillView *pathPill = [[NESSettingsPillView alloc] initWithTitle:@"日志位置" tappable:YES];
-    pathPill.onTap = ^{
+    NESSettingsTileView *pathTile = [[NESSettingsTileView alloc] initWithTitle:@"日志位置"
+                                                                          icon:@"settings_logpath"
+                                                                      tappable:YES];
+    pathTile.onTap = ^{
         if (weakSelf.onShowLogPath) weakSelf.onShowLogPath();
     };
-    [self addSubview:pathPill];
-    [_tailPills addObject:pathPill];
+    [self addSubview:pathTile];
+    [_tailPills addObject:pathTile];
 
     NSString *version = [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"];
     NSString *build = [[NSBundle mainBundle] infoDictionary][@"CFBundleVersion"];
     if (![version isKindOfClass:[NSString class]] || version.length == 0) version = @"-";
     if (![build isKindOfClass:[NSString class]] || build.length == 0) build = @"-";
-    NSString *versionText = [NSString stringWithFormat:@"版本 %@（Build %@）", version, build];
-    NESSettingsPillView *versionPill = [[NESSettingsPillView alloc] initWithTitle:versionText tappable:NO];
-    [self addSubview:versionPill];
-    [_tailPills addObject:versionPill];
+    NESSettingsTileView *versionTile = [[NESSettingsTileView alloc] initWithTitle:@"版本信息"
+                                                                             icon:@"settings_version"
+                                                                         tappable:YES];
+    // 卡片放不下整句「版本 x.x.x（Build xx）」，把版本号降为副标题
+    [versionTile setSubtitle:[NSString stringWithFormat:@"%@(%@)", version, build] highlighted:NO];
+    // 批次58：点击弹同款自绘磨砂玻璃面板，展示版本、皮肤包版本与项目说明
+    versionTile.onTap = ^{ [weakSelf presentVersionPanel]; };
+    [self addSubview:versionTile];
+    [_tailPills addObject:versionTile];
 
     return self;
+}
+
+// 缺省视为已开启，与 PlayViewController 里「键不存在即 YES」保持一致
+- (BOOL)autoSaveEnabled {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:kSettingsAutoSaveKey] == nil) return YES;
+    return [defaults boolForKey:kSettingsAutoSaveKey];
+}
+
+- (void)refreshAutoSaveState {
+    BOOL on = [self autoSaveEnabled];
+    [_autoSaveTile setSubtitle:(on ? @"已开启" : @"已关闭") highlighted:on];
+}
+
+- (void)toggleAutoSave {
+    [self applyAutoSaveEnabled:![self autoSaveEnabled]];
+}
+
+/// 落库 + 刷新卡片 + 广播给游戏内面板；面板上确认「开启/关闭」后走这里
+- (void)applyAutoSaveEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kSettingsAutoSaveKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    [self refreshAutoSaveState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:kNESPrefAutoSaveDidChangeNotification object:nil];
+
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen prepare];
+    [gen impactOccurred];
+}
+
+/// 面板宿主：设置页是 UIScrollView 的子视图，弹层一律挂到承载它的控制器视图上，
+/// 免得跟着滚动、被滚动区裁切
+- (UIView *)panelHostView {
+    UIViewController *host = [self padSkinPresenter];
+    UIView *hostView = host.view ?: self.window;
+    return hostView ?: self;
+}
+
+/// 批次58：自动存档改弹自绘磨砂玻璃面板（显示当前状态 + 开启/关闭/取消）
+- (void)presentAutoSavePanel {
+    BOOL on = [self autoSaveEnabled];
+    __weak typeof(self) weakSelf = self;
+    [NESSettingsGlassPanel presentInView:[self panelHostView]
+                                   title:@"自动存档"
+                                 message:(on ? @"当前状态：已开启" : @"当前状态：已关闭")
+                                   night:_themeNight
+                                   items:@[@"开启", @"关闭"]
+                                selected:(on ? 0 : 1)
+                                onSelect:^(NSInteger index) {
+        [weakSelf applyAutoSaveEnabled:(index == 0)];
+    }];
+}
+
+/// 批次58：版本信息弹同款面板：版本号 + 皮肤包版本 + 一行项目说明
+- (void)presentVersionPanel {
+    NSString *version = [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"];
+    NSString *build = [[NSBundle mainBundle] infoDictionary][@"CFBundleVersion"];
+    if (![version isKindOfClass:[NSString class]] || version.length == 0) version = @"-";
+    if (![build isKindOfClass:[NSString class]] || build.length == 0) build = @"-";
+
+    NSArray<NSString *> *lines = @[
+        [NSString stringWithFormat:@"v%@ (Build %@)", version, build],
+        @"皮肤包 v2：塑料 / 糖果 / 玻璃 / 金属",
+        @"红白机游戏合集 · iOS 内购皮肤包",
+    ];
+    [NESSettingsGlassPanel presentNoticeInView:[self panelHostView]
+                                         title:@"版本信息"
+                                         lines:lines
+                                         night:_themeNight
+                                   buttonTitle:@"好"];
+}
+
+#pragma mark 批次57 按键皮肤
+
+/// 设置页是 UIView，沿响应链找承载它的控制器来弹选择器
+- (nullable UIViewController *)padSkinPresenter {
+    UIResponder *responder = self;
+    while (responder && ![responder isKindOfClass:[UIViewController class]]) {
+        responder = [responder nextResponder];
+    }
+    if ([responder isKindOfClass:[UIViewController class]]) return (UIViewController *)responder;
+    return self.window.rootViewController;
+}
+
+- (void)refreshSkinState {
+    [_skinTile setSubtitle:[PadSkin currentDisplayName] highlighted:YES];
+}
+
+- (void)presentSkinPicker {
+    // 批次58：系统 ActionSheet 换成同款自绘磨砂玻璃列表面板——四款皮肤 + 当前款打勾 + 取消
+    __weak typeof(self) weakSelf = self;
+    NSArray<NSString *> *keys = [PadSkin allKeys];
+    NSString *current = [PadSkin currentKey];
+
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSInteger selected = 0;
+    for (NSInteger i = 0; i < (NSInteger)keys.count; i++) {
+        [names addObject:[PadSkin displayNameForKey:keys[i]]];
+        if ([keys[i] isEqualToString:current]) selected = i;
+    }
+
+    [NESSettingsGlassPanel presentInView:[self panelHostView]
+                                   title:@"按键皮肤"
+                                 message:@"选择手柄按键外观"
+                                   night:_themeNight
+                                   items:names
+                                selected:selected
+                                onSelect:^(NSInteger index) {
+        if (index < 0 || index >= (NSInteger)keys.count) return;
+        [weakSelf applySkinKey:keys[(NSUInteger)index]];
+    }];
+}
+
+- (void)applySkinKey:(NSString *)key {
+    // 内部写 nespad.skin.key 并广播 PadSkinDidChangeNotification，游戏内手柄随即重绘
+    [PadSkin setCurrentKey:key];
+    [self refreshSkinState];
+
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen prepare];
+    [gen impactOccurred];
 }
 
 - (void)layoutSubviews {
@@ -3599,44 +4447,55 @@ static const CGFloat kSettingsPillPadX   = 20.0;
     CGFloat H = CGRectGetHeight(self.bounds);
     if (W <= 0.0) return;
 
-    // 右对齐：内容列沿用其它页的 860pt 上限并居中，三枚胶囊的右边缘统一贴列右沿
+    // 内容列沿用其它页的 860pt 上限并居中铺满
     CGFloat sideInset = (W >= 700.0) ? 52.0 : 26.0;
     CGFloat contentW = MIN(W - sideInset * 2.0, 860.0);
     if (contentW <= 0.0) contentW = MAX(W - 24.0, 1.0);
-    CGFloat rightEdge = (W + contentW) * 0.5;
+    CGFloat leftEdge = (W - contentW) * 0.5;
 
     NSMutableArray<UIView *> *all = [NSMutableArray array];
     [all addObjectsFromArray:_featurePills];
     [all addObjectsFromArray:_tailPills];
 
-    CGFloat y = 34.0;
-    for (UIView *pill in all) {
-        CGFloat w = contentW;
-        if ([pill isKindOfClass:[NESSettingsPillView class]]) {
-            w = [(NESSettingsPillView *)pill preferredWidth];
-        }
-        w = MIN(w, contentW);
-        pill.frame = CGRectMake(rightEdge - w, y, w, kSettingsPillHeight);
-        y += kSettingsPillHeight + kSettingsPillGap;
+    // 每排格数：内容列 ≥700（iPad）走 10 格，iPhone 横屏 8 格；
+    // 格宽不足 62pt 时降到 6 格重排，防窄屏把标题压成一条
+    NSInteger cols = (contentW >= 700.0) ? 10 : 8;
+    CGFloat cellW = (contentW - kSettingsTileGapX * (cols - 1)) / cols;
+    if (cellW < 62.0 && cols > 6) {
+        cols = 6;
+        cellW = (contentW - kSettingsTileGapX * (cols - 1)) / cols;
     }
-    if (all.count > 0) y -= kSettingsPillGap;
+    if (cellW < 1.0) cellW = 1.0;
 
-    CGFloat needed = y + 30.0;
-    CGSize target = CGSizeMake(W, MAX(H, needed));
+    for (NSUInteger i = 0; i < all.count; i++) {
+        NSInteger col = (NSInteger)(i % (NSUInteger)cols);
+        NSInteger row = (NSInteger)(i / (NSUInteger)cols);
+        CGFloat x = leftEdge + col * (cellW + kSettingsTileGapX);
+        CGFloat y = kSettingsTilePadY + row * (kSettingsTileHeight + kSettingsTileGapY);
+        all[i].frame = CGRectMake(round(x), round(y), round(cellW), kSettingsTileHeight);
+    }
+
+    NSInteger rows = (NSInteger)((all.count + (NSUInteger)cols - 1) / (NSUInteger)cols);
+    CGFloat needed = kSettingsTilePadY * 2.0 + rows * kSettingsTileHeight
+                   + MAX(rows - 1, 0) * kSettingsTileGapY;
+    if (needed < H) needed = H;
+
+    CGSize target = CGSizeMake(W, needed);
     if (!CGSizeEqualToSize(self.contentSize, target)) {
         self.contentSize = target;
     }
 }
 
 - (void)applyThemeNight:(CGFloat)night {
-    for (UIView *pill in _featurePills) {
-        if ([pill isKindOfClass:[NESSettingsPillView class]]) {
-            [(NESSettingsPillView *)pill applyThemeNight:night];
+    _themeNight = night;
+    for (UIView *tile in _featurePills) {
+        if ([tile isKindOfClass:[NESSettingsTileView class]]) {
+            [(NESSettingsTileView *)tile applyThemeNight:night];
         }
     }
-    for (UIView *pill in _tailPills) {
-        if ([pill isKindOfClass:[NESSettingsPillView class]]) {
-            [(NESSettingsPillView *)pill applyThemeNight:night];
+    for (UIView *tile in _tailPills) {
+        if ([tile isKindOfClass:[NESSettingsTileView class]]) {
+            [(NESSettingsTileView *)tile applyThemeNight:night];
         }
     }
 }
@@ -5078,6 +5937,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 @property (nonatomic, strong) CAGradientLayer *pegFadeLayer;
 @property (nonatomic, strong) UIColor *pegPatternColor;        // 按屏宽烘焙的平铺图案（带宽度缓存）
 @property (nonatomic, assign) CGFloat pegPatternWidth;
+// 批次四十：竖屏专属两层。暖黄散射光晕负责「夜间灯下方的暖光」，夜间压暗罩负责把平铺纹理压到深灰。
+// 横屏完全不参与，竖屏才 hidden = NO。
+@property (nonatomic, strong) UIView *portraitGlowView;
+@property (nonatomic, strong) CAGradientLayer *portraitGlowLayer;
+@property (nonatomic, strong) UIView *portraitDimmerView;
+- (CALayer *)lampBandMaskForBottom:(CGFloat)bottom layerFrame:(CGRect)layerFrame;
 - (UIColor *)pegboardPatternColorForWidth:(CGFloat)width;
 @property (nonatomic, strong) UIView *topBar;
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -5245,6 +6110,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)handleFrameTick:(CADisplayLink *)link;
 - (void)refreshVisibleCellsThemeAnimated:(BOOL)animated;
 - (void)applyThemeToAllPageViews;
+// 批次四十：置顶区横向流式（行高/格宽按屏宽动态算）
+- (CGSize)pinnedCardExtentSize;
+- (NSInteger)pinnedColumnsForWidth:(CGFloat)avail;
+- (CGFloat)pinnedCellWidthForWidth:(CGFloat)avail;
+- (CGFloat)pinnedRowHeightForWidth:(CGFloat)avail;
+- (CGRect)pinnedRowCardRectAtIndex:(NSUInteger)index inView:(UIView *)host;
 
 // P2 分类页
 - (NSSet<NSString *> *)favoriteIdentifierSet;
@@ -5384,14 +6255,45 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _pegFadeView.hidden = YES;
     _pegFadeView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _pegFadeLayer = [CAGradientLayer layer];
+    // 批次四十：原先从屏高 46% 就开始褪成米白，把底图最下面那段红棕整段盖掉了。
+    // 现在把起点后推到 72%，末端混入红棕色，底部那段渐变红重新露出来。
     _pegFadeLayer.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
                              (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-                             (id)[UIColor colorWithRed:0.949 green:0.937 blue:0.933 alpha:0.94].CGColor];
-    _pegFadeLayer.locations = @[@0.0, @0.46, @1.0];
+                             (id)[UIColor colorWithRed:0.949 green:0.937 blue:0.933 alpha:0.94].CGColor,
+                             (id)[UIColor colorWithRed:0.45 green:0.10 blue:0.10 alpha:0.96].CGColor];
+    _pegFadeLayer.locations = @[@0.0, @0.72, @0.88, @1.0];
     _pegFadeLayer.startPoint = CGPointMake(0.5, 0.0);
     _pegFadeLayer.endPoint = CGPointMake(0.5, 1.0);
     [_pegFadeView.layer addSublayer:_pegFadeLayer];
     [self.view insertSubview:_pegFadeView belowSubview:_dayShadeView];
+
+    // 批次四十：竖屏暖黄散射光晕。夜景图在竖屏被裁成灯带后，灯下方的暖黄扩散也没了，
+    // 这层径向渐变把它补回来：中心锚在灯带下沿，向下向外淡出，只在夜间显形（opacity 随 night 走）。
+    _portraitGlowView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _portraitGlowView.userInteractionEnabled = NO;
+    _portraitGlowView.hidden = YES;
+    _portraitGlowView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _portraitGlowLayer = [CAGradientLayer layer];
+    _portraitGlowLayer.type = kCAGradientLayerRadial;
+    _portraitGlowLayer.colors = @[(id)[UIColor colorWithRed:1.00 green:0.85 blue:0.48 alpha:0.32].CGColor,
+                                  (id)[UIColor colorWithRed:1.00 green:0.80 blue:0.42 alpha:0.15].CGColor,
+                                  (id)[UIColor colorWithRed:1.00 green:0.76 blue:0.38 alpha:0.0].CGColor];
+    _portraitGlowLayer.locations = @[@0.0, @0.40, @1.0];
+    _portraitGlowLayer.startPoint = CGPointMake(0.5, 0.16);
+    _portraitGlowLayer.endPoint = CGPointMake(1.0, 0.86);
+    _portraitGlowLayer.opacity = 0.0f;
+    [_portraitGlowView.layer addSublayer:_portraitGlowLayer];
+    [self.view insertSubview:_portraitGlowView belowSubview:_pegFadeView];
+
+    // 批次四十：竖屏夜间压暗罩。横屏 nightShade 0.45 就够，竖屏底下还压着一层平铺纹理和米白渐变，
+    // 0.45 只到 139 灰。这里补一层 0.46 的暖调黑，252 的白孔落到约 75 灰（目标 72~78）。
+    _portraitDimmerView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _portraitDimmerView.userInteractionEnabled = NO;
+    _portraitDimmerView.hidden = YES;
+    _portraitDimmerView.backgroundColor = [UIColor colorWithRed:0.10 green:0.09 blue:0.07 alpha:1.0];
+    _portraitDimmerView.alpha = 0.0;
+    _portraitDimmerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view insertSubview:_portraitDimmerView aboveSubview:_pegFadeView];
 
 }
 
@@ -5982,6 +6884,13 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     // 分类页同理：款数、星标、存档点都可能刚变过，进页面先按最新库与收藏态刷一遍
     // （胶囊名单没变时只刷样式，不会把选中品类和滚动位置刷掉）
+    // 批次四十一：进设置页先按最新默认值刷一遍自动存档卡片（游戏内面板可能刚改过）
+    if (tab == MenuTabIndexSettings) {
+        id settingsObj = _pageViews[(NSUInteger)MenuTabIndexSettings];
+        if ([settingsObj isKindOfClass:[NESSettingsPageView class]]) {
+            [(NESSettingsPageView *)settingsObj refreshAutoSaveState];
+        }
+    }
     if (tab == MenuTabIndexSaves) {
         [self refreshCategoryPage];
     } else {
@@ -6357,15 +7266,88 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     return _displayGames ? (NSInteger)_displayGames.count : (NSInteger)_games.count;
 }
 
-// 批次三十八：置顶卡独占整行，一行只放一枚，右侧留白给倾斜后的外接框
+/// 批次四十：顶部灯带遮罩。屏幕坐标 [0, bottom] 保留一条，其余透明。
+/// 传入底图在屏幕上的 frame，是为了把屏幕 Y 换算成图层内部 Y（竖屏 origin.y = 0）。
+- (CALayer *)lampBandMaskForBottom:(CGFloat)bottom layerFrame:(CGRect)layerFrame {
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    CGFloat w = MAX(1.0, CGRectGetWidth(layerFrame));
+    CGFloat h = MAX(1.0, bottom - CGRectGetMinY(layerFrame));
+    mask.frame = CGRectMake(0.0, 0.0, w, CGRectGetHeight(layerFrame));
+    mask.path = [UIBezierPath bezierPathWithRect:CGRectMake(0.0, 0.0, w, h)].CGPath;
+    return mask;
+}
+
+/// 批次四十：置顶卡在当前缩放 + 倾斜下的外接框尺寸
+- (CGSize)pinnedCardExtentSize {
+    CGFloat colW = [self gridItemSizeForCollectionView:_collectionView].width;
+    if (colW <= 0.0) colW = 68.4;
+    CGFloat cw = colW * kPinnedCardScale;
+    CGFloat ch = kGridCardHeight * kPinnedCardScale;
+    CGFloat r = (CGFloat)(kPinnedTiltDegrees * M_PI / 180.0);
+    return CGSizeMake(cw * cos(r) + ch * sin(r), cw * sin(r) + ch * cos(r));
+}
+
+/// 一行能放几枚：以「外接框宽 + 列距」为最小格宽向下取整，至少 1 枚
+- (NSInteger)pinnedColumnsForWidth:(CGFloat)avail {
+    if (avail <= 1.0) return 1;
+    CGFloat cellMin = [self pinnedCardExtentSize].width + kGridColumnGap;
+    if (cellMin < kPinnedCellMinWidth) cellMin = kPinnedCellMinWidth;
+    NSInteger n = (NSInteger)floor((avail + kGridColumnGap) / cellMin);
+    return MAX(1, n);
+}
+
+/// 格宽：整行减去列距后均分，向下取整免得最后一格被挤出屏幕
+- (CGFloat)pinnedCellWidthForWidth:(CGFloat)avail {
+    NSInteger n = [self pinnedColumnsForWidth:avail];
+    CGFloat w = (avail - kGridColumnGap * (CGFloat)(n - 1)) / (CGFloat)n;
+    return MAX(1.0, floor(w));
+}
+
+/// 行高：外接框高 + 上下各留一点，倾斜后的角不会顶到上一行
+- (CGFloat)pinnedRowHeightForWidth:(CGFloat)avail {
+    return MAX(1.0, ceil([self pinnedCardExtentSize].height + kPinnedRowBottomPad * 2.0));
+}
+
+/// 置顶区第 index 枚卡片的落位矩形（卡面尺寸，不含外接框；倾斜按中心转，中心点不受影响）
+- (CGRect)pinnedRowCardRectAtIndex:(NSUInteger)index inView:(UIView *)host {
+    if (!host || !_collectionView) return CGRectNull;
+    CGFloat colW = [self gridItemSizeForCollectionView:_collectionView].width;
+    if (colW <= 0.0) colW = 68.4;
+    CGFloat cardW = colW * kPinnedCardScale;
+    CGFloat cardH = kGridCardHeight * kPinnedCardScale;
+    CGFloat avail = _collectionView.bounds.size.width;
+    NSInteger cols = [self pinnedColumnsForWidth:avail];
+    CGFloat cellW = [self pinnedCellWidthForWidth:avail];
+    CGFloat rowH = [self pinnedRowHeightForWidth:avail];
+    NSUInteger nCols = (NSUInteger)MAX(1, cols);
+    NSUInteger col = index % nCols;
+    NSUInteger row = index / nCols;
+    CGFloat centerX = cellW * ((CGFloat)col + 0.5);
+    // 内容坐标 → 可视坐标要减掉滚动偏移；再交给 convertRect 换到 host
+    CGFloat centerY = kPinnedRowTopInset + rowH * ((CGFloat)row + 0.5) - _collectionView.contentOffset.y;
+    CGRect rectInBounds = CGRectMake(centerX - cardW * 0.5,
+                                     centerY - cardH * 0.5,
+                                     cardW, cardH);
+    return [_collectionView convertRect:rectInBounds toView:host];
+}
+
+/// 兼容旧调用点：新置顶永远落第一行最左（第 0 格）
+- (CGRect)pinnedRowCardRectInView:(UIView *)host {
+    return [self pinnedRowCardRectAtIndex:0 inView:host];
+}
+
+// 批次三十八：置顶卡落位（批次四十改为横向流式）
 - (CGSize)collectionView:(UICollectionView *)collectionView
                   layout:(UICollectionViewLayout *)collectionViewLayout
   sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
+    // 批次四十：置顶卡改横向排列，一行排满自动换行。
+    // 最新置顶由数据层排在索引 0，落在第一行最左，其余依次顺延，不再压在已有置顶正上方。
     if (collectionView == _collectionView
         && [self pinnedDisplayCount] > 0
         && indexPath.section == 0) {
-        CGFloat w = MAX(1.0, collectionView.bounds.size.width);
-        return CGSizeMake(w, kPinnedRowHeight);
+        CGFloat avail = MAX(1.0, collectionView.bounds.size.width);
+        return CGSizeMake([self pinnedCellWidthForWidth:avail],
+                          [self pinnedRowHeightForWidth:avail]);
     }
     if (collectionView == _collectionView) {
         return [self gridItemSizeForCollectionView:collectionView];
@@ -6808,18 +7790,35 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         _pegPortraitView.hidden = NO;
         _pegPortraitView.frame = bounds;
         _pegPortraitView.backgroundColor = [self pegboardPatternColorForWidth:CGRectGetWidth(bounds)];
-        // 隐藏整图：竖屏整图自带一套被放大过的洞孔，与平铺层密度不同，叠在一起会出重影
-        _backgroundView2.hidden = YES;
-        // 夜景不再换图，靠 nightShade 把同一层纹理压暗，切换时不会突然换洞孔密度
-        _nightImageView.hidden = YES;
+        // 批次四十（方案 A）：不再整图隐藏，只保留顶部灯带。
+        // 底图与夜景图用 mask 裁到灯区下沿，其余区域交给平铺层，灯罩/灯管/反光原样回来。
+        // 必须用 mask 而不是改 frame：frame 一变 ScaleAspectFill 会重算缩放，整盏灯会被拉变形。
+        CGRect bandRaw = [self rawLampRectInBounds:bounds];
+        CGFloat bandBottom = CGRectIsEmpty(bandRaw) ? CGRectGetHeight(bounds) * 0.12
+                                                    : CGRectGetMaxY(bandRaw) + 14.0;
+        bandBottom = MIN(MAX(bandBottom, 80.0), CGRectGetHeight(bounds));
+        _backgroundView2.hidden = NO;
+        _nightImageView.hidden = NO;
+        _backgroundView2.layer.mask = [self lampBandMaskForBottom:bandBottom layerFrame:themeImageRect];
+        _nightImageView.layer.mask = [self lampBandMaskForBottom:bandBottom layerFrame:themeImageRect];
         _pegFadeView.hidden = NO;
         _pegFadeView.frame = bounds;
         _pegFadeLayer.frame = _pegFadeView.bounds;
+        _portraitGlowView.hidden = NO;
+        _portraitGlowView.frame = bounds;
+        _portraitGlowLayer.frame = bounds;
+        _portraitDimmerView.hidden = NO;
+        _portraitDimmerView.frame = bounds;
     } else {
         _pegPortraitView.hidden = YES;
         _pegFadeView.hidden = YES;
         _backgroundView2.hidden = NO;
         _nightImageView.hidden = NO;
+        // 横屏回到整图，mask 必须摘掉，否则灯带以上的部分仍然是空的
+        _backgroundView2.layer.mask = nil;
+        _nightImageView.layer.mask = nil;
+        _portraitGlowView.hidden = YES;
+        _portraitDimmerView.hidden = YES;
     }
 
     CGRect lampRect = [self lampRectInView];
@@ -7171,6 +8170,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _dayShadeView.alpha = kDayShadeAlpha * dayPhase;
     _nightShadeView.alpha = kNightShadeAlpha * nightPhase;
 
+    // 批次四十：竖屏专属两层随夜间进度走（只改不透明度，显隐由 layoutThemeLayers 管）
+    _portraitGlowLayer.opacity = (float)(night * 0.92);
+    _portraitDimmerView.alpha = (CGFloat)(kPortraitDimmerAlpha * night);
+
     [self applyChromeThemeNight:night];
     [self syncThemeMaterialsIfNeeded];
     [self applyThemeToAllPageViews];
@@ -7408,20 +8411,6 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
 #pragma mark - 批次三十六：置顶 / 删除（逻辑移除）
 
-/// 置顶区里卡片在 host 坐标系里的矩形（已含 0.92 缩放，倾斜按中心转，不影响中心点）
-- (CGRect)pinnedRowCardRectInView:(UIView *)host {
-    if (!host || !_collectionView) return CGRectNull;
-    CGFloat colW = [self gridItemSizeForCollectionView:_collectionView].width;
-    CGFloat cardW = colW * kPinnedCardScale;
-    CGFloat cardH = kGridCardHeight * kPinnedCardScale;
-    CGFloat avail = _collectionView.bounds.size.width;
-    // 内容坐标 → 可视坐标要减掉滚动偏移；再交给 convertRect 换到 host
-    CGFloat centerY = kPinnedRowTopInset + kPinnedRowHeight * 0.5 - _collectionView.contentOffset.y;
-    CGRect rectInBounds = CGRectMake(avail * 0.5 - cardW * 0.5,
-                                     centerY - cardH * 0.5,
-                                     cardW, cardH);
-    return [_collectionView convertRect:rectInBounds toView:host];
-}
 
 /// 取消置顶后该游戏落在普通网格的哪一格（重排 + reload 之后调用）
 - (CGRect)libraryCardRectForGameIndex:(NSUInteger)gameIndex inView:(UIView *)host {
@@ -7485,6 +8474,29 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     flying.layer.shadowOffset = CGSizeMake(0.0, 8.0);
     [host addSubview:flying];
 
+    // 批次四十二：终点先亮起一枚占位光晕，飞行落点有承接感；与飞行同步淡入、落位前淡出
+    UIView *slotGlow = [[UIView alloc] initWithFrame:targetRect];
+    slotGlow.userInteractionEnabled = NO;
+    slotGlow.backgroundColor = [MenuAccentRed() colorWithAlphaComponent:0.10];
+    slotGlow.layer.cornerRadius = 12.0;
+    slotGlow.layer.borderWidth = 1.5;
+    slotGlow.layer.borderColor = [MenuAccentRed() colorWithAlphaComponent:0.70].CGColor;
+    slotGlow.alpha = 0.0;
+    [host insertSubview:slotGlow belowSubview:flying];
+    [UIView animateWithDuration:MAX(0.12, duration * 0.42) delay:0.0
+                         options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        slotGlow.alpha = 0.90;
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:MAX(0.10, duration * 0.30) delay:0.0
+                             options:UIViewAnimationOptionCurveEaseInOut
+                         animations:^{
+            slotGlow.alpha = 0.0;
+        } completion:^(BOOL done) {
+            [slotGlow removeFromSuperview];
+        }];
+    }];
+
     CGPoint startCenter = flying.center;
     CGPoint endCenter = CGPointMake(CGRectGetMidX(targetRect), CGRectGetMidY(targetRect));
     CGFloat endScaleX = targetRect.size.width / baseW;
@@ -7539,6 +8551,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [gen impactOccurred];
+    // 批次四十二：起手音与起飞触感同点触发，置顶 / 取消置顶各一套；落位时再补一次落定触感
+    if (wasPinned) {
+        [MenuSoundPlayer playUnpin];
+    } else {
+        [MenuSoundPlayer playPin];
+    }
 
     __weak typeof(self) weakSelf = self;
     if (!wasPinned) {
@@ -7566,6 +8584,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                   toScale:kPinnedCardScale
                  duration:0.62
                completion:^{
+            UIImpactFeedbackGenerator *settle = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            [settle impactOccurred];
             [store setPinned:YES forIdentifier:identifier];
             [NESActionLog logAction:@"置顶" identifier:identifier title:title];
             [weakSelf applyPinnedOrderingToGames];
@@ -7595,7 +8615,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                    toTilt:0.0
                   toScale:1.0
                  duration:0.55
-               completion:nil];
+               completion:^{
+            UIImpactFeedbackGenerator *settle = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            [settle impactOccurred];
+        }];
     }
 
     NSLog(@"[菜单] %@ %@", (wasPinned ? @"取消置顶" : @"置顶"), identifier);
@@ -7684,12 +8707,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     NSString *message = [NSString stringWithFormat:@"%@\n\n（~ 即 App 沙盒根目录，在「文件」App ›「我的 iPhone」›「红白机合集」里能看到）", display];
 
-    UIAlertController *alert =
-        [UIAlertController alertControllerWithTitle:@"日志位置"
-                                            message:message
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    // 批次四十：与「导出日志」统一成同一套磨砂玻璃面板，不再走系统 Alert
+    [NESGlassConfirmView presentNoticeInView:self.view
+                                       title:@"日志位置"
+                                        note:message
+                                       night:_themeNight
+                                 buttonTitle:@"好"];
 
     NSLog(@"[日志] 位置 %@", dir);
 }

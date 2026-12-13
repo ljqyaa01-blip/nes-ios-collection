@@ -4,6 +4,7 @@
 //
 
 #import "PadButton.h"
+#import "PadSkin.h"
 #import <math.h>
 
 static const CGFloat kPadButtonInset = 4.0;
@@ -86,6 +87,149 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
     if (_bareIconOnly == bareIconOnly) return;
     _bareIconOnly = bareIconOnly;
     [self setNeedsDisplay];
+}
+
+#pragma mark - 批次57 皮肤
+
+- (void)setSkinPartName:(NSString *)skinPartName {
+    _skinPartName = [skinPartName copy];
+    [self setNeedsDisplay];
+}
+
+- (void)setSkinGlyphText:(NSString *)skinGlyphText {
+    _skinGlyphText = [skinGlyphText copy];
+    [self setNeedsDisplay];
+}
+
+/// 皮肤态字符：字高按可见直径 34% 定标，中心垂直略偏下 2.5%，双字符按 76% 直径限宽
+- (void)drawSkinGlyphInBounds:(CGRect)b visibleDiameter:(CGFloat)D {
+    if (_skinGlyphText.length == 0 || D <= 4.0) return;
+
+    PadSkinGlyphStyle style = [PadSkin glyphStyleForCurrentSkin];
+    // 批次58（v1.5.3）：糖果款字符由「细描边空心字」改为「粗白字 + 柔和深色描边 + 顶部高光」，
+    // 字重用 Heavy 顶满可见圆，描边宽度收到 -4.0、透明度降到 0.62，避免出现旧版那圈生硬黑边。
+    CGFloat fontSize = MAX(9.0, D * 0.47);
+    CGFloat glyphWeightValue = (style == PadSkinGlyphStyleStroke) ? UIFontWeightHeavy : UIFontWeightBold;
+    UIFont *font = [UIFont systemFontOfSize:fontSize weight:glyphWeightValue];
+
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.alignment = NSTextAlignmentCenter;
+    ps.lineBreakMode = NSLineBreakByClipping;
+
+    UIColor *fillColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+    UIColor *strokeColor = nil;
+    CGFloat strokeWidth = -4.0;
+    if (style == PadSkinGlyphStyleDark) {
+        fillColor = [UIColor colorWithWhite:0.13 alpha:0.94];
+    } else if (style == PadSkinGlyphStyleStroke) {
+        fillColor = [UIColor colorWithWhite:1.0 alpha:0.99];
+        strokeColor = [UIColor colorWithWhite:0.09 alpha:0.62];
+    }
+
+    NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+    attrs[NSFontAttributeName] = font;
+    attrs[NSForegroundColorAttributeName] = fillColor;
+    attrs[NSParagraphStyleAttributeName] = ps;
+    if (strokeColor) {
+        attrs[NSStrokeColorAttributeName] = strokeColor;
+        attrs[NSStrokeWidthAttributeName] = @(strokeWidth);
+    }
+
+    // 双字符（A＋ / B＋ / AB）限宽，避免溢出可见圆
+    CGSize textSize = [_skinGlyphText sizeWithAttributes:attrs];
+    CGFloat maxWidth = D * 0.76;
+    if (textSize.width > maxWidth && textSize.width > 0.0) {
+        CGFloat scaled = MAX(9.0, fontSize * (maxWidth / textSize.width));
+        attrs[NSFontAttributeName] = [UIFont systemFontOfSize:scaled weight:glyphWeightValue];
+        font = attrs[NSFontAttributeName];
+    }
+
+    CGFloat lineHeight = ceil(font.lineHeight);
+    CGFloat topY = CGRectGetMidY(b) - lineHeight * 0.5 + D * 0.025;
+    CGRect textRect = CGRectMake(CGRectGetMinX(b), round(topY), CGRectGetWidth(b), lineHeight);
+    [_skinGlyphText drawInRect:textRect withAttributes:attrs];
+
+    // 批次58：糖果款顶部轻微高光——只在字身上半部叠一层白，做出糖果漆面的反光，
+    // 高光是按字身裁剪的，不会在键帽上留出一块矩形亮斑。
+    if (style == PadSkinGlyphStyleStroke) {
+        CGContextRef gctx = UIGraphicsGetCurrentContext();
+        if (gctx) {
+            CGContextSaveGState(gctx);
+            CGContextClipToRect(gctx, CGRectMake(textRect.origin.x,
+                                                 textRect.origin.y,
+                                                 textRect.size.width,
+                                                 textRect.size.height * 0.46));
+            NSMutableDictionary *hiAttrs = [attrs mutableCopy];
+            hiAttrs[NSForegroundColorAttributeName] = [UIColor colorWithWhite:1.0 alpha:0.42];
+            [hiAttrs removeObjectForKey:NSStrokeColorAttributeName];
+            [hiAttrs removeObjectForKey:NSStrokeWidthAttributeName];
+            [_skinGlyphText drawInRect:textRect withAttributes:hiAttrs];
+            CGContextRestoreGState(gctx);
+        }
+    }
+}
+
+/// 皮肤态：整幅素材图按「主体直径 = 可见直径」等比铺入，再叠按下态与字符
+- (BOOL)drawSkinArtworkIfAvailable {
+    if (_skinPartName.length == 0) return NO;
+    UIImage *image = [PadSkin imageForPart:_skinPartName];
+    if (!image) {
+        self.titleLabel.hidden = NO;   // 回退矢量键帽时恢复系统文字标签
+        return NO;
+    }
+    self.titleLabel.hidden = YES;      // 皮肤态文字由代码绘制，避免与原标签重复
+
+    CGRect b = self.bounds;
+    CGFloat D = MIN(CGRectGetWidth(b), CGRectGetHeight(b)) - kPadButtonInset * 2.0;
+    if (D <= 4.0) return NO;
+
+    CGFloat side = D * [PadSkin buttonImageRatio];
+    CGRect imgRect = CGRectMake(CGRectGetMidX(b) - side * 0.5,
+                                CGRectGetMidY(b) - side * 0.5,
+                                side, side);
+
+    if (_pressed) {
+        // 批次58（v1.5.3）：按下态由「黑色 0.18 压暗」改成「0.96 缩放 + 白色 0.08 提亮」，
+        // 缩放围绕原中心进行，只改绘制不改命中区（触摸判定仍走 bounds）。
+        CGFloat side2 = side * 0.96;
+        imgRect = CGRectMake(CGRectGetMidX(b) - side2 * 0.5,
+                             CGRectGetMidY(b) - side2 * 0.5,
+                             side2, side2);
+    }
+    [image drawInRect:imgRect];
+
+    if (_pressed) {
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        if (ctx) {
+            CGFloat d2 = D * 0.96;
+            CGContextSaveGState(ctx);
+            CGContextAddEllipseInRect(ctx, CGRectMake(CGRectGetMidX(b) - d2 * 0.5,
+                                                      CGRectGetMidY(b) - d2 * 0.5,
+                                                      d2, d2));
+            CGContextClip(ctx);
+            [[UIColor colorWithWhite:1.0 alpha:0.08] setFill];
+            UIRectFill(b);
+            CGContextRestoreGState(ctx);
+        }
+    }
+
+    [self drawSkinGlyphInBounds:b visibleDiameter:D];
+
+    if (_editingLayout) {
+        UIBezierPath *border = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 1.0, 1.0)
+                                                              cornerRadius:10.0];
+        CGFloat dashes[2] = {4.0, 3.0};
+        [border setLineDash:dashes count:2 phase:0.0];
+        if (_selectedInEditing) {
+            border.lineWidth = 2.0;
+            [[UIColor colorWithRed:1.0 green:0.82 blue:0.20 alpha:0.95] setStroke];
+        } else {
+            border.lineWidth = 1.5;
+            [[UIColor colorWithWhite:1.0 alpha:0.30] setStroke];
+        }
+        [border stroke];
+    }
+    return YES;
 }
 
 /// 批次45：玻璃胶囊（浮层 SELECT / START 文字键）——不画键帽，只画玻璃底 + 细描边
@@ -189,6 +333,11 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
     // 批次45：浮层 SELECT / START 走玻璃胶囊，不画键帽
     if (_glassCapsule) {
         [self drawGlassCapsule];
+        return;
+    }
+
+    // 批次57：皮肤态优先（有图贴图 + 代码绘字符），取不到图则回退下面的原矢量键帽
+    if ([self drawSkinArtworkIfAvailable]) {
         return;
     }
 
