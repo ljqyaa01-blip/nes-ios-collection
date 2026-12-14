@@ -11,7 +11,7 @@ AIGC:
 
 # 红白机合集（iOS 自签版）
 
-> 当前正式版本：**v1.4.0**（Build 63）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.4.0)
+> 当前正式版本：**v1.6.0**（Build 78）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.6.0)
 
 应用主屏显示名为「红白机合集」。100 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
@@ -22,6 +22,8 @@ AIGC:
 - 横屏虚拟手柄：方向键、A/B、开始/选择
 - 每款游戏独立电池存档，退出或切后台自动保存
 - 菜单内可切换画质（像素清晰 / 平滑缩放）、声音开关、重新开始、返回列表
+- 四套按键皮肤（塑料 / 糖果 / 玻璃 / 金属手柄），十字键与摇杆两种操作布局可实时切换
+- 设置页统一磨砂玻璃面板：按键皮肤、存档管理、版本信息、日志导出
 
 ## 仓库结构
 
