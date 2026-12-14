@@ -178,7 +178,7 @@ if [ -f "$ROM_FILE" ]; then
 fi
 
 # 应用图标、菜单背景、卡带框架图、标签栏图标与卡面图标（批次B：tab_*；批次C：card_* 三倍率日夜两套必须进 bundle，否则弹层与勾选退回自绘/空白；批次十八：pad_* 五图标三倍率日夜两套进 bundle；批次44：panel_* / panel2_* 面板图标 9 组三倍率日夜两套进 bundle；批次三十六：settings_* 设置页图标进出日志入口；批次三十九：menu_peg* 竖屏洞洞板平铺瓦片必须进 bundle，否则竖屏退回纯底色）
-for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/menu_peg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/settings_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/logo_pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/skin_*.png "$APP_SRC"/sfx_*.m4a; do
+for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/menu_peg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/settings_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/logo_title_ne_*.png "$APP_SRC"/logo_pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/skin_*.png "$APP_SRC"/sfx_*.m4a; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
