@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.5.2 / Build 75（批次五十七：四套按键皮肤接入 + 设置页按键皮肤切换）
+# 版本：v1.5.4 / Build 76（批次五十九：十字键整体倾斜 + 按下态改提亮 + 设置页图块小字去掉）
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
