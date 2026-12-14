@@ -11,7 +11,7 @@ AIGC:
 
 # 红白机合集（iOS 自签版）
 
-> 当前正式版本：**v1.6.0**（Build 78）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.6.0)
+> 当前正式版本：**v1.6.5**（Build 81）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.6.5)
 
 应用主屏显示名为「红白机合集」。100 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
@@ -19,6 +19,7 @@ AIGC:
 
 - 内置 100 款 NES 游戏，启动即进入游戏列表
 - 网格菜单，显示游戏中文名与存档状态
+- 顶栏品牌区为双手柄真 3D 盒子 + NES 艺术字：盒子绕 Y 轴持续翻转，正反面渐变交替，两侧艺术字按帧轮播
 - 横屏虚拟手柄：方向键、A/B、开始/选择
 - 每款游戏独立电池存档，退出或切后台自动保存
 - 菜单内可切换画质（像素清晰 / 平滑缩放）、声音开关、重新开始、返回列表
@@ -41,7 +42,7 @@ AIGC:
 
 推送代码到 `main` 分支，或在 Actions 页面手动触发 `构建 iOS IPA` 工作流。
 
-构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`；正式资产按 `HongBai-v<版本号>.ipa` 命名（v1.0.8 为 `HongBai-v1.0.8.ipa`，包名 `com.txapp.nes`）。
+构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`；正式资产按 `HongBai-v<版本号>.ipa` 命名（当前正式版为 `HongBai-v1.6.5.ipa`，包名 `com.txapp.nes`）。
 
 ## 安装
 
