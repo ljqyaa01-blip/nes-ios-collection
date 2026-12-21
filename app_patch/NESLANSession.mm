@@ -74,7 +74,7 @@ static NSString * const kNESLANServiceType = @"nes-pad";
 }
 
 - (void)stopDiscovery {
-    [_advertiser stop];
+    [_advertiser stopAdvertisingPeer];
     _advertiser.delegate = nil;
     _advertiser = nil;
     [_browser stopBrowsingForPeers];
