@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.5.4 / Build 76（批次五十九：十字键整体倾斜 + 按下态改提亮 + 设置页图块小字去掉）
+# 版本：v1.6.7 / Build 83
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
@@ -39,6 +39,10 @@ fi
 if [ -f "$ROOT/roms.zip" ] && [ ! -d "$ROOT/roms" ]; then
   log "解压游戏 ROM 包 roms.zip..."
   unzip -q -o "$ROOT/roms.zip" -d "$ROOT"
+fi
+if [ -d "$ROOT/app_patch" ]; then
+  log "应用双人游戏源码补丁..."
+  cp -R "$ROOT/app_patch/." "$APP_SRC/"
 fi
 
 [ -d "$APP_SRC" ] || die "找不到应用源码目录: $APP_SRC"
@@ -150,6 +154,7 @@ log "链接可执行文件..."
   -framework CoreImage \
   -framework AudioToolbox \
   -framework AVFoundation \
+  -framework MultipeerConnectivity \
   -framework CoreFoundation \
   -lc++ -lz
 
