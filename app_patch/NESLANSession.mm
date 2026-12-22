@@ -67,8 +67,15 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         if (broadcast <= network + 1) continue;
 
         uint64_t hostCount = (uint64_t)broadcast - network - 1;
-        uint64_t limit = MIN(hostCount, (uint64_t)4096);
-        for (uint64_t offset = 1; offset <= limit; offset++) {
+        uint64_t limit = MIN(hostCount, (uint64_t)65534);
+        uint64_t firstOffset = 1;
+        if (hostCount > limit) {
+            uint64_t localOffset = (uint64_t)ip - network;
+            if (localOffset > limit / 2) firstOffset = localOffset - limit / 2;
+            if (firstOffset + limit - 1 > hostCount) firstOffset = hostCount - limit + 1;
+        }
+        for (uint64_t index = 0; index < limit; index++) {
+            uint64_t offset = firstOffset + index;
             uint32_t candidate = network + (uint32_t)offset;
             if (candidate == ip) continue;
             struct in_addr address = {0};
@@ -113,6 +120,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     BOOL _connectionPending;
     BOOL _hasSeenDiscoveries;
     BOOL _hasSeenRoom;
+    NSUInteger _scanOffset;
     NSUInteger _scanGeneration;
     NSUInteger _joinGeneration;
 }
@@ -178,6 +186,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         self->_peerAddressLength = 0;
         self->_hasSeenDiscoveries = NO;
         self->_hasSeenRoom = NO;
+        self->_scanOffset = 0;
     });
 }
 
@@ -251,10 +260,14 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
               connected:NO role:NESLANRoleGuest];
         return;
     }
+    NSUInteger count = addresses.count;
+    NSUInteger start = _scanOffset % count;
+    NSUInteger batchCount = MIN((NSUInteger)4096, count - start);
     NSUInteger failedCount = 0;
     int lastError = 0;
-    for (NSString *addressString in addresses) {
+    for (NSUInteger i = 0; i < batchCount; i++) {
         if (generation != _scanGeneration || _socketFD < 0) return;
+        NSString *addressString = addresses[start + i];
         struct sockaddr_in address = {0};
         address.sin_len = sizeof(address);
         address.sin_family = AF_INET;
@@ -268,12 +281,18 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             lastError = errno;
         }
     }
+    _scanOffset = start + batchCount;
+    NSUInteger progress = _scanOffset;
+    if (_scanOffset >= count) {
+        _scanOffset = 0;
+        progress = count;
+    }
     if (!_connectionPending && !self.isConnected && !_hasSeenRoom) {
         NSString *status = failedCount
             ? [NSString stringWithFormat:@"搜索发送失败 %lu 次（errno %d），请检查 LiveContainer 本地网络权限",
                                          (unsigned long)failedCount, lastError]
-            : [NSString stringWithFormat:@"搜索中：已探测 %lu 个地址，尚未发现房间",
-                                         (unsigned long)addresses.count];
+            : [NSString stringWithFormat:@"搜索中：已探测 %lu / %lu 个地址，尚未发现房间",
+                                         (unsigned long)progress, (unsigned long)count];
         if (![self.statusText isEqualToString:status]) {
             [self setStatus:status connected:NO role:NESLANRoleGuest];
         }
