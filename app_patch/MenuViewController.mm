@@ -4399,7 +4399,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     _card = [[UIView alloc] initWithFrame:CGRectZero];
     _card.translatesAutoresizingMaskIntoConstraints = NO;
     _card.backgroundColor = MenuLerpColor([UIColor colorWithWhite:1.0 alpha:0.78],
-                                          [UIColor colorWithWhite:1.0 alpha:0.14], _night);
+                                          [UIColor colorWithWhite:0.07 alpha:0.96], _night);
     _card.layer.cornerRadius = 20.0;
     _card.layer.masksToBounds = YES;
     _card.layer.borderWidth = 1.0;

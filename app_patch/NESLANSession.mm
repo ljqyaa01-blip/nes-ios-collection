@@ -2,6 +2,7 @@
 
 #import <UIKit/UIKit.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -47,14 +48,15 @@ static int NESLANCreateSocket(uint16_t port) {
 }
 
 static NSArray<NSString *> *NESLANScanAddresses(void) {
-    NSMutableArray<NSString *> *addresses = [NSMutableArray array];
+    NSMutableOrderedSet<NSString *> *addresses = [NSMutableOrderedSet orderedSet];
     struct ifaddrs *interfaces = NULL;
-    if (getifaddrs(&interfaces) != 0) return addresses;
+    if (getifaddrs(&interfaces) != 0) return @[];
 
     for (struct ifaddrs *current = interfaces; current; current = current->ifa_next) {
         if (!current->ifa_addr || !current->ifa_netmask) continue;
         if (current->ifa_addr->sa_family != AF_INET) continue;
-        if (!(current->ifa_flags & IFF_UP) || (current->ifa_flags & IFF_LOOPBACK)) continue;
+        if (!(current->ifa_flags & IFF_UP) || !(current->ifa_flags & IFF_BROADCAST) ||
+            (current->ifa_flags & IFF_LOOPBACK)) continue;
 
         const struct sockaddr_in *ipAddress = (const struct sockaddr_in *)current->ifa_addr;
         const struct sockaddr_in *netmask = (const struct sockaddr_in *)current->ifa_netmask;
@@ -78,7 +80,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         }
     }
     freeifaddrs(interfaces);
-    return addresses;
+    return addresses.array;
 }
 
 @implementation NESLANRoom
@@ -109,6 +111,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     socklen_t _peerAddressLength;
     BOOL _hasPeer;
     BOOL _connectionPending;
+    BOOL _hasSeenDiscoveries;
+    BOOL _hasSeenRoom;
     NSUInteger _scanGeneration;
     NSUInteger _joinGeneration;
 }
@@ -172,6 +176,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         }
         self->_hasPeer = NO;
         self->_peerAddressLength = 0;
+        self->_hasSeenDiscoveries = NO;
+        self->_hasSeenRoom = NO;
     });
 }
 
@@ -219,15 +225,17 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     return YES;
 }
 
-- (void)sendMessage:(NSDictionary *)message
+- (BOOL)sendMessage:(NSDictionary *)message
           toAddress:(const struct sockaddr_storage *)address
              length:(socklen_t)length {
-    if (_socketFD < 0 || !address || length == 0) return;
+    if (_socketFD < 0 || !address || length == 0) return NO;
     NSMutableDictionary *payload = [message mutableCopy];
     payload[@"protocol"] = kNESLANProtocol;
     NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
-    if (!data) return;
-    sendto(_socketFD, data.bytes, data.length, 0, (const struct sockaddr *)address, length);
+    if (!data) return NO;
+    ssize_t sent = sendto(_socketFD, data.bytes, data.length, 0,
+                          (const struct sockaddr *)address, length);
+    return sent == (ssize_t)data.length;
 }
 
 - (void)sendMessage:(NSDictionary *)message toPeerIfConnected:(BOOL)required {
@@ -238,6 +246,13 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
 - (void)sendDiscoveries:(NSArray<NSString *> *)addresses generation:(NSUInteger)generation {
     if (generation != _scanGeneration || _socketFD < 0 || self.isConnected || self.role != NESLANRoleGuest) return;
+    if (addresses.count == 0) {
+        [self setStatus:@"未检测到可用 Wi-Fi 网卡，请连接局域网后重试"
+              connected:NO role:NESLANRoleGuest];
+        return;
+    }
+    NSUInteger failedCount = 0;
+    int lastError = 0;
     for (NSString *addressString in addresses) {
         if (generation != _scanGeneration || _socketFD < 0) return;
         struct sockaddr_in address = {0};
@@ -247,7 +262,21 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         if (inet_pton(AF_INET, addressString.UTF8String, &address.sin_addr) != 1) continue;
         struct sockaddr_storage storage = {0};
         memcpy(&storage, &address, sizeof(address));
-        [self sendMessage:@{ @"type": @"discover" } toAddress:&storage length:sizeof(address)];
+        if (![self sendMessage:@{ @"type": @"discover" }
+                     toAddress:&storage length:sizeof(address)]) {
+            failedCount += 1;
+            lastError = errno;
+        }
+    }
+    if (!_connectionPending && !self.isConnected && !_hasSeenRoom) {
+        NSString *status = failedCount
+            ? [NSString stringWithFormat:@"搜索发送失败 %lu 次（errno %d），请检查 LiveContainer 本地网络权限",
+                                         (unsigned long)failedCount, lastError]
+            : [NSString stringWithFormat:@"搜索中：已探测 %lu 个地址，尚未发现房间",
+                                         (unsigned long)addresses.count];
+        if (![self.statusText isEqualToString:status]) {
+            [self setStatus:status connected:NO role:NESLANRoleGuest];
+        }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), _ioQueue, ^{
         [self sendDiscoveries:addresses generation:generation];
@@ -358,15 +387,23 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
     if ([type isEqualToString:@"discover"] && self.role == NESLANRoleHost) {
         if (_hasPeer && self.connected && !NESLANAddressEqual(&_peerAddress, address)) return;
+        if (!_hasSeenDiscoveries) {
+            _hasSeenDiscoveries = YES;
+            [self setStatus:@"房间已创建，已收到玩家搜索" connected:NO role:NESLANRoleHost];
+        }
         NSString *name = UIDevice.currentDevice.name.length ? UIDevice.currentDevice.name : @"NES 房间";
-        [self sendMessage:@{ @"type": @"room", @"name": name, @"port": @(kNESLANPort) }
-               toAddress:address length:length];
+        if (![self sendMessage:@{ @"type": @"room", @"name": name, @"port": @(kNESLANPort) }
+                      toAddress:address length:length]) {
+            [self setStatus:[NSString stringWithFormat:@"收到搜索，但房间信息回复失败（errno %d）", errno]
+                  connected:NO role:NESLANRoleHost];
+        }
         return;
     }
 
     if ([type isEqualToString:@"room"] && self.role == NESLANRoleGuest && !_connectionPending && !self.connected) {
         NSString *host = NESLANAddressString(address);
         if (host.length == 0) return;
+        _hasSeenRoom = YES;
         NESLANRoom *room = [[NESLANRoom alloc] init];
         room.name = [message[@"name"] isKindOfClass:[NSString class]] && [message[@"name"] length]
             ? message[@"name"] : @"NES 房间";
@@ -377,6 +414,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             if (self.role != NESLANRoleGuest || self.connected) return;
             self->_roomMap[room.identifier] = room;
             self.rooms = self->_roomMap.allValues;
+            self.statusText = [NSString stringWithFormat:@"已发现 %lu 个房间",
+                                                        (unsigned long)self->_roomMap.count];
             [self notifyState];
         });
         return;
