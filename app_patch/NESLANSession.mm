@@ -5,6 +5,13 @@
 
 static NSString * const kNESLANServiceType = @"nes-pad";
 
+static NSString *NESLANNetworkErrorMessage(NSError *error, NSString *fallback) {
+    if (error.code == -72008 || [error.domain isEqualToString:@"NSNetServicesErrorDomain"]) {
+        return @"无法访问本地网络，请在“设置 > 隐私与安全性 > 本地网络”中允许“红白机合集”，然后重新打开双人游戏";
+    }
+    return error.localizedDescription.length ? error.localizedDescription : fallback;
+}
+
 @implementation NESLANRoom
 @end
 
@@ -182,7 +189,8 @@ static NSString * const kNESLANServiceType = @"nes-pad";
 
 - (void)advertiser:(MCNearbyServiceAdvertiser *)advertiser didNotStartAdvertisingPeer:(NSError *)error {
     if (advertiser != _advertiser) return;
-    [self setStatus:error.localizedDescription.length ? error.localizedDescription : @"创建房间失败"
+    NSLog(@"[局域网] 创建房间失败 domain=%@ code=%ld error=%@", error.domain, (long)error.code, error);
+    [self setStatus:NESLANNetworkErrorMessage(error, @"创建房间失败")
           connected:NO role:NESLANRoleNone];
 }
 
@@ -214,7 +222,8 @@ static NSString * const kNESLANServiceType = @"nes-pad";
 
 - (void)browser:(MCNearbyServiceBrowser *)browser didNotStartBrowsingForPeers:(NSError *)error {
     if (browser != _browser) return;
-    [self setStatus:error.localizedDescription.length ? error.localizedDescription : @"搜索房间失败"
+    NSLog(@"[局域网] 搜索房间失败 domain=%@ code=%ld error=%@", error.domain, (long)error.code, error);
+    [self setStatus:NESLANNetworkErrorMessage(error, @"搜索房间失败")
           connected:NO role:NESLANRoleGuest];
 }
 
