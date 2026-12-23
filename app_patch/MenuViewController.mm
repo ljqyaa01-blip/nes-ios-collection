@@ -9698,6 +9698,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
     NSString *detail = [NSString stringWithFormat:@"清存档 %lu 份", (unsigned long)removedStates];
     [NESActionLog logAction:@"删除" identifier:identifier title:title detail:detail];
+    [NESActionLog logDeletedGameWithIdentifier:identifier title:title detail:detail];
 
     [self refreshLibraryAfterMutation];
 

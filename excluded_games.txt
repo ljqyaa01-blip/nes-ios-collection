@@ -1,0 +1,1 @@
+# Stable game IDs removed by the user. Keep one ID per line, for example: G0123

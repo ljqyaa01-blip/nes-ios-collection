@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.6.11 / Build 87
+# 版本：v1.6.12 / Build 88
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
@@ -47,6 +47,17 @@ fi
 
 [ -d "$APP_SRC" ] || die "找不到应用源码目录: $APP_SRC"
 [ -d "$CORE_DIR" ] || die "找不到模拟器核心源码目录: $CORE_DIR"
+
+for archive in "$ROOT"/roms_part_*.zip; do
+  [ -f "$archive" ] || continue
+  log "解压全量游戏资源 $(basename "$archive")..."
+  unzip -q -o "$archive" -d "$ROOT"
+done
+
+if [ -f "$ROOT/excluded_games.txt" ] && [ -d "$ROOT/roms" ]; then
+  command -v python3 >/dev/null 2>&1 || die "过滤永久排除游戏需要 Python 3"
+  python3 "$ROOT/scripts/filter_excluded_games.py"
+fi
 
 command -v xcrun >/dev/null 2>&1 || die "未找到 xcrun，请在 macOS 且已安装 Xcode Command Line Tools 的环境运行"
 
@@ -170,7 +181,12 @@ if [ -d "$ROMS_DIR" ]; then
     cp "$ROMS_DIR/roms.json" "$BUNDLE/roms/roms.json"
   fi
   ROM_COUNT=$(ls -1 "$BUNDLE/roms"/*.nes 2>/dev/null | wc -l | tr -d ' ')
+  FRAME_COUNT=$(ls -1 "$APP_SRC"/frames/g*.png 2>/dev/null | wc -l | tr -d ' ')
+  MANIFEST_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["games"]))' "$ROMS_DIR/roms.json")
+  [ "$ROM_COUNT" -eq "$MANIFEST_COUNT" ] || die "ROM 数量 $ROM_COUNT 与清单 $MANIFEST_COUNT 不一致"
+  [ "$FRAME_COUNT" -eq "$MANIFEST_COUNT" ] || die "帧图数量 $FRAME_COUNT 与清单 $MANIFEST_COUNT 不一致"
   log "已内置 ROM: $ROM_COUNT 款"
+  log "已校验 ROM、清单与帧图数量一致"
 else
   log "警告: 未找到 roms 目录，App 将无法加载游戏"
 fi

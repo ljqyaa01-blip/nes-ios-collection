@@ -11,13 +11,13 @@ AIGC:
 
 # 红白机合集（iOS 自签版）
 
-> 当前正式版本：**v1.6.5**（Build 81）｜[Release 页](https://github.com/ljqyaa01-blip/nes-ios-collection/releases/tag/v1.6.5)
+> 当前开发版本：**v1.6.12**（Build 88），完整游戏库测试版。正式版仍为 v1.6.5 / Build 81。
 
 应用主屏显示名为「红白机合集」。100 款 NES 经典游戏的 iOS 原生封装，基于 libretro-fceumm 核心，菜单式入口，横屏虚拟手柄，点击即玩。
 
 ## 特性
 
-- 内置 100 款 NES 游戏，启动即进入游戏列表
+- 内置全库 1792 款 NES 游戏，启动即进入游戏列表
 - 网格菜单，显示游戏中文名与存档状态
 - 顶栏品牌区为双手柄真 3D 盒子 + NES 艺术字：盒子绕 Y 轴持续翻转，正反面渐变交替，两侧艺术字按帧轮播
 - 横屏虚拟手柄：方向键、A/B、开始/选择
@@ -35,14 +35,19 @@ AIGC:
 | `build.sh` | 构建脚本，自动解压并编译打包出 IPA |
 | `core.zip` | libretro-fceumm 模拟器核心源码（解压为 `core/`） |
 | `app.zip` | 应用层 Objective-C++ 源码与图标背景资源（解压为 `app/`） |
-| `roms.zip` | 100 款游戏 ROM 与 `roms.json` 索引（解压为 `roms/`） |
+| `roms_part_*.zip` | 按工作簿清单映射的全库 ROM、`roms.json` 和帧图（解压为 `roms/` 与 `app/frames/`） |
+| `excluded_games.txt` | 用户确认删除后永久排除的稳定游戏 ID，每行一个 ID |
+| `scripts/import_full_catalog.ps1` | 从接手目录内的源表和素材库重建游戏库资源 |
+| `scripts/filter_excluded_games.py` | 构建时同步剔除排除清单中的游戏、ROM 和图片 |
 | `.github/workflows/build-ios.yml` | GitHub Actions 工作流，macOS runner 云编译 |
 
 ## 云编译
 
 推送代码到 `main` 分支，或在 Actions 页面手动触发 `构建 iOS IPA` 工作流。
 
-构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`；正式资产按 `HongBai-v<版本号>.ipa` 命名（当前正式版为 `HongBai-v1.6.5.ipa`，包名 `com.txapp.nes`）。
+构建完成后在 Actions 运行详情的 Artifacts 中下载 `NESBox-ipa`，得到未签名的 `Tunshi2.ipa`（包名 `com.txapp.nes`）。
+
+删除游戏时会在首次实际删除后启动两个月窗口。窗口到期后停止新增删除审计，既有记录不会清除；日志导出会包含完整删除记录。将实机日志中的稳定 ID 加入 `excluded_games.txt` 后，下一版构建会同时移除对应清单、ROM 和帧图。
 
 ## 安装
 

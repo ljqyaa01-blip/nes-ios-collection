@@ -9,11 +9,20 @@ jobs:
   build-ipa:
     name: 编译 NES 合集 IPA
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+
+      - name: 下载全量游戏资源
+        run: |
+          for n in $(seq 1 23); do
+            i=$(printf '%02d' "$n")
+            curl --fail --location --retry 3 \
+              "https://github.com/ljqyaa01-blip/nes-ios-collection/releases/download/v1.6.12-resources/roms_part_${i}.zip" \
+              --output "roms_part_${i}.zip"
+          done
 
       - name: 环境信息
         run: |
@@ -29,7 +38,7 @@ jobs:
       - name: 上传 IPA 产物
         uses: actions/upload-artifact@v4
         with:
-          name: NESBox-ipa
+          name: NESBox-v1.6.12-build88-ipa
           path: build/*.ipa
           if-no-files-found: error
           retention-days: 30
