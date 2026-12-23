@@ -1002,7 +1002,7 @@ static void NESApplyTextShadowToLabels(UIView *host) {
     double _padScale;             // 手柄缩放（0.75 / 1.0 / 1.25 / 1.5）
     BOOL _autoSaveEnabled;        // 自动存档开关
     NSUInteger _frameCount;       // 自动存档计时（帧）
-    NSUInteger _networkFrame;     // 局域网双人同步帧号
+    uint32_t _liveLocalMask;      // 当前手指实际按住的本地按键，不受远端帧覆盖
     NSUInteger _autoSaveFrameInterval;
     BOOL _autoSaveWarned;
 
@@ -1225,6 +1225,9 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (void)startLoop;
 - (void)stopLoop;
 - (void)tick;
+- (void)runNetworkHostFrame;
+- (void)runNetworkGuestFrames;
+- (void)finishNetworkSimulationWithBuffer:(const uint32_t *)buffer;
 - (void)advanceTurboIfNeeded;
 - (void)performAutoSave;
 - (void)handleResignActive;
@@ -1901,6 +1904,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     _singleFingerABCombo = YES;
     _romReady = NO;
     _frameCount = 0;
+    _liveLocalMask = 0;
     _autoSaveWarned = NO;
     _autoSaveFrameInterval = (NSUInteger)(60.0 * kAutoSaveIntervalSeconds);
     _tipToken = 0;
@@ -2652,6 +2656,10 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     NESLANSession *lan = [NESLANSession sharedSession];
     NSUInteger player = lan.isConnected ? lan.localPlayerIndex : 0;
     [_core setButton:button player:player pressed:pressed];
+    if (lan.isConnected) {
+        uint32_t bit = 1u << (uint32_t)button;
+        _liveLocalMask = pressed ? (_liveLocalMask | bit) : (_liveLocalMask & ~bit);
+    }
 }
 
 - (void)padToolTapped:(PadToolButton *)sender {
@@ -2783,7 +2791,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     _autoSaveFrameInterval = (NSUInteger)MAX(60.0, fps * kAutoSaveIntervalSeconds);
     _frameCount = 0;
 
-    if ([[NSFileManager defaultManager] fileExistsAtPath:_savePath]) {
+    // 双人房间从同一份全新上电状态开始，避免两台设备各自的电池存档造成分叉。
+    if (!lan.isConnected && [[NSFileManager defaultManager] fileExistsAtPath:_savePath]) {
         [_core loadBatteryFromPath:_savePath];
     }
 
@@ -2884,7 +2893,80 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     }
 }
 
+- (void)runNetworkHostFrame {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    [self advanceTurboIfNeeded];
+    uint32_t hostMask = 0;
+    uint32_t guestMask = 0;
+    uint32_t localMask = _liveLocalMask;
+    if (![lan prepareHostFrameWithLocalMask:localMask hostMask:&hostMask guestMask:&guestMask]) return;
+
+    [_core setButtonMask:hostMask player:0];
+    [_core setButtonMask:guestMask player:1];
+    [_core runFrame];
+    [lan commitPreparedHostFrame];
+    [_core flushAudioStage];
+    [self finishNetworkSimulationWithBuffer:_core.pixelBuffer];
+}
+
+- (void)runNetworkGuestFrames {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    const uint32_t *buffer = NULL;
+    for (NSInteger i = 0; i < 2; i++) {
+        uint32_t hostMask = 0;
+        uint32_t guestMask = 0;
+        if (![lan consumeGuestFrameWithHostMask:&hostMask guestMask:&guestMask]) break;
+        [self advanceTurboIfNeeded];
+        [_core setButtonMask:hostMask player:0];
+        [_core setButtonMask:guestMask player:1];
+        [_core runFrame];
+        [_core flushAudioStage];
+        buffer = _core.pixelBuffer;
+    }
+    if (buffer) [self finishNetworkSimulationWithBuffer:buffer];
+}
+
+- (void)finishNetworkSimulationWithBuffer:(const uint32_t *)buffer {
+    if (buffer) {
+        [_screenView presentBuffer:buffer width:_core.screenWidth height:_core.screenHeight];
+    }
+    _lastPresentTime = CACurrentMediaTime();
+    _fpsWindowFrames++;
+
+    if (_autoSaveEnabled) {
+        _frameCount++;
+        CFTimeInterval now = CACurrentMediaTime();
+        if ((now - _lastAutoSaveTime) >= kAutoSaveIntervalSeconds) {
+            _lastAutoSaveTime = now;
+            [self performAutoSave];
+        }
+    }
+
+    if (NESFPSVisible()) {
+        CFTimeInterval now = CACurrentMediaTime();
+        CFTimeInterval elapsed = now - _fpsWindowStart;
+        if (elapsed >= 0.5) {
+            double value = elapsed > 0.0 ? (double)_fpsWindowFrames / elapsed : 0.0;
+            _fpsLabel.text = [NSString stringWithFormat:@"FPS %.1f", value];
+            _fpsWindowStart = now;
+            _fpsWindowFrames = 0;
+        }
+    }
+}
+
 - (void)tick {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (lan.isConnected) {
+        [lan updateLocalInputMask:_liveLocalMask paused:_paused];
+        if (_paused || !_romReady || !lan.gameSynchronized) return;
+        if (lan.role == NESLANRoleHost) {
+            [self runNetworkHostFrame];
+        } else if (lan.role == NESLANRoleGuest) {
+            [self runNetworkGuestFrames];
+        }
+        return;
+    }
+
     if (_paused || !_romReady) return;
 
     // 变速：以 1 次 tick = 1 个基准帧为时钟，按倍速累加决定本次要推进几个模拟帧
@@ -2917,16 +2999,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         // 连发在每帧回调里推进，不使用任何定时器或后台线程
         [self advanceTurboIfNeeded];
 
-        NESLANSession *lan = [NESLANSession sharedSession];
-        if (lan.isConnected) {
-            NSUInteger localPlayer = lan.localPlayerIndex;
-            NSUInteger remotePlayer = (localPlayer == 0 ? 1 : 0);
-            [_core setButtonMask:lan.remoteButtonMask player:remotePlayer];
-            [lan sendInputMask:[_core buttonMaskForPlayer:localPlayer] frame:_networkFrame];
-        }
-
         [_core runFrame];
-        _networkFrame++;
         _fpsWindowFrames++;
         // 音频必须每帧冲刷一次：核心一帧内会多次回调音频，暂存区若不冲刷会积压近 1 秒
         // 才批量送出，表现为音乐断续、爆音，变速时进一步恶化成卡顿
@@ -3066,6 +3139,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [self releaseAllPadButtons];
         if (_core) [_core releaseAllButtons];
     }
+
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (lan.isConnected) [lan updateLocalInputMask:_liveLocalMask paused:paused];
 }
 
 - (void)saveBattery {

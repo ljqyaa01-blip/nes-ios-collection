@@ -4335,6 +4335,7 @@ static __weak NESSettingsGlassPanel *sSettingsGlassPanel = nil;
 
 @interface NESLANPanelView : UIView
 + (void)presentInView:(UIView *)host night:(CGFloat)night;
+- (void)refresh;
 @end
 
 static __weak NESLANPanelView *sNESLANPanel = nil;
@@ -4468,12 +4469,6 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [close addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:close];
 
-    __weak typeof(self) weakSelf = self;
-    [NESLANSession sharedSession].onStateChanged = ^{
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf refresh];
-        });
-    };
     [self refresh];
     return self;
 }
@@ -4529,7 +4524,6 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
 }
 
 - (void)closePanel {
-    [[NESLANSession sharedSession] setOnStateChanged:nil];
     [UIView animateWithDuration:0.16 animations:^{
         self.alpha = 0.0;
         self->_card.transform = CGAffineTransformMakeScale(0.96, 0.96);
@@ -4591,6 +4585,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
 @property (nonatomic, copy) void (^onExportLog)(void);
 @property (nonatomic, copy) void (^onShowLogPath)(void);
 - (void)applyThemeNight:(CGFloat)night;
+- (void)setDialogThemeNight:(BOOL)night;
 - (void)refreshAutoSaveState;
 // 批次57：按键皮肤
 - (void)refreshSkinState;
@@ -4616,6 +4611,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     // 批次57：按键皮肤入口
     NESSettingsTileView *_skinTile;
     CGFloat _themeNight;
+    BOOL _dialogNight;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -4633,6 +4629,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     _featurePills = [NSMutableArray array];
     _tailPills = [NSMutableArray array];
     _themeNight = 0.0;
+    _dialogNight = NO;
 
     __weak typeof(self) weakSelf = self;
 
@@ -4752,7 +4749,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"自动存档"
                                          note:(on ? @"当前状态：已开启" : @"当前状态：已关闭")
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:@[@"开启", @"关闭"]
                                      selected:(on ? 0 : 1)
                                      onSelect:^(NSInteger index) {
@@ -4766,7 +4763,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"停止所有音效"
                                          note:@"菜单动效音效开关，游戏声音不受影响"
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:@[@"打开", @"关闭"]
                                      selected:(on ? 0 : 1)
                                      onSelect:^(NSInteger index) {
@@ -4782,7 +4779,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentNoticeInView:[self panelHostView]
                                        title:@"屏幕镜像"
                                         note:@"打开控制中心，选择屏幕镜像设备"
-                                       night:_themeNight
+                                       night:(_dialogNight ? 1.0 : 0.0)
                                  buttonTitle:@"知道了"];
 }
 
@@ -4792,7 +4789,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"帧率显示"
                                          note:@"游戏右上角显示实时帧率"
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:@[@"打开", @"关闭"]
                                      selected:(on ? 0 : 1)
                                      onSelect:^(NSInteger index) {
@@ -4807,7 +4804,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"暂停其他音频"
                                          note:@"打开 App 时暂停其他音乐"
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:@[@"打开", @"关闭"]
                                      selected:(on ? 0 : 1)
                                      onSelect:^(NSInteger index) {
@@ -4822,7 +4819,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"确认提示"
                                          note:@"删除和清除操作是否二次确认"
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:@[@"打开", @"关闭"]
                                      selected:(on ? 0 : 1)
                                      onSelect:^(NSInteger index) {
@@ -4837,7 +4834,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"震动开关"
                                          note:@"页面和虚拟按键反馈，摇杆不震动"
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:@[@"打开", @"关闭"]
                                      selected:(on ? 0 : 1)
                                      onSelect:^(NSInteger index) {
@@ -4847,7 +4844,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
 }
 
 - (void)presentLANPanel {
-    [NESLANPanelView presentInView:[self panelHostView] night:_themeNight];
+    [NESLANPanelView presentInView:[self panelHostView] night:(_dialogNight ? 1.0 : 0.0)];
 }
 
 /// 批次58：版本信息弹同款面板：版本号 + 皮肤包版本 + 一行项目说明
@@ -4865,7 +4862,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentNoticeInView:[self panelHostView]
                                        title:@"版本信息"
                                         note:[lines componentsJoinedByString:@"\n"]
-                                       night:_themeNight
+                                       night:(_dialogNight ? 1.0 : 0.0)
                                  buttonTitle:@"好"];
 }
 
@@ -4902,7 +4899,7 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     [NESGlassConfirmView presentOptionsInView:[self panelHostView]
                                         title:@"按键皮肤"
                                          note:@"选择手柄按键外观"
-                                        night:_themeNight
+                                        night:(_dialogNight ? 1.0 : 0.0)
                                       options:names
                                      selected:selected
                                      onSelect:^(NSInteger index) {
@@ -4977,6 +4974,10 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
             [(NESSettingsTileView *)tile applyThemeNight:night];
         }
     }
+}
+
+- (void)setDialogThemeNight:(BOOL)night {
+    _dialogNight = night;
 }
 
 @end
@@ -6504,6 +6505,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)handleUnfavoriteRequest:(NSString *)identifier;
 - (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier;
 - (void)launchGameAtIndex:(NSUInteger)gameIndex pendingStatePath:(NSString *)statePath;
+- (void)handleRemoteGameWithIdentifier:(NSString *)identifier;
 
 // 批次三十六：长按菜单的置顶 / 删除
 - (void)handlePinToggleForIdentifier:(NSString *)identifier title:(NSString *)title sourceCell:(GameCell *)sourceCell;
@@ -6673,6 +6675,18 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     // 批次三：日夜主题最后装。遮罩在背景之上、UI 之下，灯压在最上层，
     // 这样四页共用同一套背景与灯，换页不重建、不会出现某一页还是旧主题。
     [self setupThemeSystem];
+
+    NESLANSession *lan = [NESLANSession sharedSession];
+    lan.onStateChanged = ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [sNESLANPanel refresh];
+        });
+    };
+    __weak typeof(self) weakSelf = self;
+    lan.onRemoteGame = ^(NSString *identifier, NSString *title) {
+        (void)title;
+        [weakSelf handleRemoteGameWithIdentifier:identifier];
+    };
 
     // 批次二十九：菜单音效预加载。冷启动就把 AVAudioSession 与 AVAudioPlayer 实例建好，
     // 避免第一次点灯/收藏时才开始解码，出现「点了没声」或明显延迟
@@ -7671,6 +7685,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
             };
             settings.onShowLogPath = ^{ [weakSelf presentLogLocationAlert]; };
             [settings applyThemeNight:_themeNight];
+            [settings setDialogThemeNight:_themeIsNight];
             page = settings;
             [_pageContainer addSubview:page];
             break;
@@ -8434,6 +8449,35 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     }];
 }
 
+- (void)handleRemoteGameWithIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) return;
+    NSNumber *index = _gameIndexById[identifier];
+    if (!index) {
+        NSLog(@"[双人] 本机游戏库没有玩家1选择的游戏: %@", identifier);
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    void (^launch)(void) = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSNumber *current = strongSelf->_gameIndexById[identifier];
+        if (!current) return;
+        [strongSelf launchGameAtIndex:current.unsignedIntegerValue pendingStatePath:nil];
+    };
+
+    UIViewController *presented = self.presentedViewController;
+    if ([presented isKindOfClass:[PlayViewController class]]) {
+        [presented dismissViewControllerAnimated:NO completion:launch];
+        return;
+    }
+    if (presented && !presented.isBeingDismissed) {
+        [presented dismissViewControllerAnimated:NO completion:launch];
+        return;
+    }
+    launch();
+}
+
 #pragma mark - PlayViewControllerDelegate
 
 - (void)playViewControllerDidRequestExit:(PlayViewController *)controller {
@@ -8945,6 +8989,13 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _themeTarget = target;
     _themeAnimStart = CACurrentMediaTime();
     _themeAnimating = YES;
+
+    // 设置页弹层的日/夜配色跟随开关灯动作立即切换，不读取灯光动画的中间值。
+    for (id page in _pageViews) {
+        if ([page isKindOfClass:[NESSettingsPageView class]]) {
+            [(NESSettingsPageView *)page setDialogThemeNight:night];
+        }
+    }
 
     // 开关灯音效：状态已翻转，night==YES 表示画面变暗（熄灯）走原段、NO 走倒放段；
     // 落点在翻转之后、过渡动效之前，且自带最小间隔去重，连点只响一次
@@ -9592,7 +9643,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     [NESGlassConfirmView presentInView:self.view
                                  title:@"是否导出日志？"
                                   note:@"将生成一份 txt 存到「文件」App ›「我的 iPhone」›「红白机合集」"
-                                 night:_themeNight
+                                 night:(_themeIsNight ? 1.0 : 0.0)
                           confirmTitle:@"导出"
                              onConfirm:^{
         [weakSelf commitExportLogToDocuments];
@@ -9651,7 +9702,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     [NESGlassConfirmView presentNoticeInView:self.view
                                        title:@"日志位置"
                                         note:message
-                                       night:_themeNight
+                                       night:(_themeIsNight ? 1.0 : 0.0)
                                  buttonTitle:@"好"];
 
     NSLog(@"[日志] 位置 %@", dir);
@@ -9778,6 +9829,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     // 隐藏 / 收藏 / 置顶都只落在持久层，_games、_searchIndex、_gameIndexById 必须由
     // loadGameIndex 重新算一遍；此前这里只 reloadData，删除后的条目仍留在内存快照里，
     // 所以列表不消失、还能点开。
+    CGPoint previousOffset = _collectionView.contentOffset;
     [self loadGameIndex];
 
     if (_searching) {
@@ -9785,9 +9837,14 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     } else {
         _displayGames = nil;
         [_collectionView reloadData];
-        if (_collectionView.contentOffset.y > 0.0) {
-            [_collectionView setContentOffset:CGPointZero animated:NO];
-        }
+        [_collectionView layoutIfNeeded];
+        CGFloat minY = -_collectionView.adjustedContentInset.top;
+        CGFloat maxY = MAX(minY,
+                           _collectionView.contentSize.height
+                           - _collectionView.bounds.size.height
+                           + _collectionView.adjustedContentInset.bottom);
+        previousOffset.y = MIN(MAX(previousOffset.y, minY), maxY);
+        [_collectionView setContentOffset:previousOffset animated:NO];
     }
     [self refreshCategoryPage];
     [self refreshFavoritesPageAnimated:YES];

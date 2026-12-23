@@ -6,12 +6,17 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 static const uint16_t kNESLANPort = 42135;
-static NSString * const kNESLANProtocol = @"nes-pad-udp-v1";
+static NSString * const kNESLANProtocol = @"nes-pad-udp-v2";
+static const uint64_t kNESLANInputDelayFrames = 6;
+static const uint64_t kNESLANAckWindowFrames = 24;
+static const NSUInteger kNESLANGuestInputHistory = 24;
+static const NSUInteger kNESLANHostTickHistory = 32;
 
 static NSString *NESLANAddressString(const struct sockaddr_storage *address) {
     if (!address || address->ss_family != AF_INET) return @"";
@@ -96,6 +101,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 @interface NESLANSession ()
 @property (nonatomic, assign, readwrite) NESLANRole role;
 @property (nonatomic, assign, readwrite, getter=isConnected) BOOL connected;
+@property (nonatomic, assign, readwrite, getter=isGameSynchronized) BOOL gameSynchronized;
 @property (nonatomic, assign, readwrite) NSUInteger localPlayerIndex;
 @property (nonatomic, assign, readwrite) uint32_t remoteButtonMask;
 @property (nonatomic, copy, readwrite) NSString *statusText;
@@ -113,6 +119,9 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     NSString *_gameIdentifier;
     NSString *_gameTitle;
     NSString *_remoteGameIdentifier;
+    NSString *_roundIdentifier;
+    NSString *_readyRoundIdentifier;
+    NSString *_remoteRoundIdentifier;
     uint32_t _remoteButtonMask;
     struct sockaddr_storage _peerAddress;
     socklen_t _peerAddressLength;
@@ -123,6 +132,20 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     NSUInteger _scanOffset;
     NSUInteger _scanGeneration;
     NSUInteger _joinGeneration;
+    NSMutableDictionary<NSNumber *, NSNumber *> *_guestInputByFrame;
+    NSMutableDictionary<NSNumber *, NSString *> *_hostFramesByNumber;
+    NSMutableArray<NSString *> *_guestInputHistory;
+    NSMutableArray<NSString *> *_hostTickHistory;
+    uint64_t _networkFrame;
+    uint64_t _nextLocalScheduleFrame;
+    uint64_t _peerAckFrame;
+    uint32_t _lastLocalInputMask;
+    uint32_t _preparedHostMask;
+    uint32_t _preparedGuestMask;
+    BOOL _hasPreparedHostFrame;
+    BOOL _remotePaused;
+    BOOL _localPaused;
+    BOOL _remoteGameAwaitingOpen;
 }
 
 + (instancetype)sharedSession {
@@ -141,6 +164,10 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     _statusText = @"未连接";
     _rooms = @[];
     _roomMap = [NSMutableDictionary dictionary];
+    _guestInputByFrame = [NSMutableDictionary dictionary];
+    _hostFramesByNumber = [NSMutableDictionary dictionary];
+    _guestInputHistory = [NSMutableArray array];
+    _hostTickHistory = [NSMutableArray array];
     return self;
 }
 
@@ -150,6 +177,46 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
 - (void)setRemoteButtonMask:(uint32_t)mask {
     @synchronized (self) { _remoteButtonMask = mask; }
+}
+
+- (void)resetSynchronizationState {
+    @synchronized (self) {
+        _gameSynchronized = NO;
+        _networkFrame = 0;
+        _nextLocalScheduleFrame = kNESLANInputDelayFrames;
+        _peerAckFrame = 0;
+        _lastLocalInputMask = 0;
+        _preparedHostMask = 0;
+        _preparedGuestMask = 0;
+        _hasPreparedHostFrame = NO;
+        _remotePaused = NO;
+        _localPaused = NO;
+        _remoteGameAwaitingOpen = NO;
+        [_guestInputByFrame removeAllObjects];
+        [_hostFramesByNumber removeAllObjects];
+        [_guestInputHistory removeAllObjects];
+        [_hostTickHistory removeAllObjects];
+    }
+}
+
+- (void)appendGuestInputFrame:(uint64_t)frame mask:(uint32_t)mask {
+    NSString *entry = [NSString stringWithFormat:@"%llu:%u",
+                       (unsigned long long)frame, mask];
+    [_guestInputHistory addObject:entry];
+    while (_guestInputHistory.count > kNESLANGuestInputHistory) {
+        [_guestInputHistory removeObjectAtIndex:0];
+    }
+}
+
+- (void)appendHostTickFrame:(uint64_t)frame
+                   hostMask:(uint32_t)hostMask
+                  guestMask:(uint32_t)guestMask {
+    NSString *entry = [NSString stringWithFormat:@"%llu:%u:%u",
+                       (unsigned long long)frame, hostMask, guestMask];
+    [_hostTickHistory addObject:entry];
+    while (_hostTickHistory.count > kNESLANHostTickHistory) {
+        [_hostTickHistory removeObjectAtIndex:0];
+    }
 }
 
 - (void)notifyState {
@@ -163,7 +230,10 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         self.connected = connected;
         self.role = role;
         self.localPlayerIndex = (role == NESLANRoleGuest ? 1 : 0);
-        if (!connected) self.remoteButtonMask = 0;
+        if (!connected) {
+            self.remoteButtonMask = 0;
+            [self resetSynchronizationState];
+        }
         [self notifyState];
     };
     if (NSThread.isMainThread) update();
@@ -204,6 +274,10 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     _gameIdentifier = @"";
     _gameTitle = @"";
     _remoteGameIdentifier = nil;
+    _roundIdentifier = nil;
+    _readyRoundIdentifier = nil;
+    _remoteRoundIdentifier = nil;
+    _remoteGameAwaitingOpen = NO;
     _connectionPending = NO;
     [self setStatus:@"未连接" connected:NO role:NESLANRoleNone];
 }
@@ -219,7 +293,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         NESLANSession *strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_socketFD != fd) return;
         for (;;) {
-            uint8_t buffer[4096];
+            uint8_t buffer[65535];
             struct sockaddr_storage address = {0};
             socklen_t length = sizeof(address);
             ssize_t count = recvfrom(fd, buffer, sizeof(buffer), MSG_DONTWAIT,
@@ -365,8 +439,9 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 }
 
 - (void)sendHello {
-    if (_gameIdentifier.length == 0 || !_hasPeer) return;
-    NSDictionary *message = @{ @"type": @"hello", @"game": _gameIdentifier,
+    NSString *game = _gameIdentifier ?: @"";
+    if (game.length == 0 || !_hasPeer) return;
+    NSDictionary *message = @{ @"type": @"hello", @"game": game,
                                @"title": _gameTitle ?: @"NES 游戏" };
     struct sockaddr_storage peer = _peerAddress;
     socklen_t length = _peerAddressLength;
@@ -375,9 +450,94 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     });
 }
 
-- (void)sendInputMask:(uint32_t)mask frame:(uint64_t)frame {
+- (void)sendCurrentGameToPeer {
+    if (self.role != NESLANRoleHost || _gameIdentifier.length == 0 ||
+        _roundIdentifier.length == 0 || !_hasPeer) return;
+    NSDictionary *message = @{ @"type": @"game", @"game": _gameIdentifier,
+                               @"title": _gameTitle ?: @"NES 游戏",
+                               @"round": _roundIdentifier };
+    struct sockaddr_storage peer = _peerAddress;
+    socklen_t length = _peerAddressLength;
+    dispatch_async(_ioQueue, ^{
+        [self sendMessage:message toAddress:&peer length:length];
+    });
+}
+
+- (void)retryCurrentGameRound:(NSString *)round attempts:(NSInteger)attempts {
+    if (attempts <= 0 || self.role != NESLANRoleHost || !self.connected ||
+        ![_roundIdentifier isEqualToString:round] || self.gameSynchronized) {
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        if (self.role != NESLANRoleHost || !self.connected ||
+            ![self->_roundIdentifier isEqualToString:round] || self.gameSynchronized) {
+            return;
+        }
+        [self sendCurrentGameToPeer];
+        [self retryCurrentGameRound:round attempts:attempts - 1];
+    });
+}
+
+- (void)sendReadyToPeer {
+    if (self.role != NESLANRoleGuest || _gameIdentifier.length == 0 ||
+        _readyRoundIdentifier.length == 0 || !_hasPeer) return;
+    NSDictionary *message = @{ @"type": @"ready", @"game": _gameIdentifier,
+                               @"round": _readyRoundIdentifier };
+    struct sockaddr_storage peer = _peerAddress;
+    socklen_t length = _peerAddressLength;
+    dispatch_async(_ioQueue, ^{
+        [self sendMessage:message toAddress:&peer length:length];
+    });
+}
+
+- (void)beginGameSynchronization {
     if (!self.connected || !_hasPeer) return;
-    NSDictionary *message = @{ @"type": @"input", @"mask": @(mask), @"frame": @(frame) };
+    [self resetSynchronizationState];
+    @synchronized (self) {
+        _gameSynchronized = YES;
+        _networkFrame = 0;
+        _nextLocalScheduleFrame = kNESLANInputDelayFrames;
+        _peerAckFrame = 0;
+    }
+    [self setStatus:@"已同步，游戏开始" connected:YES role:self.role];
+}
+
+- (void)sendInputMask:(uint32_t)mask frame:(uint64_t)frame {
+    (void)frame;
+    [self updateLocalInputMask:mask paused:NO];
+}
+
+- (void)updateLocalInputMask:(uint32_t)mask paused:(BOOL)paused {
+    if (!self.connected || !self.gameSynchronized || self.role != NESLANRoleGuest || !_hasPeer) return;
+
+    NSArray<NSString *> *history = nil;
+    NSString *round = nil;
+    uint64_t ackFrame = 0;
+    @synchronized (self) {
+        if (!_gameSynchronized) return;
+        _lastLocalInputMask = mask;
+        _localPaused = paused;
+
+        uint64_t desiredFrame = _networkFrame + kNESLANInputDelayFrames;
+        while (_nextLocalScheduleFrame < desiredFrame) {
+            [self appendGuestInputFrame:_nextLocalScheduleFrame mask:_lastLocalInputMask];
+            _nextLocalScheduleFrame += 1;
+        }
+        // 只在已确认帧窗口向前推进时生成新输入；等待房主期间重复发送历史即可，
+        // 否则暂停或丢包时输入帧号会一路超前，恢复后房主永远等不到中间帧。
+        if (_nextLocalScheduleFrame <= desiredFrame) {
+            [self appendGuestInputFrame:_nextLocalScheduleFrame mask:mask];
+            _nextLocalScheduleFrame += 1;
+        }
+        history = [_guestInputHistory copy];
+        round = [_roundIdentifier copy];
+        ackFrame = (_networkFrame > 0) ? (_networkFrame - 1) : 0;
+    }
+
+    NSDictionary *message = @{ @"type": @"inputs", @"history": (history ?: @[]),
+                               @"paused": @(paused), @"ack": @(ackFrame),
+                               @"round": (round ?: @"") };
     struct sockaddr_storage peer = _peerAddress;
     socklen_t length = _peerAddressLength;
     dispatch_async(_ioQueue, ^{
@@ -386,14 +546,105 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     });
 }
 
+- (BOOL)prepareHostFrameWithLocalMask:(uint32_t)localMask
+                             hostMask:(uint32_t *)hostMask
+                            guestMask:(uint32_t *)guestMask {
+    @synchronized (self) {
+        if (!_gameSynchronized || self.role != NESLANRoleHost || _remotePaused) return NO;
+        uint64_t frame = _networkFrame;
+        if (frame > _peerAckFrame + kNESLANAckWindowFrames) return NO;
+
+        NSNumber *guestValue = _guestInputByFrame[@(frame)];
+        if (!guestValue && frame >= kNESLANInputDelayFrames) return NO;
+        uint32_t resolvedGuestMask = guestValue ? guestValue.unsignedIntValue : 0;
+        _preparedHostMask = localMask;
+        _preparedGuestMask = resolvedGuestMask;
+        _hasPreparedHostFrame = YES;
+        if (hostMask) *hostMask = localMask;
+        if (guestMask) *guestMask = resolvedGuestMask;
+        return YES;
+    }
+}
+
+- (void)commitPreparedHostFrame {
+    NSArray<NSString *> *history = nil;
+    NSString *round = nil;
+    uint64_t frame = 0;
+    @synchronized (self) {
+        if (!_gameSynchronized || !_hasPreparedHostFrame) return;
+        frame = _networkFrame;
+        [self appendHostTickFrame:frame
+                         hostMask:_preparedHostMask
+                        guestMask:_preparedGuestMask];
+        _hasPreparedHostFrame = NO;
+        _networkFrame += 1;
+        for (NSNumber *key in [_guestInputByFrame.allKeys copy]) {
+            if (key.unsignedLongLongValue < _networkFrame) {
+                [_guestInputByFrame removeObjectForKey:key];
+            }
+        }
+        history = [_hostTickHistory copy];
+        round = [_roundIdentifier copy];
+    }
+
+    NSDictionary *message = @{ @"type": @"tick", @"history": (history ?: @[]),
+                               @"round": (round ?: @"") };
+    struct sockaddr_storage peer = _peerAddress;
+    socklen_t length = _peerAddressLength;
+    dispatch_async(_ioQueue, ^{
+        if (!self.isConnected) return;
+        [self sendMessage:message toAddress:&peer length:length];
+    });
+    (void)frame;
+}
+
+- (BOOL)consumeGuestFrameWithHostMask:(uint32_t *)hostMask
+                            guestMask:(uint32_t *)guestMask {
+    @synchronized (self) {
+        if (!_gameSynchronized || self.role != NESLANRoleGuest) return NO;
+        NSString *entry = _hostFramesByNumber[@(_networkFrame)];
+        if (entry.length == 0) return NO;
+        NSArray<NSString *> *parts = [entry componentsSeparatedByString:@":"];
+        if (parts.count != 2) return NO;
+        if (hostMask) *hostMask = (uint32_t)strtoul(parts[0].UTF8String, NULL, 10);
+        if (guestMask) *guestMask = (uint32_t)strtoul(parts[1].UTF8String, NULL, 10);
+        [_hostFramesByNumber removeObjectForKey:@(_networkFrame)];
+        _networkFrame += 1;
+        return YES;
+    }
+}
+
 - (void)configureGameIdentifier:(NSString *)gameIdentifier title:(NSString *)title {
-    _gameIdentifier = [gameIdentifier copy] ?: @"";
+    NSString *nextIdentifier = [gameIdentifier copy] ?: @"";
+    _gameIdentifier = nextIdentifier;
     _gameTitle = [title copy] ?: @"NES 游戏";
+    BOOL shouldReadyForRemoteGame = (self.role == NESLANRoleGuest && _remoteGameAwaitingOpen);
+    // 每次从菜单打开播放器都是新一局，同一款游戏重开也必须从第 0 帧重新对齐。
+    if (self.role == NESLANRoleHost) {
+        _roundIdentifier = [[NSUUID UUID] UUIDString];
+        _readyRoundIdentifier = nil;
+    } else if (_roundIdentifier.length == 0) {
+        _roundIdentifier = [[NSUUID UUID] UUIDString];
+    }
+    if (self.role == NESLANRoleGuest) {
+        _readyRoundIdentifier = shouldReadyForRemoteGame ? [_roundIdentifier copy] : nil;
+        _remoteGameAwaitingOpen = NO;
+    }
+    [self resetSynchronizationState];
     [self sendHello];
     if (self.connected) {
-        NSString *status = (_remoteGameIdentifier.length && [_gameIdentifier isEqualToString:_remoteGameIdentifier])
-            ? @"已连接，双方游戏一致" : @"已连接，加载同一款游戏后开始";
-        [self setStatus:status connected:YES role:self.role];
+        if (self.role == NESLANRoleHost) {
+            [self sendCurrentGameToPeer];
+            [self retryCurrentGameRound:[_roundIdentifier copy] attempts:20];
+            [self setStatus:@"已选择游戏，等待玩家2准备" connected:YES role:NESLANRoleHost];
+        } else {
+            if (_readyRoundIdentifier.length > 0) {
+                [self sendReadyToPeer];
+                [self setStatus:@"正在打开玩家1选择的游戏" connected:YES role:NESLANRoleGuest];
+            } else {
+                [self setStatus:@"已进入游戏，等待玩家1选择房间游戏" connected:YES role:NESLANRoleGuest];
+            }
+        }
     }
 }
 
@@ -452,6 +703,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _connectionPending = NO;
         [self setStatus:@"已连接，加载同一款游戏后开始" connected:YES role:NESLANRoleHost];
         [self sendHello];
+        [self sendCurrentGameToPeer];
         return;
     }
 
@@ -460,6 +712,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         ++_joinGeneration;
         [self setStatus:@"已连接，加载同一款游戏后开始" connected:YES role:NESLANRoleGuest];
         [self sendHello];
+        if (_gameIdentifier.length > 0) [self sendReadyToPeer];
         return;
     }
 
@@ -468,6 +721,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _hasPeer = NO;
         _peerAddressLength = 0;
         _remoteGameIdentifier = nil;
+        _remoteRoundIdentifier = nil;
         if (self.role == NESLANRoleHost) {
             [self setStatus:@"玩家已离开，等待加入" connected:NO role:NESLANRoleHost];
         } else {
@@ -480,6 +734,97 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             NSString *status = (_gameIdentifier.length && [_gameIdentifier isEqualToString:game])
                 ? @"已连接，双方游戏一致" : @"已连接，加载同一款游戏后开始";
             [self setStatus:status connected:YES role:self.role];
+            if (self.role == NESLANRoleGuest && _gameIdentifier.length > 0 &&
+                [_gameIdentifier isEqualToString:game]) {
+                [self sendReadyToPeer];
+            }
+        }
+    } else if ([type isEqualToString:@"game"] && self.role == NESLANRoleGuest && self.connected) {
+        NSString *game = [message[@"game"] isKindOfClass:[NSString class]] ? message[@"game"] : @"";
+        NSString *title = [message[@"title"] isKindOfClass:[NSString class]] ? message[@"title"] : @"NES 游戏";
+        NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
+        _remoteGameIdentifier = game;
+        if (game.length == 0 || round.length == 0) return;
+        BOOL newRound = ![round isEqualToString:_remoteRoundIdentifier];
+        if (!newRound) {
+            if ([_readyRoundIdentifier isEqualToString:round] &&
+                [_gameIdentifier isEqualToString:game]) {
+                [self sendReadyToPeer];
+            }
+            return;
+        }
+
+        _remoteRoundIdentifier = [round copy];
+        _roundIdentifier = [round copy];
+        _readyRoundIdentifier = nil;
+        [self resetSynchronizationState];
+        _remoteGameAwaitingOpen = YES;
+        [self setStatus:[NSString stringWithFormat:@"玩家1选择：%@", title]
+              connected:YES role:NESLANRoleGuest];
+        void (^block)(NSString *, NSString *) = self.onRemoteGame;
+        if (block) {
+            dispatch_async(dispatch_get_main_queue(), ^{ block(game, title); });
+        }
+    } else if ([type isEqualToString:@"ready"] && self.role == NESLANRoleHost && self.connected) {
+        NSString *game = [message[@"game"] isKindOfClass:[NSString class]] ? message[@"game"] : @"";
+        NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
+        _remoteGameIdentifier = game;
+        if (_gameIdentifier.length == 0 || ![_gameIdentifier isEqualToString:game] ||
+            round.length == 0 || ![round isEqualToString:_roundIdentifier]) {
+            [self setStatus:@"玩家2打开了不一致的游戏，请重新选择" connected:YES role:NESLANRoleHost];
+            return;
+        }
+        if (!self.gameSynchronized) [self beginGameSynchronization];
+        [self sendMessage:@{ @"type": @"start", @"round": _roundIdentifier }
+                toAddress:address length:length];
+    } else if ([type isEqualToString:@"start"] && self.role == NESLANRoleGuest && self.connected) {
+        NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
+        if (![round isEqualToString:_roundIdentifier]) return;
+        if (!self.gameSynchronized) [self beginGameSynchronization];
+    } else if ([type isEqualToString:@"inputs"] && self.role == NESLANRoleHost && self.connected) {
+        NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
+        if (![round isEqualToString:_roundIdentifier]) return;
+        uint64_t ack = [message[@"ack"] unsignedLongLongValue];
+        NSArray *history = [message[@"history"] isKindOfClass:[NSArray class]] ? message[@"history"] : @[];
+        uint32_t latestMask = 0;
+        uint64_t latestFrame = 0;
+        @synchronized (self) {
+            if (!_gameSynchronized) return;
+            _peerAckFrame = MAX(_peerAckFrame, ack);
+            _remotePaused = [message[@"paused"] boolValue];
+            for (id raw in history) {
+                if (![raw isKindOfClass:[NSString class]]) continue;
+                NSArray<NSString *> *parts = [(NSString *)raw componentsSeparatedByString:@":"];
+                if (parts.count != 2) continue;
+                uint64_t frame = strtoull(parts[0].UTF8String, NULL, 10);
+                if (frame < _networkFrame || frame > _networkFrame + 128) continue;
+                uint32_t mask = (uint32_t)strtoul(parts[1].UTF8String, NULL, 10);
+                _guestInputByFrame[@(frame)] = @(mask);
+                latestFrame = frame;
+                latestMask = mask;
+            }
+        }
+        if (latestFrame > 0) {
+            self.remoteButtonMask = latestMask;
+            void (^block)(uint32_t, uint64_t) = self.onRemoteInput;
+            if (block) dispatch_async(dispatch_get_main_queue(), ^{ block(latestMask, latestFrame); });
+        }
+    } else if ([type isEqualToString:@"tick"] && self.role == NESLANRoleGuest && self.connected) {
+        NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
+        if (![round isEqualToString:_roundIdentifier]) return;
+        if (!self.gameSynchronized) [self beginGameSynchronization];
+        NSArray *history = [message[@"history"] isKindOfClass:[NSArray class]] ? message[@"history"] : @[];
+        @synchronized (self) {
+            if (!_gameSynchronized) return;
+            for (id raw in history) {
+                if (![raw isKindOfClass:[NSString class]]) continue;
+                NSArray<NSString *> *parts = [(NSString *)raw componentsSeparatedByString:@":"];
+                if (parts.count != 3) continue;
+                uint64_t frame = strtoull(parts[0].UTF8String, NULL, 10);
+                if (frame < _networkFrame || frame > _networkFrame + 128) continue;
+                NSString *entry = [NSString stringWithFormat:@"%@:%@", parts[1], parts[2]];
+                _hostFramesByNumber[@(frame)] = entry;
+            }
         }
     } else if ([type isEqualToString:@"input"]) {
         uint32_t mask = [message[@"mask"] unsignedIntValue];

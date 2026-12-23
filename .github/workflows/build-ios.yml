@@ -20,7 +20,7 @@ jobs:
           for n in $(seq 1 23); do
             i=$(printf '%02d' "$n")
             curl --fail --location --retry 3 \
-              "https://github.com/ljqyaa01-blip/nes-ios-collection/releases/download/v1.6.12-resources2/roms_part_${i}.zip" \
+              "https://github.com/ljqyaa01-blip/nes-ios-collection/releases/download/v1.6.13-resources/roms_part_${i}.zip" \
               --output "roms_part_${i}.zip"
           done
 
@@ -38,7 +38,7 @@ jobs:
       - name: 上传 IPA 产物
         uses: actions/upload-artifact@v4
         with:
-          name: NESBox-v1.6.12-build88-ipa
+          name: NESBox-v1.6.13-build89-ipa
           path: build/*.ipa
           if-no-files-found: error
           retention-days: 30
