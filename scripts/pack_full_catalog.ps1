@@ -25,7 +25,7 @@ for ($i = 0; $i -lt $parts.Count; $i++) {
     $archive = [IO.Compression.ZipFile]::Open($archivePath, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($file in $parts[$i]) {
-            $relative = $file.FullName.Substring($Root.Length + 1).Replace("\", "/")
+            $relative = $file.FullName.Substring($Root.Length).TrimStart("\", "/").Replace("\", "/")
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive,
                 $file.FullName,
