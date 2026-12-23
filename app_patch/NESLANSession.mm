@@ -12,7 +12,12 @@
 #include <unistd.h>
 
 static const uint16_t kNESLANPort = 42135;
-static NSString * const kNESLANProtocol = @"nes-pad-udp-v2";
+static NSString * const kNESLANControlProtocol = @"nes-pad-udp-v1";
+static NSString * const kNESLANSyncProtocol = @"nes-pad-udp-v2";
+static const NSInteger kNESLANSyncVersion = 2;
+static const NSTimeInterval kNESLANScanInterval = 1.0;
+static const NSTimeInterval kNESLANHeartbeatInterval = 0.5;
+static const NSTimeInterval kNESLANPeerTimeout = 5.0;
 static const uint64_t kNESLANInputDelayFrames = 6;
 static const uint64_t kNESLANAckWindowFrames = 24;
 static const NSUInteger kNESLANGuestInputHistory = 24;
@@ -39,6 +44,8 @@ static int NESLANCreateSocket(uint16_t port) {
     if (fd < 0) return -1;
     int reuse = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    int broadcast = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast));
 
     struct sockaddr_in address = {0};
     address.sin_len = sizeof(address);
@@ -56,6 +63,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     NSMutableOrderedSet<NSString *> *addresses = [NSMutableOrderedSet orderedSet];
     struct ifaddrs *interfaces = NULL;
     if (getifaddrs(&interfaces) != 0) return @[];
+    BOOL addedLimitedBroadcast = NO;
 
     for (struct ifaddrs *current = interfaces; current; current = current->ifa_next) {
         if (!current->ifa_addr || !current->ifa_netmask) continue;
@@ -70,6 +78,16 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         uint32_t network = ip & mask;
         uint32_t broadcast = network | ~mask;
         if (broadcast <= network + 1) continue;
+        if (!addedLimitedBroadcast) {
+            [addresses addObject:@"255.255.255.255"];
+            addedLimitedBroadcast = YES;
+        }
+        struct in_addr broadcastAddress = {0};
+        broadcastAddress.s_addr = htonl(broadcast);
+        char broadcastBuffer[INET_ADDRSTRLEN] = {0};
+        if (inet_ntop(AF_INET, &broadcastAddress, broadcastBuffer, sizeof(broadcastBuffer))) {
+            [addresses addObject:[NSString stringWithUTF8String:broadcastBuffer]];
+        }
 
         uint64_t hostCount = (uint64_t)broadcast - network - 1;
         uint64_t limit = MIN(hostCount, (uint64_t)65534);
@@ -146,6 +164,11 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     BOOL _remotePaused;
     BOOL _localPaused;
     BOOL _remoteGameAwaitingOpen;
+    BOOL _linkActive;
+    BOOL _heartbeatEnabled;
+    BOOL _hasSeenIncompatibleRoom;
+    NSTimeInterval _lastPeerActivity;
+    NSUInteger _connectionGeneration;
 }
 
 + (instancetype)sharedSession {
@@ -256,7 +279,12 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         self->_peerAddressLength = 0;
         self->_hasSeenDiscoveries = NO;
         self->_hasSeenRoom = NO;
+        self->_hasSeenIncompatibleRoom = NO;
         self->_scanOffset = 0;
+        self->_linkActive = NO;
+        self->_heartbeatEnabled = NO;
+        self->_lastPeerActivity = 0;
+        self->_connectionGeneration += 1;
     });
 }
 
@@ -309,11 +337,12 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 }
 
 - (BOOL)sendMessage:(NSDictionary *)message
+           protocol:(NSString *)protocol
           toAddress:(const struct sockaddr_storage *)address
              length:(socklen_t)length {
     if (_socketFD < 0 || !address || length == 0) return NO;
     NSMutableDictionary *payload = [message mutableCopy];
-    payload[@"protocol"] = kNESLANProtocol;
+    payload[@"protocol"] = protocol;
     NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!data) return NO;
     ssize_t sent = sendto(_socketFD, data.bytes, data.length, 0,
@@ -321,10 +350,49 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     return sent == (ssize_t)data.length;
 }
 
+- (BOOL)sendMessage:(NSDictionary *)message
+          toAddress:(const struct sockaddr_storage *)address
+             length:(socklen_t)length {
+    return [self sendMessage:message protocol:kNESLANSyncProtocol
+                   toAddress:address length:length];
+}
+
 - (void)sendMessage:(NSDictionary *)message toPeerIfConnected:(BOOL)required {
     if (required && !self.connected) return;
     if (!_hasPeer) return;
     [self sendMessage:message toAddress:&_peerAddress length:_peerAddressLength];
+}
+
+- (void)sendHeartbeatForGeneration:(NSUInteger)generation {
+    if (generation != _connectionGeneration || !_linkActive || !_hasPeer) return;
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    if (now - _lastPeerActivity > kNESLANPeerTimeout) {
+        NESLANRole role = self.role;
+        _linkActive = NO;
+        _heartbeatEnabled = NO;
+        _hasPeer = NO;
+        _peerAddressLength = 0;
+        _connectionGeneration += 1;
+        NSString *status = role == NESLANRoleHost
+            ? @"玩家连接超时，等待重新加入"
+            : @"连接超时，请重新搜索房间";
+        [self setStatus:status connected:NO role:role];
+        return;
+    }
+    [self sendMessage:@{ @"type": @"ping" }
+             toAddress:&_peerAddress length:_peerAddressLength];
+    __weak NESLANSession *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kNESLANHeartbeatInterval * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        [weakSelf sendHeartbeatForGeneration:generation];
+    });
+}
+
+- (void)beginHeartbeat {
+    if (!_heartbeatEnabled || !_linkActive || !_hasPeer) return;
+    NSUInteger generation = ++_connectionGeneration;
+    [self sendHeartbeatForGeneration:generation];
 }
 
 - (void)sendDiscoveries:(NSArray<NSString *> *)addresses generation:(NSUInteger)generation {
@@ -349,8 +417,16 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         if (inet_pton(AF_INET, addressString.UTF8String, &address.sin_addr) != 1) continue;
         struct sockaddr_storage storage = {0};
         memcpy(&storage, &address, sizeof(address));
-        if (![self sendMessage:@{ @"type": @"discover" }
-                     toAddress:&storage length:sizeof(address)]) {
+        NSDictionary *discover = @{ @"type": @"discover",
+                                    @"sync": @(kNESLANSyncVersion),
+                                    @"heartbeat": @YES };
+        BOOL sentControl = [self sendMessage:discover
+                                    protocol:kNESLANControlProtocol
+                                   toAddress:&storage length:sizeof(address)];
+        BOOL sentV2 = [self sendMessage:discover
+                               protocol:kNESLANSyncProtocol
+                              toAddress:&storage length:sizeof(address)];
+        if (!sentControl || !sentV2) {
             failedCount += 1;
             lastError = errno;
         }
@@ -362,16 +438,22 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         progress = count;
     }
     if (!_connectionPending && !self.isConnected && !_hasSeenRoom) {
-        NSString *status = failedCount
-            ? [NSString stringWithFormat:@"搜索发送失败 %lu 次（errno %d），请检查 LiveContainer 本地网络权限",
-                                         (unsigned long)failedCount, lastError]
-            : [NSString stringWithFormat:@"搜索中：已探测 %lu / %lu 个地址，尚未发现房间",
-                                         (unsigned long)progress, (unsigned long)count];
+        NSString *status = nil;
+        if (failedCount) {
+            status = [NSString stringWithFormat:@"搜索发送失败 %lu 次（errno %d），请检查 LiveContainer 本地网络权限",
+                      (unsigned long)failedCount, lastError];
+        } else if (_hasSeenIncompatibleRoom) {
+            status = @"发现旧版房间，但版本不兼容，请将两台设备升级到同一版本";
+        } else {
+            status = [NSString stringWithFormat:@"搜索中：已探测 %lu / %lu 个地址，尚未发现房间",
+                      (unsigned long)progress, (unsigned long)count];
+        }
         if (![self.statusText isEqualToString:status]) {
             [self setStatus:status connected:NO role:NESLANRoleGuest];
         }
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), _ioQueue, ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kNESLANScanInterval * NSEC_PER_SEC)), _ioQueue, ^{
         [self sendDiscoveries:addresses generation:generation];
     });
 }
@@ -402,6 +484,16 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     dispatch_async(_ioQueue, ^{ [self sendDiscoveries:addresses generation:generation]; });
 }
 
+- (void)sendJoinToPeer {
+    NSDictionary *join = @{ @"type": @"join",
+                            @"sync": @(kNESLANSyncVersion),
+                            @"heartbeat": @YES };
+    [self sendMessage:join protocol:kNESLANControlProtocol
+            toAddress:&_peerAddress length:_peerAddressLength];
+    [self sendMessage:join protocol:kNESLANSyncProtocol
+            toAddress:&_peerAddress length:_peerAddressLength];
+}
+
 - (void)joinRoom:(NESLANRoom *)room gameIdentifier:(NSString *)gameIdentifier title:(NSString *)title {
     if (![room.endpoint isKindOfClass:[NSDictionary class]] || _socketFD < 0) return;
     NSDictionary *endpoint = room.endpoint;
@@ -424,11 +516,11 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     _connectionPending = YES;
     NSUInteger generation = ++_joinGeneration;
     [self setStatus:@"正在连接房间" connected:NO role:NESLANRoleGuest];
-    dispatch_async(_ioQueue, ^{ [self sendMessage:@{ @"type": @"join" } toPeerIfConnected:NO]; });
+    dispatch_async(_ioQueue, ^{ [self sendJoinToPeer]; });
     for (NSUInteger attempt = 1; attempt <= 3; attempt++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(attempt * 0.7 * NSEC_PER_SEC)), _ioQueue, ^{
             if (generation != self->_joinGeneration || !self->_connectionPending) return;
-            [self sendMessage:@{ @"type": @"join" } toPeerIfConnected:NO];
+            [self sendJoinToPeer];
         });
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), _ioQueue, ^{
@@ -652,8 +744,18 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
           fromAddress:(const struct sockaddr_storage *)address
                length:(socklen_t)length {
     NSDictionary *message = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![message isKindOfClass:[NSDictionary class]] || ![message[@"protocol"] isEqual:kNESLANProtocol]) return;
+    if (![message isKindOfClass:[NSDictionary class]]) return;
+    NSString *protocol = [message[@"protocol"] isKindOfClass:[NSString class]]
+        ? message[@"protocol"] : @"";
+    BOOL isControlProtocol = [protocol isEqualToString:kNESLANControlProtocol];
+    BOOL isSyncProtocol = [protocol isEqualToString:kNESLANSyncProtocol];
+    if (!isControlProtocol && !isSyncProtocol) return;
     NSString *type = [message[@"type"] isKindOfClass:[NSString class]] ? message[@"type"] : @"";
+    BOOL isHandshake = [type isEqualToString:@"discover"] ||
+        [type isEqualToString:@"room"] ||
+        [type isEqualToString:@"join"] ||
+        [type isEqualToString:@"join_ack"];
+    if (isControlProtocol && !isHandshake) return;
 
     if ([type isEqualToString:@"discover"] && self.role == NESLANRoleHost) {
         if (_hasPeer && self.connected && !NESLANAddressEqual(&_peerAddress, address)) return;
@@ -662,8 +764,11 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             [self setStatus:@"房间已创建，已收到玩家搜索" connected:NO role:NESLANRoleHost];
         }
         NSString *name = UIDevice.currentDevice.name.length ? UIDevice.currentDevice.name : @"NES 房间";
-        if (![self sendMessage:@{ @"type": @"room", @"name": name, @"port": @(kNESLANPort) }
-                      toAddress:address length:length]) {
+        NSDictionary *room = @{ @"type": @"room", @"name": name,
+                                @"port": @(kNESLANPort),
+                                @"sync": @(kNESLANSyncVersion),
+                                @"heartbeat": @YES };
+        if (![self sendMessage:room protocol:protocol toAddress:address length:length]) {
             [self setStatus:[NSString stringWithFormat:@"收到搜索，但房间信息回复失败（errno %d）", errno]
                   connected:NO role:NESLANRoleHost];
         }
@@ -671,6 +776,15 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     }
 
     if ([type isEqualToString:@"room"] && self.role == NESLANRoleGuest && !_connectionPending && !self.connected) {
+        NSInteger syncVersion = [message[@"sync"] integerValue];
+        if (isControlProtocol && syncVersion < kNESLANSyncVersion) {
+            _hasSeenIncompatibleRoom = YES;
+            if (!_hasSeenRoom) {
+                [self setStatus:@"发现旧版房间，但版本不兼容，请将两台设备升级到同一版本"
+                      connected:NO role:NESLANRoleGuest];
+            }
+            return;
+        }
         NSString *host = NESLANAddressString(address);
         if (host.length == 0) return;
         _hasSeenRoom = YES;
@@ -692,32 +806,72 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     }
 
     if ([type isEqualToString:@"join"] && self.role == NESLANRoleHost) {
+        NSInteger syncVersion = [message[@"sync"] integerValue];
+        if (isControlProtocol && syncVersion < kNESLANSyncVersion) {
+            [self sendMessage:@{ @"type": @"leave" } protocol:protocol
+                    toAddress:address length:length];
+            [self setStatus:@"无法连接：另一台设备版本过旧，请升级后再试"
+                  connected:NO role:NESLANRoleHost];
+            return;
+        }
         if (_hasPeer && !NESLANAddressEqual(&_peerAddress, address)) return;
+        BOOL startingLink = !_linkActive;
         if (!_hasPeer) {
             memcpy(&_peerAddress, address, length);
             _peerAddressLength = length;
             _hasPeer = YES;
         }
+        _linkActive = YES;
+        _heartbeatEnabled = [message[@"heartbeat"] boolValue];
+        _lastPeerActivity = CFAbsoluteTimeGetCurrent();
         _connectionPending = YES;
-        [self sendMessage:@{ @"type": @"join_ack" } toAddress:address length:length];
+        NSDictionary *ack = @{ @"type": @"join_ack",
+                               @"sync": @(kNESLANSyncVersion),
+                               @"heartbeat": @(_heartbeatEnabled) };
+        [self sendMessage:ack protocol:protocol toAddress:address length:length];
         _connectionPending = NO;
         [self setStatus:@"已连接，加载同一款游戏后开始" connected:YES role:NESLANRoleHost];
+        if (startingLink) [self beginHeartbeat];
         [self sendHello];
         [self sendCurrentGameToPeer];
         return;
     }
 
     if ([type isEqualToString:@"join_ack"] && self.role == NESLANRoleGuest && _connectionPending) {
+        NSInteger syncVersion = [message[@"sync"] integerValue];
+        if (isControlProtocol && syncVersion < kNESLANSyncVersion) {
+            _connectionPending = NO;
+            ++_joinGeneration;
+            [self sendMessage:@{ @"type": @"leave" } protocol:protocol
+                    toAddress:&_peerAddress length:_peerAddressLength];
+            [self setStatus:@"无法连接：房间版本过旧，请将两台设备升级到同一版本"
+                  connected:NO role:NESLANRoleGuest];
+            return;
+        }
         _connectionPending = NO;
         ++_joinGeneration;
+        BOOL startingLink = !_linkActive;
+        _linkActive = YES;
+        _heartbeatEnabled = [message[@"heartbeat"] boolValue];
+        _lastPeerActivity = CFAbsoluteTimeGetCurrent();
         [self setStatus:@"已连接，加载同一款游戏后开始" connected:YES role:NESLANRoleGuest];
+        if (startingLink) [self beginHeartbeat];
         [self sendHello];
         if (_gameIdentifier.length > 0) [self sendReadyToPeer];
         return;
     }
 
     if (!_hasPeer || !NESLANAddressEqual(&_peerAddress, address)) return;
+    _lastPeerActivity = CFAbsoluteTimeGetCurrent();
+    if ([type isEqualToString:@"ping"]) {
+        [self sendMessage:@{ @"type": @"pong" } toAddress:address length:length];
+        return;
+    }
+    if ([type isEqualToString:@"pong"]) return;
     if ([type isEqualToString:@"leave"]) {
+        _linkActive = NO;
+        _heartbeatEnabled = NO;
+        _connectionGeneration += 1;
         _hasPeer = NO;
         _peerAddressLength = 0;
         _remoteGameIdentifier = nil;

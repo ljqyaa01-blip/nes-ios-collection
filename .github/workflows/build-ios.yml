@@ -38,7 +38,7 @@ jobs:
       - name: 上传 IPA 产物
         uses: actions/upload-artifact@v4
         with:
-          name: NESBox-v1.6.13-build89-ipa
+          name: NESBox-v1.6.14-build90-ipa
           path: build/*.ipa
           if-no-files-found: error
           retention-days: 30
