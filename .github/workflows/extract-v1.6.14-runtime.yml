@@ -1,0 +1,39 @@
+name: 提取 v1.6.14 运行时
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  extract-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 下载已完成的云编译产物
+        uses: actions/download-artifact@v4
+        with:
+          name: NESBox-v1.6.14-build90-ipa
+          run-id: 51351258658
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+
+      - name: 提取可执行文件与版本信息
+        run: |
+          unzip -q artifact/Tunshi2.ipa -d extracted \
+            'Payload/Tunshi2.app/Tunshi2' \
+            'Payload/Tunshi2.app/Info.plist'
+          ls -lh extracted/Payload/Tunshi2.app/Tunshi2 extracted/Payload/Tunshi2.app/Info.plist
+
+      - name: 上传精简运行时产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: NESBox-v1.6.14-build90-runtime
+          path: |
+            extracted/Payload/Tunshi2.app/Tunshi2
+            extracted/Payload/Tunshi2.app/Info.plist
+          if-no-files-found: error
+          retention-days: 7
