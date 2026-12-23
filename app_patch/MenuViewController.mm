@@ -9837,15 +9837,15 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     } else {
         _displayGames = nil;
         [_collectionView reloadData];
-        [_collectionView layoutIfNeeded];
-        CGFloat minY = -_collectionView.adjustedContentInset.top;
-        CGFloat maxY = MAX(minY,
-                           _collectionView.contentSize.height
-                           - _collectionView.bounds.size.height
-                           + _collectionView.adjustedContentInset.bottom);
-        previousOffset.y = MIN(MAX(previousOffset.y, minY), maxY);
-        [_collectionView setContentOffset:previousOffset animated:NO];
     }
+    [_collectionView layoutIfNeeded];
+    CGFloat minY = -_collectionView.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY,
+                       _collectionView.contentSize.height
+                       - _collectionView.bounds.size.height
+                       + _collectionView.adjustedContentInset.bottom);
+    previousOffset.y = MIN(MAX(previousOffset.y, minY), maxY);
+    [_collectionView setContentOffset:previousOffset animated:NO];
     [self refreshCategoryPage];
     [self refreshFavoritesPageAnimated:YES];
     [self refreshFavoriteMarks];
