@@ -48,8 +48,13 @@ fi
 [ -d "$APP_SRC" ] || die "找不到应用源码目录: $APP_SRC"
 [ -d "$CORE_DIR" ] || die "找不到模拟器核心源码目录: $CORE_DIR"
 
+FULL_CATALOG_CLEARED=0
 for archive in "$ROOT"/roms_part_*.zip; do
   [ -f "$archive" ] || continue
+  if [ "$FULL_CATALOG_CLEARED" -eq 0 ]; then
+    rm -f "$ROOT"/roms/*.nes "$APP_SRC"/frames/g*.png
+    FULL_CATALOG_CLEARED=1
+  fi
   log "解压全量游戏资源 $(basename "$archive")..."
   unzip -q -o "$archive" -d "$ROOT"
 done
