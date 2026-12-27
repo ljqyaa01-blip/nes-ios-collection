@@ -76,6 +76,25 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
 - (void)setDirectionMask:(NSInteger)directionMask {
     if (_directionMask == directionMask) return;
     _directionMask = directionMask;
+    // v1.6.9 真实倾斜：十字键整体向按下方向 3D 倾斜（上臂压下下臂抬起），松手回正
+    CGFloat tiltX = 0, tiltY = 0;
+    if (directionMask & 1) tiltY -= 1;   // up
+    if (directionMask & 2) tiltY += 1;   // down
+    if (directionMask & 4) tiltX -= 1;   // left
+    if (directionMask & 8) tiltX += 1;   // right
+    CATransform3D tr = CATransform3DIdentity;
+    tr.m34 = -1.0 / 420.0;
+    CGFloat ang = 0.30;   // 约17度
+    tr = CATransform3DRotate(tr, tiltY * ang, 1, 0, 0);
+    tr = CATransform3DRotate(tr, -tiltX * ang, 0, 1, 0);
+    tr = CATransform3DTranslate(tr, tiltX * 3.0, tiltY * 3.0, 0);
+    [UIView animateWithDuration:0.09 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ self.layer.transform = tr; } completion:nil];
+    self.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.layer.shadowOpacity = directionMask ? 0.35 : 0.0;
+    self.layer.shadowRadius = 6.0;
+    self.layer.shadowOffset = CGSizeMake(-tiltX * 4.0, -tiltY * 4.0 + 3.0);
     [self setNeedsDisplay];
 }
 
@@ -1724,11 +1743,30 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [baseImage drawInRect:CGRectMake(c.x - side * 0.5, c.y - side * 0.5, side, side)];
 
     CGFloat headR = R * kNESStickHeadRatio;                    // 0.9189R，与素材一致
-    CGPoint kc = CGPointMake(c.x + _knobOffset.x, c.y + _knobOffset.y);
-    // v1.6.8 按下态：摇杆帽缩小 0.92 + 下沉 2pt + 提亮 0.22 + 发光环，禁止变黑；判定半径不动。
+    // v1.6.9 真实摇杆倾斜：杆头随手指方向放大偏移+沿方向压扁+投影偏移，底座不动，松手回正
+    CGPoint kc = CGPointMake(c.x + _knobOffset.x * 1.35, c.y + _knobOffset.y * 1.35);
     CGFloat capSide = _pressed ? side * 0.92 : side;
     CGFloat sinkY = _pressed ? 2.0 : 0.0;
-    [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
+    CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
+    CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
+    CGFloat tiltAmt = MIN(1.0, offLen / maxOff);
+    CGContextRef capCtx = UIGraphicsGetCurrentContext();
+    if (capCtx && tiltAmt > 0.01) {
+        CGContextSaveGState(capCtx);
+        CGContextSetShadowWithColor(capCtx, CGSizeMake(-_knobOffset.x * 0.35, -_knobOffset.y * 0.35 + 5.0),
+                                    7.0, [UIColor colorWithWhite:0 alpha:0.40].CGColor);
+        CGFloat squash = 1.0 - 0.16 * tiltAmt;
+        CGFloat ang2 = atan2(_knobOffset.y, _knobOffset.x);
+        CGContextTranslateCTM(capCtx, kc.x, kc.y + sinkY);
+        CGContextRotateCTM(capCtx, ang2);
+        CGContextScaleCTM(capCtx, squash, 1.0);
+        CGContextRotateCTM(capCtx, -ang2);
+        CGContextTranslateCTM(capCtx, -kc.x, -(kc.y + sinkY));
+        [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
+        CGContextRestoreGState(capCtx);
+    } else {
+        [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
+    }
 
     if (_pressed) {
         CGContextRef ctx = UIGraphicsGetCurrentContext();
