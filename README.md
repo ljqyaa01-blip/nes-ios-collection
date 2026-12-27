@@ -35,7 +35,10 @@ AIGC:
 | `build.sh` | 构建脚本，自动解压并编译打包出 IPA |
 | `core.zip` | libretro-fceumm 模拟器核心源码（解压为 `core/`） |
 | `app.zip` | 应用层 Objective-C++ 源码与图标背景资源（解压为 `app/`） |
-| `roms_part_*.zip` | 按工作簿清单映射的全库 ROM、`roms.json` 和帧图（解压为 `roms/` 与 `app/frames/`） |
+| `app_patch/` | 双人联机等最新源码补丁，构建时覆盖到 `app/` 之上，以此处为准 |
+| `roms_part_*.zip` | 按工作簿清单映射的全库 ROM、`roms.json` 和帧图（解压为 `roms/` 与 `app/frames/`）；云编译从 Release 下载，不入仓库 |
+| `roms.zip` | 本地构建兜底资源包；云编译不使用它 |
+| `skins_master/` | 按键皮肤素材源文件与清单 |
 | `excluded_games.txt` | 用户确认删除后永久排除的稳定游戏 ID，每行一个 ID |
 | `scripts/import_full_catalog.ps1` | 从接手目录内的源表和素材库重建游戏库资源 |
 | `scripts/filter_excluded_games.py` | 构建时同步剔除排除清单中的游戏、ROM 和图片 |

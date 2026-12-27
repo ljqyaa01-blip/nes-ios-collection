@@ -1,0 +1,16 @@
+# 构建产物
+build/
+*.ipa
+
+# build.sh 解压出的目录（源码以 zip 形式存放，勿直接提交解压结果）
+app/
+core/
+roms/
+rom/
+
+# 云编译从 Release 下载的游戏资源分片
+roms_part_*.zip
+
+# 系统与编辑器杂项
+.DS_Store
+*.swp
