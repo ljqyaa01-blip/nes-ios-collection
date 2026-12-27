@@ -37,6 +37,7 @@
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
 #import <dispatch/dispatch.h>
 
 #pragma mark - 存档判断
@@ -99,10 +100,10 @@ static const CGFloat kTabIconAlphaOn        = 1.00;
 static const CGFloat kTabIconGlowOpacity    = 0.50;
 static const CGFloat kTabIconGlowRadius     = 2.0;
 
-static const NSInteger kGridColumns     = 6;      // v1.6.16 横长方形卡带一排 6 个
+static const NSInteger kGridColumns     = 5;      // v1.6.9 卡带做大一排 5 个，给编号/游戏名留位置
 static const CGFloat kGridColumnGap     = 10.0;   // 列距
 static const CGFloat kGridRowGap        = 14.0;   // 行距（含挂钩区）
-static const CGFloat kGridCardHeight    = 88.0;   // 卡带高（左右宽上下窄，一页两排）
+static const CGFloat kGridCardHeight    = 112.0;  // v1.6.9 大卡带高（图片区+底部印字标签区）
 static const CGFloat kGridShelfSpace    = 22.0;   // 卡片上方挂钩区 + 下方留白
 
 // 批次三十八：置顶卡片落位规格
@@ -125,10 +126,10 @@ static const CGFloat kCardTitleBandH    = 36.0;   // 卡片底部深色标题带
 static const CGFloat kShelfOverhang     = 6.0;    // 搁板左右外扩半列距，行内连成整条
 
 // v1.6.16：新横长方形卡带壳 card_shell.png（1778×1132）窗洞实测比例
-static const CGFloat kShellWindowX      = 0.105;
-static const CGFloat kShellWindowY      = 0.204;
-static const CGFloat kShellWindowW      = 0.790;
-static const CGFloat kShellWindowH      = 0.487;
+static const CGFloat kShellWindowX      = 0.055;
+static const CGFloat kShellWindowY      = 0.070;
+static const CGFloat kShellWindowW      = 0.890;
+static const CGFloat kShellWindowH      = 0.660;   // v1.6.9 图片拉伸填满上方区域，下方留印字标签区
 
 // S5：玻璃门改为「每次进入前台播一次」——冷启动与后台切回都播，菜单内部跳转不播，
 // 因此不再使用持久化标记（旧的 nesmenu.glassdoor.played 在覆盖安装/清理缓存后会失效）。
@@ -147,8 +148,8 @@ static const CGFloat kGlassDoorBlurRadius  = 14.0;
 // 3. 每次点灯到下一次可响应至少间隔 2 秒（kLampTapCooldown）；
 // 4. 状态写入 NSUserDefaults，重启后恢复上次日夜；
 // 5. 开门动画期间不启动主题过渡（门本身拦截触摸，这里再兜一层判定）。
-static const CGFloat kThemeFadeDuration    = 1.0;  // v1.6.8：日夜约 1 秒交叉淡入+色温渐变   // 日夜交叉淡化时长（秒）
-static const NSTimeInterval kLampTapCooldown = 1.05; // 两次点灯最小间隔（秒）
+static const CGFloat kThemeFadeDuration    = 2.0;  // v1.6.9：日夜 2 秒交叉淡入+色温渐变，过渡感更强   // 日夜交叉淡化时长（秒）
+static const NSTimeInterval kLampTapCooldown = 2.05; // 两次点灯最小间隔（秒）
 static NSString * const kThemeNightDefaultsKey = @"nesmenu.theme.night";
 
 // v1.6.16 五套主题：0 洞洞板挂墙 / 1 木质柜子 / 2 玻璃展柜 / 3 街机游戏厅 / 4 太空舱
@@ -606,6 +607,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 @property (nonatomic, strong) UIImageView *shellView;   // 批次七：卡带框架图（铺满 cell，最底层）
 @property (nonatomic, strong) UILabel *indexLabel;
 @property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIView *labelBand;   // v1.6.9 卡带内部下沿印字标签区
 @property (nonatomic, strong) UIView *saveDot;
 @property (nonatomic, strong) UIView *saveGlow;   // 批次十五：存档点白金炫光外圈（红点+柔光）
 @property (nonatomic, strong) UIView *bottomLine;
@@ -685,12 +687,20 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _coverLayer.locations = @[@0.0, @0.55, @1.0];
     [_cardView.layer addSublayer:_coverLayer];
 
+    // v1.6.9 印字标签区：深色带印在卡带内部下沿，编号橙胶囊+游戏名白字加粗
+    _labelBand = [[UIView alloc] initWithFrame:CGRectZero];
+    _labelBand.backgroundColor = [UIColor colorWithRed:0.078 green:0.067 blue:0.047 alpha:0.94];
+    _labelBand.layer.cornerRadius = 6.0;
+    _labelBand.layer.masksToBounds = YES;
+    _labelBand.userInteractionEnabled = NO;
+    [_cardView addSubview:_labelBand];
     _indexLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    // 批次七：卡带边是琥珀金，金色序号会糊在一起，改用深棕压在卡带留白上
-    _indexLabel.textColor = [UIColor colorWithWhite:0.09 alpha:0.90];
-    _indexLabel.font = [UIFont monospacedDigitSystemFontOfSize:9.0 weight:UIFontWeightSemibold];
-    _indexLabel.textAlignment = NSTextAlignmentLeft;
-    _indexLabel.backgroundColor = [UIColor clearColor];
+    _indexLabel.textColor = [UIColor colorWithRed:0.08 green:0.06 blue:0.0 alpha:1.0];
+    _indexLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
+    _indexLabel.textAlignment = NSTextAlignmentCenter;
+    _indexLabel.backgroundColor = [UIColor colorWithRed:1.0 green:0.69 blue:0.0 alpha:1.0];
+    _indexLabel.layer.cornerRadius = 7.0;
+    _indexLabel.layer.masksToBounds = YES;
     [_cardView addSubview:_indexLabel];
 
     // 批次十五：存档点改「红点 + 白金炫光」——外圈柔光先入，红点压在上面
@@ -721,11 +731,13 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 
     // 批次七：游戏名独立画在窗洞下方的卡带留白区（单行居中，深色字压琥珀色底）
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _titleLabel.textColor = [UIColor colorWithWhite:0.07 alpha:0.94];
-    _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    _titleLabel.textColor = [UIColor whiteColor];
+    _titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
     _titleLabel.numberOfLines = 1;
+    _titleLabel.adjustsFontSizeToFitWidth = YES;
+    _titleLabel.minimumScaleFactor = 0.55;
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.textAlignment = NSTextAlignmentLeft;
     _titleLabel.backgroundColor = [UIColor clearColor];
     [_cardView addSubview:_titleLabel];
 
@@ -765,7 +777,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     [_cardView addSubview:_frameClip];
 
     _frameView = [[UIImageView alloc] initWithFrame:CGRectZero];
-    _frameView.contentMode = UIViewContentModeScaleAspectFill;
+    _frameView.contentMode = UIViewContentModeScaleToFill;   // v1.6.9 图片拉伸填满图片区域
     _frameView.clipsToBounds = YES;
     _frameView.userInteractionEnabled = NO;
     // 96×90 放大到约 126×114，线性插值会把 NES 的硬边涂成糊，必须最近邻
@@ -793,6 +805,9 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     // 批次七层次（自下而上）：卡带框架图 → 封面色块 → 真帧窗口 → 夜间暗罩 → 文字/点缀
     [_cardView.layer insertSublayer:_frameClip.layer above:_coverLayer];
     [_cardView.layer insertSublayer:_nightVeil.layer above:_frameClip.layer];
+    [_cardView bringSubviewToFront:_labelBand];
+    [_cardView bringSubviewToFront:_indexLabel];
+    [_cardView bringSubviewToFront:_titleLabel];
 
     self.layer.rasterizationScale = [UIScreen mainScreen].scale;
 
@@ -860,16 +875,18 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _frameClip.layer.mask = nil;
     _frameClip.layer.cornerRadius = 0.0;
 
-    // 游戏名：画在窗洞下方卡带留白区，y = 窗底 + 2pt，字号按卡宽自适应，单行居中
-    CGFloat titleTop = CGRectGetMaxY(win) + 2.0;
-    CGFloat titleH = MAX(8.0, MIN(cardH - titleTop - 1.0, 18.0));
-    CGFloat titleSize = MAX(8.0, MIN(titleH * 0.92, cardW * 0.095));
+    // v1.6.9 编号+游戏名印在卡带内部下沿标签区，不占图片区、不溢出
+    CGFloat bandH = 24.0;
+    CGFloat bandY = cardH - bandH - 7.0;
+    _labelBand.frame = CGRectMake(7.0, bandY, cardW - 14.0, bandH);
+    CGFloat codeW = 52.0;
+    _indexLabel.frame = CGRectMake(13.0, bandY + 4.0, codeW, bandH - 8.0);
+    CGFloat titleSize = MAX(11.0, MIN(15.0, cardW * 0.095));
     if (fabs(_titleLabel.font.pointSize - titleSize) > 0.01) {
-        _titleLabel.font = [UIFont systemFontOfSize:titleSize weight:UIFontWeightSemibold];
+        _titleLabel.font = [UIFont systemFontOfSize:titleSize weight:UIFontWeightBold];
     }
-    _titleLabel.frame = CGRectMake(CGRectGetMinX(win) + 2.0, titleTop, win.size.width - 4.0, titleH);
-
-    _indexLabel.frame = CGRectMake(cardX + 7.0, cardY + 3.0, 44.0, 12.0);
+    _titleLabel.frame = CGRectMake(13.0 + codeW + 7.0, bandY + 1.0,
+                                   MAX(10.0, cardW - codeW - 40.0), bandH - 2.0);
     _saveDot.frame = CGRectMake(cardX + cardW - 13.0, cardY + 5.0, 6.0, 6.0);
     _bottomLine.frame = CGRectMake(CGRectGetMinX(win), CGRectGetMaxY(win) - 1.0, win.size.width, 1.0);
 
@@ -936,7 +953,8 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     }
     _titleLabel.text = title ?: @"未命名";
 
-    _indexLabel.text = [NSString stringWithFormat:@"%02lu", (unsigned long)(ordinal + 1)];
+    id codeId = [game isKindOfClass:[NSDictionary class]] ? game[@"id"] : nil;
+    _indexLabel.text = [codeId isKindOfClass:[NSString class]] && [(NSString *)codeId length] > 0 ? (NSString *)codeId : [NSString stringWithFormat:@"%02lu", (unsigned long)(ordinal + 1)];
     // 批次十五：存档点与白金炫光同进同出（有 .sav 才亮）
     _saveDot.hidden = !hasSave;
     _saveGlow.hidden = !hasSave;
@@ -2401,7 +2419,7 @@ static UIImage *MenuCheckIconImage(BOOL night, BOOL xl) {
 
     // 真帧：与游戏库共用 frames/gNNN.png，贴进壳子窗洞，最近邻放大保留像素颗粒
     _frameView = [[UIImageView alloc] initWithFrame:CGRectZero];
-    _frameView.contentMode = UIViewContentModeScaleAspectFill;
+    _frameView.contentMode = UIViewContentModeScaleToFill;   // v1.6.9 图片拉伸填满图片区域
     _frameView.clipsToBounds = YES;
     _frameView.userInteractionEnabled = NO;
     _frameView.layer.cornerRadius = 3.0;
@@ -2419,9 +2437,9 @@ static UIImage *MenuCheckIconImage(BOOL night, BOOL xl) {
     _titleLabel.minimumScaleFactor = 0.62;
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.97];
-    _titleLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46];
+    _titleLabel.backgroundColor = [UIColor colorWithRed:0.078 green:0.067 blue:0.047 alpha:0.94];
     _titleLabel.userInteractionEnabled = NO;
-    _titleLabel.layer.cornerRadius = 3.0;
+    _titleLabel.layer.cornerRadius = 6.0;
     _titleLabel.layer.masksToBounds = YES;
     [self addSubview:_titleLabel];
 
@@ -2548,11 +2566,10 @@ static UIImage *MenuCheckIconImage(BOOL night, BOOL xl) {
     _coverVeil.frame = CGRectMake(W * kShellWindowX, H * kShellWindowY, W * kShellWindowW, H * kShellWindowH);
     _frameView.frame = _coverVeil.frame;
 
-    CGFloat bandH = MAX(17.0, round(H * 0.155));
-    CGFloat bandY = MAX(CGRectGetMinY(_coverVeil.frame) + 2.0,
-                        CGRectGetMaxY(_coverVeil.frame) - bandH);
-    _titleLabel.frame = CGRectMake(W * kShellWindowX, bandY, W * kShellWindowW, bandH);
-    _titleLabel.font = [UIFont systemFontOfSize:MAX(9.0, MIN(12.0, round(W * 0.100))) weight:UIFontWeightSemibold];
+    CGFloat bandH = 24.0;
+    CGFloat bandY = H - bandH - 7.0;
+    _titleLabel.frame = CGRectMake(7.0, bandY, W - 14.0, bandH);
+    _titleLabel.font = [UIFont systemFontOfSize:MAX(11.0, MIN(15.0, round(W * 0.095))) weight:UIFontWeightBold];
 
     // 收藏标志统一 14pt（与库页卡带星标口径一致，不随卡宽漂移）
     CGFloat starSize = 14.0;
@@ -4982,7 +4999,6 @@ static NSString *sNESLANPanelStatusOverride = nil;
 
     // 功能项顺序沿用素材目录，保留素材与现有布局不变
     NSArray<NSArray<NSString *> *> *featureSpecs = @[
-        @[@"主题切换",     @"settings_theme"],
         @[@"停止所有音效", @"settings_sfxoff"],
         @[@"双人游戏",     @"settings_twoplayer"],
         @[@"屏幕镜像",     @"settings_mirror"],
@@ -4991,7 +5007,6 @@ static NSString *sNESLANPanelStatusOverride = nil;
         @[@"自动存档",     @"settings_autosave"],
         @[@"确认提示",     @"settings_restart"],
         @[@"震动开关",     @"settings_vibrate"],
-        @[@"按键皮肤",     @"settings_skin"],
     ];
     for (NSArray<NSString *> *spec in featureSpecs) {
         NESSettingsTileView *tile = [[NESSettingsTileView alloc] initWithTitle:spec[0]
@@ -5003,25 +5018,19 @@ static NSString *sNESLANPanelStatusOverride = nil;
 
     // 自动存档：读写 nespad.autosave 并广播给游戏内面板；
     // 批次58 起点击不再直接翻转，改为弹自绘磨砂玻璃面板二次确认
-    _autoSaveTile = (NESSettingsTileView *)_featurePills[6];
+    _autoSaveTile = (NESSettingsTileView *)_featurePills[5];
     _autoSaveTile.onTap = ^{ [weakSelf presentAutoSavePanel]; };
     [self refreshAutoSaveState];
 
-    ((NESSettingsTileView *)_featurePills[1]).onTap = ^{ [weakSelf presentMenuSoundsPanel]; };
-    ((NESSettingsTileView *)_featurePills[2]).onTap = ^{ [weakSelf presentLANPanel]; };
-    ((NESSettingsTileView *)_featurePills[3]).onTap = ^{ [weakSelf presentMirrorPanel]; };
-    ((NESSettingsTileView *)_featurePills[4]).onTap = ^{ [weakSelf presentFPSPanel]; };
-    ((NESSettingsTileView *)_featurePills[5]).onTap = ^{ [weakSelf presentInterruptAudioPanel]; };
-    ((NESSettingsTileView *)_featurePills[7]).onTap = ^{ [weakSelf presentConfirmationsPanel]; };
-    ((NESSettingsTileView *)_featurePills[8]).onTap = ^{ [weakSelf presentHapticsPanel]; };
+    ((NESSettingsTileView *)_featurePills[0]).onTap = ^{ [weakSelf presentMenuSoundsPanel]; };
+    ((NESSettingsTileView *)_featurePills[1]).onTap = ^{ [weakSelf presentLANPanel]; };
+    ((NESSettingsTileView *)_featurePills[2]).onTap = ^{ [weakSelf presentMirrorPanel]; };
+    ((NESSettingsTileView *)_featurePills[3]).onTap = ^{ [weakSelf presentFPSPanel]; };
+    ((NESSettingsTileView *)_featurePills[4]).onTap = ^{ [weakSelf presentInterruptAudioPanel]; };
+    ((NESSettingsTileView *)_featurePills[6]).onTap = ^{ [weakSelf presentConfirmationsPanel]; };
+    ((NESSettingsTileView *)_featurePills[7]).onTap = ^{ [weakSelf presentHapticsPanel]; };
 
-    // 批次57：按键皮肤，点开选择四套外观，落库后游戏内手柄即时重绘
-    _skinTile = (NESSettingsTileView *)_featurePills[9];
-    _skinTile.onTap = ^{ [weakSelf presentSkinPicker]; };
-    [self refreshSkinState];
-
-    // v1.6.16：主题切换放设置页第一个
-    ((NESSettingsTileView *)_featurePills[0]).onTap = ^{ [weakSelf presentThemePicker]; };
+    // v1.6.9：主题切换/按键皮肤图标已删，只保留下方左右滑动卡片选择
 
     // 第二排 3 枚尾部项，保持原先「导出日志 → 日志位置 → 版本信息」的连续性
     NESSettingsTileView *exportTile = [[NESSettingsTileView alloc] initWithTitle:@"导出日志"
@@ -7428,6 +7437,13 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     // 批次三十六：先过滤逻辑删除（隐藏），再按置顶时间把置顶项提前。
     // 顺序改动必须发生在建搜索索引与 _gameIndexById 之前，否则快速读档与收藏页反查会错位。
     NESGameArchiveStore *store = [NESGameArchiveStore sharedStore];
+    // v1.6.9 一次性重置旧删除记录：包内 100 款却显示 99，是旧版隐藏记录残留；
+    // 重置后回到 100，之后删除照常同步减少（只跑一次）
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"nesmenu.hiddenReset.v169"]) {
+        for (NSString *hid in [store hiddenIdentifiers]) [store setHidden:NO forIdentifier:hid];
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"nesmenu.hiddenReset.v169"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
     NSSet<NSString *> *hiddenSet = [NSSet setWithArray:[store hiddenIdentifiers]];
     NSArray<NSString *> *pinnedOrder = [store pinnedIdentifiersByLatest];
 
@@ -10679,6 +10695,63 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         if (!success) NSLog(@"[日志] 打开文件位置失败: %@", path);
     }];
 }
+/// v1.6.9 删除粉碎动效：卡带快照切成碎片飞散旋转淡出 + 碎裂音效
+- (void)playShatterForIdentifier:(NSString *)identifier {
+    if (!NESMenuSoundsEnabled()) return;
+    NSString *path = [[NSBundle mainBundle] pathForResource:@"sfx_shatter" ofType:@"m4a"];
+    if (!path) return;
+    static AVAudioPlayer *player = nil;
+    player = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:nil];
+    [player prepareToPlay];
+    [player play];
+    (void)identifier;
+}
+- (void)shatterCardForIdentifier:(NSString *)identifier {
+    NSNumber *idx = _gameIndexById[identifier];
+    UIView *host = self.view;
+    if (!idx || !host || !_collectionView) return;
+    NSUInteger pinned = [self pinnedDisplayCount];
+    NSInteger section = (pinned > 0) ? 1 : 0;
+    NSUInteger item = (pinned > 0 && idx.unsignedIntegerValue >= pinned)
+        ? idx.unsignedIntegerValue - pinned : idx.unsignedIntegerValue;
+    NSIndexPath *ip = [NSIndexPath indexPathForItem:(NSInteger)item inSection:section];
+    UICollectionViewCell *cell = [_collectionView cellForItemAtIndexPath:ip];
+    if (!cell) return;
+    UIView *snap = [cell snapshotViewAfterScreenUpdates:NO];
+    if (!snap) return;
+    CGRect rect = [cell convertRect:cell.bounds toView:host];
+    snap.frame = rect;
+    [host addSubview:snap];
+    [self playShatterForIdentifier:identifier];
+    NESHapticImpact(UIImpactFeedbackStyleHeavy);
+    // 切 6x4 碎片
+    NSInteger cols = 6, rows = 4;
+    CGFloat tw = rect.size.width / cols, th = rect.size.height / rows;
+    NSMutableArray<UIView *> *shards = [NSMutableArray array];
+    for (NSInteger r = 0; r < rows; r++) {
+        for (NSInteger c = 0; c < cols; c++) {
+            UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(rect.origin.x + c * tw, rect.origin.y + r * th, tw, th)];
+            shard.backgroundColor = [UIColor colorWithRed:0.95 green:0.72 blue:0.18 alpha:0.95];
+            shard.layer.cornerRadius = 2.0;
+            [host addSubview:shard];
+            [shards addObject:shard];
+        }
+    }
+    [snap removeFromSuperview];
+    for (UIView *shard in shards) {
+        CGFloat dx = (CGFloat)(arc4random_uniform(161) - 80);
+        CGFloat dy = (CGFloat)(arc4random_uniform(121) - 90);
+        CGFloat rot = (CGFloat)(arc4random_uniform(240) - 120) * (CGFloat)M_PI / 180.0;
+        [UIView animateWithDuration:0.65 delay:0.0
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            shard.center = CGPointMake(shard.center.x + dx, shard.center.y + dy + 70.0);
+            shard.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation(rot),
+                                                      CGAffineTransformMakeScale(0.35, 0.35));
+            shard.alpha = 0.0;
+        } completion:^(BOOL finished) { [shard removeFromSuperview]; }];
+    }
+}
 /// 删除落库：写隐藏集合，并级联清掉收藏标记、访问记录与六个存档槽位
 - (void)commitHideGameWithIdentifier:(NSString *)identifier title:(NSString *)title {
     if (identifier.length == 0) return;
@@ -10699,6 +10772,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     [NESActionLog logAction:@"删除" identifier:identifier title:title detail:detail];
     [NESActionLog logDeletedGameWithIdentifier:identifier title:title detail:detail];
 
+    [self shatterCardForIdentifier:identifier];
     [self refreshLibraryAfterMutation];
 
     NSLog(@"[菜单] 删除 %@（已清存档 %lu 份）", identifier, (unsigned long)removedStates);
