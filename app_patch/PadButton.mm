@@ -190,26 +190,35 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
                                 side, side);
 
     if (_pressed) {
-        // 批次58（v1.5.3）：按下态由「黑色 0.18 压暗」改成「0.96 缩放 + 白色 0.08 提亮」，
-        // 缩放围绕原中心进行，只改绘制不改命中区（触摸判定仍走 bounds）。
-        CGFloat side2 = side * 0.96;
+        // v1.6.8 按下态：缩小 0.92 + 下沉 2pt 模拟真实按压（只改绘制不改命中区）
+        CGFloat side2 = side * 0.92;
         imgRect = CGRectMake(CGRectGetMidX(b) - side2 * 0.5,
-                             CGRectGetMidY(b) - side2 * 0.5,
+                             CGRectGetMidY(b) - side2 * 0.5 + 2.0,
                              side2, side2);
     }
     [image drawInRect:imgRect];
 
     if (_pressed) {
+        // v1.6.8：提亮 0.22 + 边缘发光环，禁止变黑（八套皮肤统一）
         CGContextRef ctx = UIGraphicsGetCurrentContext();
         if (ctx) {
-            CGFloat d2 = D * 0.96;
+            CGFloat d2 = D * 0.92;
+            CGRect pressedRect = CGRectMake(CGRectGetMidX(b) - d2 * 0.5,
+                                            CGRectGetMidY(b) - d2 * 0.5 + 2.0,
+                                            d2, d2);
             CGContextSaveGState(ctx);
-            CGContextAddEllipseInRect(ctx, CGRectMake(CGRectGetMidX(b) - d2 * 0.5,
-                                                      CGRectGetMidY(b) - d2 * 0.5,
-                                                      d2, d2));
+            CGContextAddEllipseInRect(ctx, pressedRect);
             CGContextClip(ctx);
-            [[UIColor colorWithWhite:1.0 alpha:0.08] setFill];
+            [[UIColor colorWithWhite:1.0 alpha:0.22] setFill];
             UIRectFill(b);
+            CGContextRestoreGState(ctx);
+            CGContextSaveGState(ctx);
+            CGContextSetShadowWithColor(ctx, CGSizeZero, 7.0,
+                [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
+            UIBezierPath *glowRing = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(pressedRect, 1.5, 1.5)];
+            glowRing.lineWidth = 2.5;
+            [[UIColor colorWithWhite:1.0 alpha:0.95] setStroke];
+            [glowRing stroke];
             CGContextRestoreGState(ctx);
         }
     }
@@ -246,11 +255,20 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
 
     UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
     // 与玻璃胶囊取值一致：填充 1.0/0.10，描边 1.0/0.55
-    [[UIColor colorWithWhite:1.0 alpha:(_pressed ? 0.20 : 0.10)] setFill];
+    // v1.6.8 按下：提亮+发光描边，不变黑
+    [[UIColor colorWithWhite:1.0 alpha:(_pressed ? 0.32 : 0.10)] setFill];
     [pill fill];
-    pill.lineWidth = _pressed ? 1.6 : 1.0;
-    [[UIColor colorWithWhite:1.0 alpha:0.55] setStroke];
-    [pill stroke];
+    pill.lineWidth = _pressed ? 2.2 : 1.0;
+    [[UIColor colorWithWhite:1.0 alpha:(_pressed ? 0.98 : 0.55)] setStroke];
+    if (_pressed) {
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(ctx, CGSizeZero, 6.0,
+            [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.9].CGColor);
+        [pill stroke];
+        CGContextRestoreGState(ctx);
+    } else {
+        [pill stroke];
+    }
 
     if (_editingLayout) {
         UIBezierPath *border = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
@@ -351,9 +369,10 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
     UIColor *topColor = nil;
     UIColor *bottomColor = nil;
     UIColor *rimColor = nil;
+    if (_pressed) CGContextTranslateCTM(ctx, 0.0, 1.5);  // v1.6.8 下沉
     if (_pressed && !_emphasized) {
-        topColor = [UIColor colorWithRed:0.910 green:0.325 blue:0.290 alpha:0.98];
-        bottomColor = [UIColor colorWithRed:0.678 green:0.086 blue:0.118 alpha:0.98];
+        topColor = [UIColor colorWithRed:1.000 green:0.460 blue:0.390 alpha:0.98];
+        bottomColor = [UIColor colorWithRed:0.820 green:0.150 blue:0.180 alpha:0.98];
         rimColor = [UIColor colorWithRed:1.000 green:0.965 blue:0.910 alpha:0.95];
     } else if (_emphasized) {
         topColor = [UIColor colorWithRed:0.325 green:0.325 blue:0.365 alpha:0.95];
@@ -378,15 +397,23 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
     glossRect.origin.y = b.origin.y + b.size.height * 0.10;
     if (glossRect.size.width > 2.0 && glossRect.size.height > 2.0) {
         UIBezierPath *gloss = [UIBezierPath bezierPathWithOvalInRect:glossRect];
-        [[UIColor colorWithWhite:1.0 alpha:(_pressed ? 0.24 : 0.14)] setFill];
+        [[UIColor colorWithWhite:1.0 alpha:(_pressed ? 0.36 : 0.14)] setFill];
         [gloss fill];
     }
     CGContextRestoreGState(ctx);
 
     // 2) 边缘描边
-    path.lineWidth = _pressed ? 2.2 : 1.6;
+    path.lineWidth = _pressed ? 2.8 : 1.6;
     [rimColor setStroke];
-    [path stroke];
+    if (_pressed) {  // v1.6.8 边缘发光
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(ctx, CGSizeZero, 7.0,
+            [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
+        [path stroke];
+        CGContextRestoreGState(ctx);
+    } else {
+        [path stroke];
+    }
 
     // 3) 连发键：金色虚线内环
     if (_emphasized) {

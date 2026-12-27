@@ -114,7 +114,7 @@ static const CGFloat kPinnedRowHeight      = 222.0;   // 批次四十起废弃�
 static const CGFloat kPinnedCellMinWidth   = 141.0;
 static const CGFloat kPinnedRowBottomPad   = 12.0;
 // 竖屏夜间压暗罩强度：与 nightShade 0.45 叠加后，252 的白孔约落到 75 灰（目标 72~78）
-static const CGFloat kPortraitDimmerAlpha  = 0.46;
+static const CGFloat kPortraitDimmerAlpha = 0.16;  // v1.6.8 减弱灰罩
 static const CGFloat kPinnedRowTopInset    = 34.0;
 static const CGFloat kPinnedCardScale      = 0.92;
 static const CGFloat kPinnedTiltDegrees    = 35.0;   // 逆时针 35 度
@@ -147,8 +147,8 @@ static const CGFloat kGlassDoorBlurRadius  = 14.0;
 // 3. 每次点灯到下一次可响应至少间隔 2 秒（kLampTapCooldown）；
 // 4. 状态写入 NSUserDefaults，重启后恢复上次日夜；
 // 5. 开门动画期间不启动主题过渡（门本身拦截触摸，这里再兜一层判定）。
-static const CGFloat kThemeFadeDuration    = 2.0;   // 日夜交叉淡化时长（秒）
-static const NSTimeInterval kLampTapCooldown = 2.0; // 两次点灯最小间隔（秒）
+static const CGFloat kThemeFadeDuration    = 1.0;  // v1.6.8：日夜约 1 秒交叉淡入+色温渐变   // 日夜交叉淡化时长（秒）
+static const NSTimeInterval kLampTapCooldown = 1.05; // 两次点灯最小间隔（秒）
 static NSString * const kThemeNightDefaultsKey = @"nesmenu.theme.night";
 
 // v1.6.16 五套主题：0 洞洞板挂墙 / 1 木质柜子 / 2 玻璃展柜 / 3 街机游戏厅 / 4 太空舱
@@ -171,6 +171,36 @@ static NSString *NESThemeBackgroundName(NSInteger idx, BOOL night) {
     }
 }
 
+// v1.6.8：灯做独立高清素材层（从原背景裁切抠图+锐化，背景已去掉灯），
+// 不随背景 aspectFill 缩放裁切，完整露出顶部中央、不被卡带遮挡。
+static NSString *NESThemeLampName(NSInteger idx, BOOL night) {
+    switch (idx) {
+        case 1: return @"lamp_wood";            // 黄铜吊灯
+        case 2: return @"lamp_glass";           // 轨道射灯
+        case 3: return @"lamp_arcade";          // 霓虹圆灯
+        case 4: return @"lamp_space";           // 环形吊灯
+        default: return night ? @"lamp_pegboard_night" : @"lamp_pegboard_day";  // 双管灯 日灭/夜亮
+    }
+}
+/// 灯显示宽度占屏宽比例（横屏 844pt：洞洞310/木118/玻璃320/街机68/太空150，高度均≤72pt 不挤卡带两排）
+static CGFloat NESThemeLampWidthFraction(NSInteger idx) {
+    switch (idx) {
+        case 1: return 0.140;
+        case 2: return 0.380;
+        case 3: return 0.081;
+        case 4: return 0.178;
+        default: return 0.368;
+    }
+}
+/// 各主题背景图真实宽高比（旧代码误用 2.4 把灯裁出屏外，v1.6.8 按实图修正）
+static CGFloat NESThemeBackgroundAspect(NSInteger idx) {
+    switch (idx) {
+        case 1: return 2048.0 / 1152.0;   // theme_wood
+        case 2: case 3: case 4: return 2288.0 / 1088.0;
+        default: return 2048.0 / 973.0;    // menu_bg_day/night
+    }
+}
+
 // 灯具在底图（3840×1600）上的归一化外接框：灯架整体不是圆形，是一副装两根平行灯管的
 // 长方形金属灯架，外框约占原图宽 29.4%~70.6%、高 9.6%~18.0%，点击命中区按这个框走。
 // 批次四：逐像素核对底图后，把外框改为「灯罩上沿 7.8% ～ 灯架下沿 18.2%」，
@@ -189,8 +219,8 @@ static const CGFloat kSearchMinWidth = 88.0;
 static const CGFloat kSearchLampGap  = 14.0;
 
 // 日间遮罩（白 55% 压住洞洞板）/ 夜间遮罩（黑 45%）
-static const CGFloat kDayShadeAlpha   = 0.55;
-static const CGFloat kNightShadeAlpha = 0.45;
+static const CGFloat kDayShadeAlpha = 0.0;    // v1.6.8：去掉全屏发白罩，改局部光效+色彩分级
+static const CGFloat kNightShadeAlpha = 0.0;  // v1.6.8：去掉全屏发黑罩，画面保持鲜艳不灰蒙蒙
 
 // ===== 批次三十三：竖屏灯架完整化（资源零改动）=====
 // 底图是 2.4:1，竖屏画布（iPad 竖屏约 3:4）按 ScaleAspectFill 会以「高度铺满」为基准，
@@ -426,7 +456,7 @@ static const CGFloat        kFrameShakeAmp    = 0.5;    // 上下抖动 ±0.5pt�
 static const CGFloat        kFrameBreathLow   = 0.94;   // 呼吸下沿
 static const CGFloat        kFrameFlashAlpha  = 0.12;   // 白闪峰值
 static const CGFloat        kFrameFlashWindow = 0.06;   // 白闪持续 60ms
-static const CGFloat        kFrameNightVeil   = 0.30;   // 夜间对画面的压暗上限
+static const CGFloat kFrameNightVeil = 0.12;  // v1.6.8 减弱灰罩   // 夜间对画面的压暗上限
 
 /// 标准 CRC32（多项式 0xEDB88320），用于把 ROM 标识变成稳定的动效种子。
 static uint32_t MenuFrameCRC32(NSString *text) {
@@ -1890,6 +1920,7 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     CGFloat _nightT;
     BOOL _singleButton;   // 批次四十：单按钮提示（日志位置这类只报信息的场景）
     NSArray<UIButton *> *_optionRows;   // 批次五十九：列表面板的选项行（按键皮肤 / 自动存档）
+    UIScrollView *_optionsScroll;       // v1.6.8：选项多时纵向滚动，全部可达可选
     void (^_onSelect)(NSInteger);
     NSInteger _selectedIndex;
 }
@@ -2167,7 +2198,13 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
         }
         row.tag = i;
         [row addTarget:self action:@selector(optionRowTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [_card addSubview:row];
+        if (!_optionsScroll) {
+            _optionsScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+            _optionsScroll.showsVerticalScrollIndicator = YES;
+            _optionsScroll.alwaysBounceVertical = YES;
+            [_card addSubview:_optionsScroll];
+        }
+        [_optionsScroll addSubview:row];
         [rows addObject:row];
     }
 
@@ -2258,12 +2295,18 @@ typedef NS_ENUM(NSInteger, NESGlassActionStyle) {
     if (optionCount > 0) {
         _noteLabel.numberOfLines = 1;
         _noteLabel.frame = CGRectMake(18.0, noteTop, cardW - 36.0, MAX(noteH, 1.0));
+        // v1.6.8：选项区可滚动，取消按钮固定在卡片底部不再压住下方选项
+        CGFloat cancelTop = cardH - optionRowH - 22.0;
+        CGFloat scrollH = MAX(44.0, cancelTop - 12.0 - rowsTop);
+        _optionsScroll.frame = CGRectMake(18.0, rowsTop, cardW - 36.0, scrollH);
         for (NSUInteger i = 0; i < optionCount; i++) {
-            _optionRows[i].frame = CGRectMake(18.0,
-                                              rowsTop + i * (optionRowH + optionRowGap),
+            _optionRows[i].frame = CGRectMake(0.0,
+                                              i * (optionRowH + optionRowGap),
                                               cardW - 36.0,
                                               optionRowH);
         }
+        _optionsScroll.contentSize = CGSizeMake(cardW - 36.0,
+            optionCount * optionRowH + (optionCount - 1) * optionRowGap);
         _cancelButton.frame = CGRectMake(18.0, cardH - optionRowH - 22.0, cardW - 36.0, optionRowH);
         _confirmButton.frame = CGRectZero;
         return;
@@ -4777,6 +4820,98 @@ static NSString *sNESLANPanelStatusOverride = nil;
 
 @end
 
+
+#pragma mark - v1.6.8 设置横向选择卡（主题 / 按键皮肤）
+
+/// 横向滑动卡片栏里的一张卡：预览图 + 名称 + 选中勾。按下高亮缩小，绝不变黑。
+@interface NESSettingsChoiceCard : UIControl
+@property (nonatomic, assign) BOOL selectedState;
+@property (nonatomic, copy) void (^onTap)(void);
+- (instancetype)initWithTitle:(NSString *)title image:(UIImage *)image;
+- (void)applyThemeNight:(CGFloat)night;
+@end
+
+@implementation NESSettingsChoiceCard {
+    UIImageView *_previewView;
+    UILabel *_nameLabel;
+    UILabel *_checkLabel;
+    CGFloat _night;
+}
+- (instancetype)initWithTitle:(NSString *)title image:(UIImage *)image {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    self.layer.cornerRadius = 14.0;
+    self.layer.borderWidth = 1.0;
+    self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    self.layer.masksToBounds = YES;
+    self.exclusiveTouch = YES;
+    _previewView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _previewView.image = image;
+    _previewView.contentMode = UIViewContentModeScaleAspectFill;
+    _previewView.clipsToBounds = YES;
+    _previewView.userInteractionEnabled = NO;
+    _previewView.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
+    [self addSubview:_previewView];
+    _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _nameLabel.text = title;
+    _nameLabel.textAlignment = NSTextAlignmentCenter;
+    _nameLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    _nameLabel.adjustsFontSizeToFitWidth = YES;
+    _nameLabel.minimumScaleFactor = 0.75;
+    _nameLabel.userInteractionEnabled = NO;
+    [self addSubview:_nameLabel];
+    _checkLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _checkLabel.text = @"✓";
+    _checkLabel.textAlignment = NSTextAlignmentCenter;
+    _checkLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    _checkLabel.textColor = [UIColor whiteColor];
+    _checkLabel.backgroundColor = MenuAccentRed();
+    _checkLabel.layer.cornerRadius = 11.0;
+    _checkLabel.layer.masksToBounds = YES;
+    _checkLabel.userInteractionEnabled = NO;
+    _checkLabel.hidden = YES;
+    [self addSubview:_checkLabel];
+    [self addTarget:self action:@selector(cardTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self applyThemeNight:0.0];
+    return self;
+}
+- (void)cardTapped { if (self.onTap) self.onTap(); }
+- (void)setSelectedState:(BOOL)selectedState {
+    _selectedState = selectedState;
+    _checkLabel.hidden = !selectedState;
+    self.layer.borderWidth = selectedState ? 2.5 : 1.0;
+    self.layer.borderColor = (selectedState ? MenuAccentRed()
+                              : [UIColor colorWithWhite:1.0 alpha:0.35]).CGColor;
+}
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    // v1.6.8 按下反馈：缩小+提亮，禁止变黑
+    [UIView animateWithDuration:0.12 delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.96, 0.96)
+                                     : CGAffineTransformIdentity;
+        self->_previewView.alpha = highlighted ? 1.0 : 0.94;
+    } completion:nil];
+}
+- (void)applyThemeNight:(CGFloat)night {
+    _night = night;
+    _nameLabel.textColor = MenuThemeInk(night);
+    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(night >= 0.5 ? 0.10 : 0.20)];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = CGRectGetWidth(self.bounds);
+    CGFloat H = CGRectGetHeight(self.bounds);
+    _previewView.frame = CGRectMake(4.0, 4.0, W - 8.0, H - 34.0);
+    _previewView.layer.cornerRadius = 10.0;
+    _nameLabel.frame = CGRectMake(4.0, H - 28.0, W - 8.0, 22.0);
+    _checkLabel.frame = CGRectMake(W - 28.0, 8.0, 22.0, 22.0);
+}
+@end
+
 #pragma mark - NESSettingsPageView（批次四十一：图标卡片网格）
 
 @interface NESSettingsPageView : UIScrollView
@@ -4789,6 +4924,12 @@ static NSString *sNESLANPanelStatusOverride = nil;
 - (void)refreshSkinState;
 - (void)presentSkinPicker;
 - (void)presentThemePicker;
+- (UILabel *)makeRailTitle:(NSString *)text;
+- (UIScrollView *)makeRail;
+- (UIImage *)previewImageNamed:(NSString *)name;
+- (void)refreshChoiceSelection;
+- (void)selectThemeIndex:(NSInteger)index;
+- (void)applySkinKey:(NSString *)key;
 // 批次58：设置页三个入口统一走自绘磨砂玻璃面板
 - (void)presentAutoSavePanel;
 - (void)presentVersionPanel;
@@ -4809,6 +4950,13 @@ static NSString *sNESLANPanelStatusOverride = nil;
     NESSettingsTileView *_autoSaveTile;
     // 批次57：按键皮肤入口
     NESSettingsTileView *_skinTile;
+    // v1.6.8：主题 / 皮肤横向滑动卡片栏（设置页整体纵向滚动，所有选项可达可选）
+    UILabel *_themeRailTitle;
+    UILabel *_skinRailTitle;
+    UIScrollView *_themeRail;
+    UIScrollView *_skinRail;
+    NSMutableArray<NESSettingsChoiceCard *> *_themeCards;
+    NSMutableArray<NESSettingsChoiceCard *> *_skinCards;
     CGFloat _themeNight;
     BOOL _dialogNight;
 }
@@ -4906,7 +5054,93 @@ static NSString *sNESLANPanelStatusOverride = nil;
     [self addSubview:versionTile];
     [_tailPills addObject:versionTile];
 
+    // v1.6.8：主题选择 + 按键皮肤选择改横向滑动卡片栏（预览图+名称），
+    // 不再弹纵向列表（旧列表在横屏下下方选项够不着）。选择持久化与即时生效保持不变。
+    _themeCards = [NSMutableArray array];
+    _skinCards = [NSMutableArray array];
+    _themeRailTitle = [self makeRailTitle:@"主题切换（横向滑动选择）"];
+    _skinRailTitle = [self makeRailTitle:@"按键皮肤（横向滑动选择）"];
+    _themeRail = [self makeRail];
+    _skinRail = [self makeRail];
+    NSArray<NSString *> *themeNames = NESThemeNames();
+    for (NSInteger i = 0; i < (NSInteger)themeNames.count; i++) {
+        UIImage *preview = [self previewImageNamed:NESThemeBackgroundName(i, NO)];
+        NESSettingsChoiceCard *card = [[NESSettingsChoiceCard alloc] initWithTitle:themeNames[(NSUInteger)i]
+                                                                             image:preview];
+        NSInteger idx = i;
+        card.onTap = ^{ [weakSelf selectThemeIndex:idx]; };
+        [_themeRail addSubview:card];
+        [_themeCards addObject:card];
+    }
+    NSArray<NSString *> *skinKeys = [PadSkin allKeys];
+    for (NSString *key in skinKeys) {
+        UIImage *preview = [self previewImageNamed:[NSString stringWithFormat:@"skin_%@_btn_a", key]];
+        NESSettingsChoiceCard *card = [[NESSettingsChoiceCard alloc]
+            initWithTitle:[PadSkin displayNameForKey:key] image:preview];
+        NSString *skinKey = key;
+        card.onTap = ^{ [weakSelf applySkinKey:skinKey]; [weakSelf refreshChoiceSelection]; };
+        [_skinRail addSubview:card];
+        [_skinCards addObject:card];
+    }
+    [self refreshChoiceSelection];
+
     return self;
+}
+
+- (UILabel *)makeRailTitle:(NSString *)text {
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    label.textColor = MenuThemeInk(0.0);
+    label.backgroundColor = [UIColor clearColor];
+    [self addSubview:label];
+    return label;
+}
+
+- (UIScrollView *)makeRail {
+    UIScrollView *rail = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    rail.showsHorizontalScrollIndicator = NO;
+    rail.showsVerticalScrollIndicator = NO;
+    rail.alwaysBounceHorizontal = YES;
+    rail.alwaysBounceVertical = NO;
+    rail.backgroundColor = [UIColor clearColor];
+    rail.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [self addSubview:rail];
+    return rail;
+}
+
+- (UIImage *)previewImageNamed:(NSString *)name {
+    UIImage *img = [UIImage imageNamed:name];
+    if (img) return img;
+    for (NSString *ext in @[@"png", @"jpg", @"jpeg"]) {
+        NSString *path = [[NSBundle mainBundle] pathForResource:name ofType:ext];
+        if (path) {
+            img = [UIImage imageWithContentsOfFile:path];
+            if (img) return img;
+        }
+    }
+    return nil;
+}
+
+- (void)refreshChoiceSelection {
+    NSInteger curTheme = NESCurrentThemeIndex();
+    for (NSInteger i = 0; i < (NSInteger)_themeCards.count; i++) {
+        _themeCards[(NSUInteger)i].selectedState = (i == curTheme);
+    }
+    NSArray<NSString *> *keys = [PadSkin allKeys];
+    NSString *current = [PadSkin currentKey];
+    for (NSInteger i = 0; i < (NSInteger)_skinCards.count && i < (NSInteger)keys.count; i++) {
+        _skinCards[(NSUInteger)i].selectedState = [keys[(NSUInteger)i] isEqualToString:current];
+    }
+}
+
+- (void)selectThemeIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)NESThemeNames().count) return;
+    [[NSUserDefaults standardUserDefaults] setInteger:index forKey:kNESThemeStyleDefaultsKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    [[NSNotificationCenter defaultCenter] postNotificationName:kNESThemeStyleDidChangeNotification object:nil];
+    [self refreshChoiceSelection];
+    NESHapticImpact(UIImpactFeedbackStyleLight);
 }
 
 // 缺省视为已开启，与 PlayViewController 里「键不存在即 YES」保持一致
@@ -4947,19 +5181,9 @@ static NSString *sNESLANPanelStatusOverride = nil;
 
 /// 批次58：自动存档改弹自绘磨砂玻璃面板（显示当前状态 + 开启/关闭/取消）
 - (void)presentThemePicker {
-    NSInteger cur = NESCurrentThemeIndex();
-    [NESGlassConfirmView presentOptionsInView:[self panelHostView]
-                                        title:@"主题切换"
-                                         note:[NSString stringWithFormat:@"当前主题：%@", NESThemeNames()[cur]]
-                                        night:(_dialogNight ? 1.0 : 0.0)
-                                      options:NESThemeNames()
-                                     selected:cur
-                                     onSelect:^(NSInteger index) {
-        [[NSUserDefaults standardUserDefaults] setInteger:index forKey:kNESThemeStyleDefaultsKey];
-        [[NSUserDefaults standardUserDefaults] synchronize];
-        [[NSNotificationCenter defaultCenter] postNotificationName:kNESThemeStyleDidChangeNotification object:nil];
-        NESHapticImpact(UIImpactFeedbackStyleLight);
-    }];
+    // v1.6.8：不再弹纵向列表，滚动设置页到主题横向卡片栏
+    [self refreshChoiceSelection];
+    [self scrollRectToVisible:CGRectInset(_themeRailTitle.frame, 0.0, -8.0) animated:YES];
 }
 
 - (void)presentAutoSavePanel {
@@ -5103,28 +5327,9 @@ static NSString *sNESLANPanelStatusOverride = nil;
 }
 
 - (void)presentSkinPicker {
-    // 批次58：系统 ActionSheet 换成同款自绘磨砂玻璃列表面板——四款皮肤 + 当前款打勾 + 取消
-    __weak typeof(self) weakSelf = self;
-    NSArray<NSString *> *keys = [PadSkin allKeys];
-    NSString *current = [PadSkin currentKey];
-
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    NSInteger selected = 0;
-    for (NSInteger i = 0; i < (NSInteger)keys.count; i++) {
-        [names addObject:[PadSkin displayNameForKey:keys[i]]];
-        if ([keys[i] isEqualToString:current]) selected = i;
-    }
-
-    [NESGlassConfirmView presentOptionsInView:[self panelHostView]
-                                        title:@"按键皮肤"
-                                         note:@"选择手柄按键外观"
-                                        night:(_dialogNight ? 1.0 : 0.0)
-                                      options:names
-                                     selected:selected
-                                     onSelect:^(NSInteger index) {
-        if (index < 0 || index >= (NSInteger)keys.count) return;
-        [weakSelf applySkinKey:keys[(NSUInteger)index]];
-    }];
+    // v1.6.8：不再弹纵向列表，滚动设置页到皮肤横向卡片栏（八套全部可达可选）
+    [self refreshChoiceSelection];
+    [self scrollRectToVisible:CGRectInset(_skinRailTitle.frame, 0.0, -8.0) animated:YES];
 }
 
 - (void)applySkinKey:(NSString *)key {
@@ -5171,9 +5376,28 @@ static NSString *sNESLANPanelStatusOverride = nil;
     }
 
     NSInteger rows = (NSInteger)((all.count + (NSUInteger)cols - 1) / (NSUInteger)cols);
-    CGFloat needed = kSettingsTilePadY * 2.0 + rows * kSettingsTileHeight
-                   + MAX(rows - 1, 0) * kSettingsTileGapY;
-    if (needed < H) needed = H;
+    CGFloat tilesBottom = kSettingsTilePadY + rows * kSettingsTileHeight
+                        + MAX(rows - 1, 0) * kSettingsTileGapY;
+    // v1.6.8：主题/皮肤横向卡片栏排在图块网格下方，设置页整体纵向滚动
+    const CGFloat railTitleH = 22.0, railH = 118.0, cardW = 132.0, cardGap = 12.0;
+    CGFloat y = tilesBottom + 18.0;
+    _themeRailTitle.frame = CGRectMake(leftEdge + 2.0, y, contentW - 4.0, railTitleH);
+    y += railTitleH + 6.0;
+    _themeRail.frame = CGRectMake(leftEdge, y, contentW, railH);
+    for (NSUInteger i = 0; i < _themeCards.count; i++) {
+        _themeCards[i].frame = CGRectMake(i * (cardW + cardGap), 3.0, cardW, railH - 6.0);
+    }
+    _themeRail.contentSize = CGSizeMake(MAX(contentW, _themeCards.count * (cardW + cardGap) - cardGap), railH);
+    y += railH + 18.0;
+    _skinRailTitle.frame = CGRectMake(leftEdge + 2.0, y, contentW - 4.0, railTitleH);
+    y += railTitleH + 6.0;
+    _skinRail.frame = CGRectMake(leftEdge, y, contentW, railH);
+    for (NSUInteger i = 0; i < _skinCards.count; i++) {
+        _skinCards[i].frame = CGRectMake(i * (cardW + cardGap), 3.0, cardW, railH - 6.0);
+    }
+    _skinRail.contentSize = CGSizeMake(MAX(contentW, _skinCards.count * (cardW + cardGap) - cardGap), railH);
+    y += railH + 20.0;
+    CGFloat needed = MAX(y, H);
 
     CGSize target = CGSizeMake(W, needed);
     if (!CGSizeEqualToSize(self.contentSize, target)) {
@@ -5193,6 +5417,11 @@ static NSString *sNESLANPanelStatusOverride = nil;
             [(NESSettingsTileView *)tile applyThemeNight:night];
         }
     }
+    _themeRailTitle.textColor = MenuThemeInk(night);
+    _skinRailTitle.textColor = MenuThemeInk(night);
+    for (NESSettingsChoiceCard *card in _themeCards) [card applyThemeNight:night];
+    for (NESSettingsChoiceCard *card in _skinCards) [card applyThemeNight:night];
+    [self refreshChoiceSelection];
 }
 
 - (void)setDialogThemeNight:(BOOL)night {
@@ -6783,6 +7012,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 @property (nonatomic, strong) MenuLampControl *lampControl;  // 灯 = 开关，无额外按钮
 @property (nonatomic, strong) UIView *sunOverlayView;        // 日间阳光斜洒（主题 1-4）
 @property (nonatomic, strong) UIView *lampGlowOverlayView;   // 夜间灯光扇形散光（主题 1-4）
+@property (nonatomic, strong) UIImageView *lampDayImageView;    // v1.6.8 独立高清灯层（日间态）
+@property (nonatomic, strong) UIImageView *lampNightImageView;  // v1.6.8 独立高清灯层（夜间态，交叉淡入）
 @property (nonatomic, strong) UIView *themeFxView;           // 主题动效层（扫光/呼吸/脉冲）
 @property (nonatomic, assign) CGFloat themeNight;            // 0 日间 … 1 夜间（过渡中取中间值）
 @property (nonatomic, assign) BOOL themeIsNight;             // 目标状态（用户意图）
@@ -6851,6 +7082,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 // 批次三：日夜主题
 - (void)setupThemeSystem;
 - (void)applyThemeStyle;
+- (void)rebuildThemeGradingForIndex:(NSInteger)idx;
 - (void)handleThemeStyleChanged:(NSNotification *)note;
 - (void)layoutThemeLayers;
 - (CGRect)lampRectInView;
@@ -7118,6 +7350,20 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _themeFxView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view insertSubview:_themeFxView aboveSubview:_lampGlowOverlayView];
 
+    // v1.6.8 独立高清灯层：压在光效之上、内容之下由 layoutThemeLayers 提到卡片之上，
+    // 保证完整露出不被卡带遮挡；点按仍走透明 lampControl。
+    for (int i = 0; i < 2; i++) {
+        UIImageView *lampView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        lampView.userInteractionEnabled = NO;
+        lampView.contentMode = UIViewContentModeScaleAspectFit;
+        lampView.layer.shadowColor = [UIColor blackColor].CGColor;
+        lampView.layer.shadowOpacity = 0.35;
+        lampView.layer.shadowRadius = 6.0;
+        lampView.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+        [self.view insertSubview:lampView aboveSubview:_themeFxView];
+        if (i == 0) _lampDayImageView = lampView; else _lampNightImageView = lampView;
+    }
+
 }
 
 /// 主题专用底图读取：先查 asset catalog，再查 bundle 根目录（png / jpg 双口径，
@@ -7261,7 +7507,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 }
 
 - (void)refreshSubtitleText {
-    // v1.6.2：常态下这行小字由「NES 经典合集」艺术字接管，副标题留空；
+    // v1.6.8：常态下这行小字由「NES 经典合集」艺术字接管，副标题留空；
     // 只有搜索态才让副标题回来显示命中数，两者共用同一行位置，绝不重叠。
     if (_searching) {
         // S5：搜索态不再显示「输入关键词开始搜索」这类引导小字，
@@ -7288,17 +7534,17 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _logoCountLabel.hidden = !showArtTitle;
 }
 
-#pragma mark - v1.6.2 顶栏双手柄 logo + 「NES 经典合集」艺术字
+#pragma mark - v1.6.8 顶栏双手柄 logo + 「NES 经典合集」艺术字
 
 // 单枚 52×24pt、厚 10pt、两枚间隔 9pt：底图已按 52 / 104 / 156 三档出好（1x / @2x / @3x）
-static const CGFloat kLogoPadWidth        = 58.0;
-static const CGFloat kLogoPadHeight       = 27.0;
-static const CGFloat kLogoPadDepth        = 11.0;
-static const CGFloat kLogoPadGap          = 10.0;
+static const CGFloat kLogoPadWidth = 40.0;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
+static const CGFloat kLogoPadHeight = 19.6;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
+static const CGFloat kLogoPadDepth = 8.0;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
+static const CGFloat kLogoPadGap = 7.0;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
 // 艺术字原图 113×18pt，正好和两枚手柄加起来同宽，天然左右对齐
-static const CGFloat kLogoTitleWidth      = 126.0;
-static const CGFloat kLogoTitleHeight     = 20.0;
-static const CGFloat kLogoTitleGap        = 1.0;
+static const CGFloat kLogoTitleWidth = 108.0;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
+static const CGFloat kLogoTitleHeight = 25.6;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
+static const CGFloat kLogoTitleGap = 1.0;  // v1.6.8 logo 缩到左上角小块，艺术字≤屏宽1/4
 // 手柄一圈 4 秒、匀速；艺术字 8 帧 2.4 秒一循环
 static const CFTimeInterval kLogoFlipPeriod  = 4.0;
 static const CFTimeInterval kLogoTitlePeriod = 2.4;
@@ -7498,10 +7744,13 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 - (void)layoutHeaderLogoWithMaxWidth:(CGFloat)maxWidth {
     if (!_logoRowView) return;
 
-    CGFloat naturalW = kLogoPadWidth * 2.0 + kLogoPadGap;
+    // v1.6.8：logo 整体缩到左上角小块（手柄行+艺术字+数量胶囊总宽约164pt），右端远离顶部中央的灯
+    CGFloat naturalW = kLogoTitleWidth + 6.0 + 54.0;
     CGFloat scale = 1.0;
     if (maxWidth > 1.0 && maxWidth < naturalW) {
-        scale = MAX(0.30, maxWidth / naturalW);
+        scale = MAX(0.55, maxWidth / naturalW);
+    } else if (maxWidth > 430.0) {
+        scale = 1.15;   // iPad 略放大，艺术字仍远小于屏宽 1/4
     }
     _logoScale = scale;
 
@@ -7510,10 +7759,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     CGFloat gap = kLogoPadGap * scale;
     CGFloat depth = kLogoPadDepth * scale;
     CGFloat titleH = kLogoTitleHeight * scale;
-    // 艺术字向右伸展靠近灯架左边缘（maxWidth 已避让搜索胶囊），右侧给数量胶囊留位
-    CGFloat countW = 62.0 * scale;
-    CGFloat titleW = MAX(kLogoTitleWidth * scale,
-                         MIN(215.0 * scale, (maxWidth > 1.0 ? maxWidth : 215.0) - countW - 6.0));
+    // v1.6.8：艺术字定宽不再向右伸展（108pt ≤ 屏宽 1/4），右侧数量胶囊，整体远离灯
+    CGFloat countW = 54.0 * scale;
+    CGFloat titleW = kLogoTitleWidth * scale;
     CGFloat rowW = padW * 2.0 + gap;
 
     // 两行合起来在 48pt 顶栏里垂直居中：手柄在上，艺术字在下
@@ -9233,10 +9481,31 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     if (day) _backgroundView2.image = day;
     UIImage *nightImg = [self loadThemeImageNamed:NESThemeBackgroundName(idx, YES)];
     if (nightImg) _nightImageView.image = nightImg;
+    _lampDayImageView.image = [self loadThemeImageNamed:NESThemeLampName(idx, NO)];
+    _lampNightImageView.image = [self loadThemeImageNamed:NESThemeLampName(idx, YES)];
+    [self rebuildThemeGradingForIndex:idx];
 
     // 动效层重建
     [_themeFxView.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
-    if (idx == 0) return;
+    if (idx == 0) {
+        // 洞洞板：阳光斜射光斑缓慢漂移（日间明显，夜间由 alpha 压低）
+        CAGradientLayer *fx = [CAGradientLayer layer];
+        fx.frame = self.view.bounds;
+        fx.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+                      (id)[UIColor colorWithRed:1.0 green:0.92 blue:0.72 alpha:0.16].CGColor,
+                      (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        fx.locations = @[@0.30, @0.5, @0.70];
+        fx.startPoint = CGPointMake(0.0, 0.0);
+        fx.endPoint = CGPointMake(1.0, 0.55);
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+        CGFloat w = CGRectGetWidth(self.view.bounds);
+        a.fromValue = @(-w * 0.18); a.toValue = @(w * 0.18);
+        a.duration = 5.0; a.autoreverses = YES; a.repeatCount = HUGE_VALF;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [fx addAnimation:a forKey:@"fx"];
+        [_themeFxView.layer addSublayer:fx];
+        return;
+    }
     CAGradientLayer *fx = [CAGradientLayer layer];
     fx.frame = self.view.bounds;
     if (idx == 1) {          // 木质：暖光扇形扫动
@@ -9289,6 +9558,85 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         [fx addAnimation:a forKey:@"fx"];
     }
     [_themeFxView.layer addSublayer:fx];
+}
+
+/// v1.6.8 日夜色彩分级：同一张背景不动，日间层（sunOverlay）与夜间层（lampGlowOverlay）
+/// 各按主题配色，applyThemeNightFraction 做交叉淡入+色温渐变。不再用全屏白/黑罩。
+- (void)rebuildThemeGradingForIndex:(NSInteger)idx {
+    [_sunOverlayView.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+    [_lampGlowOverlayView.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+    CGRect b = self.view.bounds;
+    // 辅助：竖向渐变层 / 径向光晕层
+    CAGradientLayer * (^linear)(UIColor *, UIColor *, CGPoint, CGPoint) =
+        ^CAGradientLayer *(UIColor *c0, UIColor *c1, CGPoint p0, CGPoint p1) {
+        CAGradientLayer *g = [CAGradientLayer layer];
+        g.frame = b; g.colors = @[(id)c0.CGColor, (id)c1.CGColor];
+        g.startPoint = p0; g.endPoint = p1;
+        return g;
+    };
+    CAGradientLayer * (^radial)(UIColor *, CGFloat, CGPoint, CGPoint) =
+        ^CAGradientLayer *(UIColor *c, CGFloat a0, CGPoint p0, CGPoint p1) {
+        CGFloat r = 1, gg = 1, bb = 1, aa = 1;
+        [c getRed:&r green:&gg blue:&bb alpha:&aa];
+        CAGradientLayer *g = [CAGradientLayer layer];
+        g.frame = b; g.type = kCAGradientLayerRadial;
+        g.colors = @[(id)[UIColor colorWithRed:r green:gg blue:bb alpha:a0].CGColor,
+                     (id)[UIColor colorWithRed:r green:gg blue:bb alpha:a0 * 0.45].CGColor,
+                     (id)[UIColor colorWithRed:r green:gg blue:bb alpha:0.0].CGColor];
+        g.locations = @[@0.0, @0.55, @1.0];
+        g.startPoint = p0; g.endPoint = p1;
+        return g;
+    };
+    UIColor * (^rgb)(CGFloat, CGFloat, CGFloat, CGFloat) =
+        ^UIColor *(CGFloat r, CGFloat g, CGFloat bb, CGFloat a) {
+        return [UIColor colorWithRed:r green:g blue:bb alpha:a];
+    };
+    switch (idx) {
+        case 1:  // 木质柜子：日间阳光暖光 / 夜间黄铜吊灯暖黄光晕+边缘压暗
+            [_sunOverlayView.layer addSublayer:linear(rgb(1.0,0.78,0.48,0.34), rgb(1.0,0.66,0.34,0.14),
+                                                      CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            [_sunOverlayView.layer addSublayer:radial(rgb(1.0,0.86,0.62,1.0), 0.22,
+                                                      CGPointMake(0.16,0.04), CGPointMake(0.85,0.95))];
+            [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.69,0.36,1.0), 0.36,
+                                                           CGPointMake(0.5,0.10), CGPointMake(0.98,0.92))];
+            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.16,0.07,0.03,0.10), rgb(0.08,0.03,0.02,0.30),
+                                                           CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            break;
+        case 2:  // 玻璃展柜：日间白灯偏黄背景 / 夜间黄灯偏黑背景
+            [_sunOverlayView.layer addSublayer:linear(rgb(1.0,0.91,0.74,0.42), rgb(1.0,0.84,0.62,0.22),
+                                                      CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.77,0.43,1.0), 0.32,
+                                                           CGPointMake(0.5,0.06), CGPointMake(1.0,0.95))];
+            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.03,0.03,0.04,0.22), rgb(0.0,0.0,0.0,0.36),
+                                                           CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            break;
+        case 3:  // 街机游戏厅：日间绿蓝亮霓虹 / 夜间紫粉暖霓虹
+            [_sunOverlayView.layer addSublayer:linear(rgb(0.24,0.90,0.78,0.27), rgb(0.16,0.55,1.0,0.18),
+                                                      CGPointMake(0.0,0.0), CGPointMake(1.0,1.0))];
+            [_sunOverlayView.layer addSublayer:radial(rgb(0.31,1.0,0.75,1.0), 0.18,
+                                                      CGPointMake(0.5,0.12), CGPointMake(0.95,0.85))];
+            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.59,0.24,1.0,0.25), rgb(1.0,0.24,0.67,0.17),
+                                                           CGPointMake(0.0,0.0), CGPointMake(1.0,1.0))];
+            [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.35,0.78,1.0), 0.22,
+                                                           CGPointMake(0.5,0.12), CGPointMake(0.92,0.88))];
+            break;
+        case 4:  // 太空舱：日间地球/背景更亮、灯弱化 / 夜间外面变暗、舱内灯更亮
+            [_sunOverlayView.layer addSublayer:linear(rgb(0.55,0.86,1.0,0.31), rgb(0.31,0.67,1.0,0.18),
+                                                      CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            [_sunOverlayView.layer addSublayer:radial(rgb(0.75,0.94,1.0,1.0), 0.20,
+                                                      CGPointMake(0.72,0.55), CGPointMake(1.15,1.05))];
+            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.02,0.04,0.13,0.30), rgb(0.01,0.02,0.07,0.44),
+                                                           CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            [_lampGlowOverlayView.layer addSublayer:radial(rgb(0.35,0.82,1.0,1.0), 0.32,
+                                                           CGPointMake(0.5,0.08), CGPointMake(0.90,0.80))];
+            break;
+        default:  // 洞洞板：日间阳光斜射光斑 / 夜间双管灯扇形散光（底图本身已有日夜两张，只补光效）
+            [_sunOverlayView.layer addSublayer:radial(rgb(1.0,0.84,0.59,1.0), 0.20,
+                                                      CGPointMake(0.22,0.08), CGPointMake(0.85,0.95))];
+            [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.75,0.43,1.0), 0.22,
+                                                           CGPointMake(0.5,0.05), CGPointMake(0.95,0.90))];
+            break;
+    }
 }
 
 /// 装主题：夜间底图 + 两层遮罩 + 灯命中区，最后把持久化的状态直接落到终态。
@@ -9387,6 +9735,10 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         _portraitDimmerView.hidden = YES;
     }
 
+    // v1.6.8 独立灯层摆位：顶部中央完整露出，压在卡片之上不被遮挡（门动画时不抢层级）
+    CGRect lampDisplay = [self rawLampRectInBounds:bounds];
+    _lampDayImageView.frame = lampDisplay;
+    _lampNightImageView.frame = lampDisplay;
     CGRect lampRect = [self lampRectInView];
     if (CGRectIsEmpty(lampRect)) {
         _lampControl.hidden = YES;
@@ -9397,6 +9749,8 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     // 灯必须留在最上层：顶栏、卡片区、标签栏都是透明容器，压在灯上面会把点击吃掉。
     // 但门在播时绝不能提到门上，否则双扇门会被从里面戳穿。
     if (!_doorHost) {
+        [self.view bringSubviewToFront:_lampDayImageView];
+        [self.view bringSubviewToFront:_lampNightImageView];
         [self.view bringSubviewToFront:_lampControl];
     }
 }
@@ -9438,7 +9792,8 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                            offsetY:(CGFloat *)outOffsetY {
     CGFloat W = CGRectGetWidth(bounds);
     CGFloat H = CGRectGetHeight(bounds);
-    const CGFloat kImageAspect = 3840.0 / 1600.0;
+    // v1.6.8：按各主题底图真实宽高比（旧 2.4 误算把灯裁出屏外、画面发糊）
+    const CGFloat kImageAspect = NESThemeBackgroundAspect(NESCurrentThemeIndex());
     if (W <= 0.0 || H <= 0.0) {
         *outShownW = 0.0; *outShownH = 0.0; *outOffsetX = 0.0; *outOffsetY = 0.0;
         return;
@@ -9449,13 +9804,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     CGFloat offsetX = (shownW - W) * 0.5;
     CGFloat offsetY = (shownH - H) * 0.5;
 
-    if (H > W) {   // 竖屏画布
-        CGFloat lampSpan = MAX(kLampNormX1 - kLampNormX0, 0.01);
-        CGFloat fitW = (W * kLampFitMarginRatio) / lampSpan;
-        shownW = MIN(shownW, MAX(W, fitW));   // 只缩不放
+    if (H > W) {   // 竖屏画布：底图按屏宽铺满、顶对齐，灯由独立灯层完整呈现
+        shownW = W;
         shownH = shownW / kImageAspect;
-        offsetX = MAX((shownW - W) * 0.5, 0.0);
-        offsetY = 0.0;                        // 顶对齐：灯罩上沿不越过屏幕上沿
+        offsetX = 0.0;
+        offsetY = 0.0;
     }
 
     *outShownW = shownW; *outShownH = shownH;
@@ -9465,29 +9818,21 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 /// 灯架在底图上是固定位置，这里把归一化框换算成屏幕坐标（纯换算，不含任何避让）。
 /// 底图 3072×1280（2.4:1），映射规则见 themeImageMappingForBounds:。
 - (CGRect)rawLampRectInBounds:(CGRect)bounds {
+    // v1.6.8：灯是独立高清素材层，显示矩形直接按屏宽比例算（顶部中央、完整露出），
+    // 不再从背景图归一化坐标换算（旧换算把灯裁出屏外）。搜索避让/内容顶都以此为准。
     CGFloat W = CGRectGetWidth(bounds);
     CGFloat H = CGRectGetHeight(bounds);
     if (W <= 0.0 || H <= 0.0) return CGRectZero;
-
-    CGFloat shownW = 0.0, shownH = 0.0, offsetX = 0.0, offsetY = 0.0;
-    [self themeImageMappingForBounds:bounds
-                              shownW:&shownW shownH:&shownH
-                             offsetX:&offsetX offsetY:&offsetY];
-    if (shownW <= 0.0 || shownH <= 0.0) return CGRectZero;
-
-    CGFloat nx0 = kLampNormX0, nx1 = kLampNormX1, ny0 = kLampNormY0, ny1 = kLampNormY1;
-    switch (NESCurrentThemeIndex()) {
-        case 1: nx0 = 0.40; nx1 = 0.60; ny0 = 0.01; ny1 = 0.17; break;  // 黄铜吊灯
-        case 2: nx0 = 0.28; nx1 = 0.72; ny0 = 0.005; ny1 = 0.09; break; // 轨道射灯
-        case 3: nx0 = 0.41; nx1 = 0.59; ny0 = 0.01; ny1 = 0.19; break;  // 霓虹圆灯
-        case 4: nx0 = 0.37; nx1 = 0.63; ny0 = 0.01; ny1 = 0.17; break;  // 环形吊灯
-        default: break;
-    }
-    CGFloat x0 = nx0 * shownW - offsetX;
-    CGFloat x1 = nx1 * shownW - offsetX;
-    CGFloat y0 = ny0 * shownH - offsetY;
-    CGFloat y1 = ny1 * shownH - offsetY;
-    return CGRectMake(x0, y0, x1 - x0, y1 - y0);
+    NSInteger idx = NESCurrentThemeIndex();
+    UIImage *lamp = _lampDayImageView.image ?: _lampNightImageView.image;
+    CGFloat aspect = (lamp && lamp.size.height > 1.0) ? lamp.size.width / lamp.size.height : 3.0;
+    CGFloat w = W * NESThemeLampWidthFraction(idx);
+    if (H > W) w = MIN(W * 0.88, w * 1.9);          // 竖屏放大一点，仍完整露出
+    w = MIN(w, W * 0.88);
+    CGFloat h = w / MAX(aspect, 0.2);
+    CGFloat maxH = H * 0.20;                         // 高度封顶，不挤卡带两排
+    if (h > maxH) { h = maxH; w = h * aspect; }
+    return CGRectMake((W - w) * 0.5, 3.0, w, h);
 }
 
 - (CGRect)lampRectInView {
@@ -9736,8 +10081,19 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _nightImageView.alpha = night;
     // 五套主题：洞洞板靠日夜两图叠化；其余同图靠阳光淡出 + 灯光淡入
     BOOL peg = (NESCurrentThemeIndex() == 0);
-    _sunOverlayView.alpha = peg ? 0.0 : (1.0 - night) * 0.85;
-    _lampGlowOverlayView.alpha = peg ? 0.0 : night;
+    // v1.6.8：五套主题统一局部光效交叉淡入（洞洞板也补阳光/散光），色温随 night 平滑渐变
+    CGFloat smoothNight = MenuSmooth01(night);
+    _sunOverlayView.alpha = 1.0 - smoothNight;
+    _lampGlowOverlayView.alpha = smoothNight;
+    _themeFxView.alpha = peg ? (0.35 + 0.65 * (1.0 - smoothNight)) : (0.35 + 0.65 * smoothNight);
+    // 独立灯层：洞洞板日灭/夜亮两张图交叉淡入；其余主题日间弱化、夜间提亮
+    if (peg) {
+        _lampDayImageView.alpha = 1.0 - smoothNight;
+        _lampNightImageView.alpha = smoothNight;
+    } else {
+        _lampDayImageView.alpha = 0.82 + 0.18 * smoothNight;
+        _lampNightImageView.alpha = 0.0;
+    }
     _themeFxView.alpha = peg ? 0.0 : (0.35 + 0.65 * night);
     // 批次三十三：垫底色随夜间进度渐变，竖屏空隙与底图同色系
     _themeBackdropView.backgroundColor = MenuLerpColor([UIColor colorWithRed:0.949 green:0.937 blue:0.933 alpha:1.0],
