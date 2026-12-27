@@ -4339,6 +4339,10 @@ static __weak NESSettingsGlassPanel *sSettingsGlassPanel = nil;
 @end
 
 static __weak NESLANPanelView *sNESLANPanel = nil;
+// 批次五十六：菜单层暂存的联机状态提示（游戏缺失 / 回大厅等待等）。
+// 协议层 statusText 未必覆盖这些菜单语义，面板 refresh 时优先显示它；
+// 下一次成功启动游戏或房间解散时清除，避免旧提示一直挂在面板上。
+static NSString *sNESLANPanelStatusOverride = nil;
 
 @implementation NESLANPanelView {
     UIView *_scrim;
@@ -4439,7 +4443,8 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
     _statusLabel.textAlignment = NSTextAlignmentCenter;
     _statusLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
     _statusLabel.textColor = [self accentColor];
-    _statusLabel.numberOfLines = 2;
+    // 批次五十六：状态区改为多行（状态 + 身份/当前游戏 + 版本提示），不再截断成两行
+    _statusLabel.numberOfLines = 0;
     [_stack addArrangedSubview:_statusLabel];
 
     UIButton *host = [self buttonWithTitle:@"创建房间" primary:YES];
@@ -4474,23 +4479,59 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
 }
 
 - (void)createRoom {
+    // 批次五十六：开新房间先清上一局的暂存提示
+    sNESLANPanelStatusOverride = nil;
     [[NESLANSession sharedSession] startHostingWithGameIdentifier:@"" title:@"红白机合集"];
     [self refresh];
 }
 
 - (void)searchRooms {
+    sNESLANPanelStatusOverride = nil;
     [[NESLANSession sharedSession] startBrowsing];
     [self refresh];
 }
 
 - (void)disconnect {
+    sNESLANPanelStatusOverride = nil;
     [[NESLANSession sharedSession] stop];
     [self refresh];
 }
 
 - (void)refresh {
     NESLANSession *session = [NESLANSession sharedSession];
-    _statusLabel.text = session.statusText;
+    // 批次五十六：状态区增强。第一行是协议层 statusText（菜单层有暂存提示时优先），
+    // 已连接时第二行显示身份（房主 / 玩家2）与当前游戏或等待语义，
+    // 对方协议版本过旧（>0 且 <3，0 表示尚未握手拿到版本）时再加一行更新提示。
+    NSMutableArray<NSString *> *statusLines = [NSMutableArray array];
+    // 暂存提示只在仍连接时优先显示；已断开就让协议层 statusText 说话，不挂旧提示
+    BOOL showOverride = sNESLANPanelStatusOverride.length > 0 && session.isConnected;
+    NSString *statusText = showOverride ? sNESLANPanelStatusOverride : session.statusText;
+    if (statusText.length > 0) [statusLines addObject:statusText];
+    if (session.isConnected) {
+        NSString *roleText = nil;
+        if (session.role == NESLANRoleHost) {
+            roleText = @"房主";
+        } else if (session.role == NESLANRoleGuest) {
+            roleText = @"玩家2";
+        }
+        if (roleText.length > 0) {
+            NSMutableString *roleLine = [NSMutableString stringWithFormat:@"身份：%@", roleText];
+            if (session.currentGameIdentifier.length > 0 &&
+                session.currentGameTitle.length > 0) {
+                [roleLine appendFormat:@" · 当前游戏：%@", session.currentGameTitle];
+            } else if (!showOverride) {
+                // 还没选定游戏：房主提示选游戏，玩家2提示等房主（有暂存提示时不重复说）
+                [roleLine appendString:(session.role == NESLANRoleHost
+                                            ? @" · 请选择游戏" : @" · 等待房主选游戏")];
+            }
+            [statusLines addObject:roleLine];
+        }
+        NSInteger peerVersion = session.peerProtocolVersion;
+        if (peerVersion > 0 && peerVersion < 3) {
+            [statusLines addObject:@"对方版本过旧，请更新到相同版本后联机"];
+        }
+    }
+    _statusLabel.text = [statusLines componentsJoinedByString:@"\n"];
     while (_roomsStack.arrangedSubviews.count > 0) {
         UIView *view = _roomsStack.arrangedSubviews.lastObject;
         [_roomsStack removeArrangedSubview:view];
@@ -4514,6 +4555,8 @@ static __weak NESLANPanelView *sNESLANPanel = nil;
 }
 
 - (void)joinRoom:(UIButton *)sender {
+    // 批次五十六：加入新房间先清上一局的暂存提示
+    sNESLANPanelStatusOverride = nil;
     for (NESLANRoom *room in [NESLANSession sharedSession].rooms) {
         if ([room.identifier isEqualToString:sender.accessibilityIdentifier]) {
             [[NESLANSession sharedSession] joinRoom:room gameIdentifier:@"" title:@"红白机合集"];
@@ -6506,6 +6549,16 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (NSDictionary *)favoriteItemForIdentifier:(NSString *)identifier;
 - (void)launchGameAtIndex:(NSUInteger)gameIndex pendingStatePath:(NSString *)statePath;
 - (void)handleRemoteGameWithIdentifier:(NSString *)identifier;
+// 批次五十六：联机控制事件（回大厅 / 房间解散 / 对方缺游戏）与安全弹窗
+- (void)handleLANControlEvent:(NSNotification *)note;
+- (void)dismissPresentedPlayerForLANWithCompletion:(void (^)(void))completion;
+- (void)showLANAlertWithTitle:(NSString *)title
+                      message:(NSString *)message
+    afterDismissingPresented:(BOOL)dismissFirst;
+- (void)showLANAlertWithTitle:(NSString *)title
+                      message:(NSString *)message
+    afterDismissingPresented:(BOOL)dismissFirst
+                      attempt:(NSUInteger)attempt;
 
 // 批次三十六：长按菜单的置顶 / 删除
 - (void)handlePinToggleForIdentifier:(NSString *)identifier title:(NSString *)title sourceCell:(GameCell *)sourceCell;
@@ -6687,6 +6740,12 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         (void)title;
         [weakSelf handleRemoteGameWithIdentifier:identifier];
     };
+    // 批次五十六：联机控制事件统一走通知（back_to_lobby / room_closed / game_missing 等），
+    // 菜单层负责回菜单、弹窗与房间面板刷新；dealloc 时注销。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleLANControlEvent:)
+                                                 name:NESLANControlEventNotification
+                                               object:nil];
 
     // 批次二十九：菜单音效预加载。冷启动就把 AVAudioSession 与 AVAudioPlayer 实例建好，
     // 避免第一次点灯/收藏时才开始解码，出现「点了没声」或明显延迟
@@ -6721,6 +6780,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 }
 
 - (void)dealloc {
+    // 批次五十六：注销联机控制事件观察者（下一行全量注销兜底其余观察者）
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                    name:NESLANControlEventNotification
+                                                  object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_frameLink invalidate];
     _frameLink = nil;
@@ -8437,6 +8500,12 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     vc.romTitle = [rawTitle isKindOfClass:[NSString class]] ? (NSString *)rawTitle : nil;
     vc.delegate = self;
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    // 批次五十六：新一局已经成功启动，上一局的联机暂存提示（缺游戏 / 等房主选游戏）
+    // 就此失效，清掉并刷新面板，免得回菜单后还挂着旧状态。
+    if (sNESLANPanelStatusOverride.length > 0) {
+        sNESLANPanelStatusOverride = nil;
+        [sNESLANPanel refresh];
+    }
     // 批次三十八：进入播放器之后补一条「启动游戏」，带上来源页面
     NSString *launchTitle = vc.romTitle;
     NSString *launchIdentifier = ident;
@@ -8451,9 +8520,26 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
 - (void)handleRemoteGameWithIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return;
+    // 批次五十六：下面要弹窗 / dismiss 播放器，一律切主线程再处理
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleRemoteGameWithIdentifier:identifier];
+        });
+        return;
+    }
     NSNumber *index = _gameIndexById[identifier];
     if (!index) {
+        // 批次五十六：本机没有房主选的游戏时不再只打日志——先回告协议层
+        // （房主那边会收到 game_missing），再把暂存提示写进房间面板并弹窗说明。
+        // 当时可能还停在上一局的播放器里，弹窗走安全呈现：先 dismiss 播放器回菜单再弹。
         NSLog(@"[双人] 本机游戏库没有玩家1选择的游戏: %@", identifier);
+        [[NESLANSession sharedSession] reportGameMissing:identifier];
+        sNESLANPanelStatusOverride = @"本机游戏库没有房主选择的游戏，请更新到相同版本";
+        [sNESLANPanel refresh];
+        [self showLANAlertWithTitle:@"游戏缺失"
+                            message:@"本机游戏库没有房主选择的游戏，请更新到相同版本"
+          afterDismissingPresented:YES];
         return;
     }
 
@@ -8476,6 +8562,173 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         return;
     }
     launch();
+}
+
+#pragma mark - 批次五十六：联机控制事件与安全弹窗
+
+/// 批次五十六：播放器在场时先 dismiss 回菜单再回调；不在场直接回调。
+/// 播放器层收到同一事件时也会自行 dismiss，这里用 presentedViewController +
+/// isBeingDismissed 判断防重复 dismiss：正在退场就等它退完，不再发第二次。
+- (void)dismissPresentedPlayerForLANWithCompletion:(void (^)(void))completion {
+    UIViewController *presented = self.presentedViewController;
+    if (![presented isKindOfClass:[PlayViewController class]]) {
+        if (completion) completion();
+        return;
+    }
+    if (presented.isBeingDismissed) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf dismissPresentedPlayerForLANWithCompletion:completion];
+        });
+        return;
+    }
+    [presented dismissViewControllerAnimated:NO completion:^{
+        // 与 playViewControllerDidRequestExit 回菜单时一致：刷新游戏库与收藏页
+        [self.collectionView reloadData];
+        [self refreshFavoritesPageAnimated:NO];
+        if (completion) completion();
+    }];
+}
+
+/// 批次五十六：联机提示弹窗的安全呈现入口。dismissFirst 时先退播放器回菜单再弹；
+/// 已有其他弹窗在场、呈现者正在进退场或还没上屏时延后重试（有上限），
+/// 避免 present 失败被系统吞掉；同文案弹窗已在场时直接跳过，防事件重发叠弹窗。
+- (void)showLANAlertWithTitle:(NSString *)title
+                      message:(NSString *)message
+    afterDismissingPresented:(BOOL)dismissFirst {
+    [self showLANAlertWithTitle:title
+                        message:message
+      afterDismissingPresented:dismissFirst
+                        attempt:0];
+}
+
+- (void)showLANAlertWithTitle:(NSString *)title
+                      message:(NSString *)message
+    afterDismissingPresented:(BOOL)dismissFirst
+                      attempt:(NSUInteger)attempt {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf showLANAlertWithTitle:title
+                                    message:message
+                  afterDismissingPresented:dismissFirst
+                                    attempt:attempt];
+        });
+        return;
+    }
+    if (dismissFirst) {
+        __weak typeof(self) weakSelf = self;
+        [self dismissPresentedPlayerForLANWithCompletion:^{
+            [weakSelf showLANAlertWithTitle:title
+                                    message:message
+                  afterDismissingPresented:NO
+                                    attempt:attempt];
+        }];
+        return;
+    }
+    // 沿 presented 链走到最顶层再弹，避免在已呈现了别的控制器的层上 present 失败
+    UIViewController *presenter = self;
+    while (presenter.presentedViewController) {
+        presenter = presenter.presentedViewController;
+    }
+    if ([presenter isKindOfClass:[UIAlertController class]]) {
+        UIAlertController *showing = (UIAlertController *)presenter;
+        if ([showing.title isEqualToString:title] &&
+            [showing.message isEqualToString:message]) {
+            return;
+        }
+        if (attempt >= 20) {
+            NSLog(@"[双人] 弹窗等待超时，放弃呈现: %@", title);
+            return;
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf showLANAlertWithTitle:title
+                                    message:message
+                  afterDismissingPresented:NO
+                                    attempt:attempt + 1];
+        });
+        return;
+    }
+    if (presenter.isBeingDismissed || presenter.isBeingPresented ||
+        presenter.view.window == nil) {
+        if (attempt >= 20) {
+            NSLog(@"[双人] 弹窗等待超时，放弃呈现: %@", title);
+            return;
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf showLANAlertWithTitle:title
+                                    message:message
+                  afterDismissingPresented:NO
+                                    attempt:attempt + 1];
+        });
+        return;
+    }
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:title
+                                            message:message
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好"
+                                              style:UIAlertActionStyleDefault
+                                            handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+/// 批次五十六：协议层控制事件（userInfo: event / payload）。
+/// 菜单层只处理回大厅、房间解散、对方缺游戏三类；pause_state / background /
+/// foreground 等局内事件由播放器层处理，这里只顺带刷新房间面板状态。
+- (void)handleLANControlEvent:(NSNotification *)note {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleLANControlEvent:note];
+        });
+        return;
+    }
+    id rawEvent = note.userInfo[@"event"];
+    NSString *event = [rawEvent isKindOfClass:[NSString class]] ? (NSString *)rawEvent : nil;
+    if (event.length == 0) return;
+    id rawPayload = note.userInfo[@"payload"];
+    NSDictionary *payload = [rawPayload isKindOfClass:[NSDictionary class]]
+        ? (NSDictionary *)rawPayload : nil;
+
+    if ([event isEqualToString:@"back_to_lobby"]) {
+        // 回房间大厅：播放器在场先退回菜单（播放器层也会处理，防重复见助手注释），
+        // 面板状态明确显示等待语义，不再停在上一局的旧状态上。
+        BOOL isHost = [NESLANSession sharedSession].role == NESLANRoleHost;
+        sNESLANPanelStatusOverride = isHost ? @"已返回房间大厅，请选择游戏"
+                                            : @"等待房主选游戏";
+        [self dismissPresentedPlayerForLANWithCompletion:^{
+            [sNESLANPanel refresh];
+        }];
+        [sNESLANPanel refresh];
+    } else if ([event isEqualToString:@"room_closed"]) {
+        // 房主解散房间：退播放器、清暂存提示、弹窗说明，再刷新面板
+        sNESLANPanelStatusOverride = nil;
+        [sNESLANPanel refresh];
+        [self showLANAlertWithTitle:@"房间已解散"
+                            message:@"房主已解散房间"
+          afterDismissingPresented:YES];
+    } else if ([event isEqualToString:@"game_missing"]) {
+        // 房主侧：玩家2 没有这款游戏。退回菜单方便换一款，弹窗 + 面板暂存提示
+        // 双写，避免无限等 ready 又没有任何界面说明。
+        id rawIdentifier = payload[@"identifier"];
+        NSString *identifier = [rawIdentifier isKindOfClass:[NSString class]]
+            ? (NSString *)rawIdentifier : nil;
+        NSLog(@"[双人] 玩家2的游戏库没有这款游戏: %@", identifier ?: @"(未知)");
+        sNESLANPanelStatusOverride = @"玩家2的游戏库没有这款游戏，请换一款或让对方更新版本";
+        [sNESLANPanel refresh];
+        [self showLANAlertWithTitle:@"游戏缺失"
+                            message:@"玩家2的游戏库没有这款游戏，请换一款或让对方更新版本"
+          afterDismissingPresented:YES];
+    } else {
+        // pause_state / background / foreground 等：播放器层处理，菜单层只刷新面板
+        [sNESLANPanel refresh];
+    }
 }
 
 #pragma mark - PlayViewControllerDelegate

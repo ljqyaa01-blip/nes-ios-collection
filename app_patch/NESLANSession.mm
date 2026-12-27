@@ -23,6 +23,18 @@ static const uint64_t kNESLANAckWindowFrames = 24;
 static const NSUInteger kNESLANGuestInputHistory = 24;
 static const NSUInteger kNESLANHostTickHistory = 32;
 
+// 批次五十六：控制事件通知与协议版本。握手 protocol 字符串保持 nes-pad-udp-v1/v2 不变，
+// 新功能靠消息里的 proto 字段区分；proto<3 的旧版保持帧同步兼容、控制事件不可用。
+NSNotificationName const NESLANControlEventNotification = @"NESLANControlEventNotification";
+static const NSInteger kNESLANProtocolVersion = 3;
+static const NSTimeInterval kNESLANControlResendInterval = 0.5;
+static const NSUInteger kNESLANControlDedupLimit = 256;
+static const NSUInteger kNESLANControlSinglePacketLimit = 60000;
+static const NSUInteger kNESLANControlChunkRawSize = 32768;
+static const NSUInteger kNESLANControlMaxChunks = 512;
+static const NSUInteger kNESLANControlChunkAssemblyLimit = 8;
+static const NSTimeInterval kNESLANHealThrottleInterval = 1.0;
+
 static NSString *NESLANAddressString(const struct sockaddr_storage *address) {
     if (!address || address->ss_family != AF_INET) return @"";
     const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)address;
@@ -169,6 +181,22 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     BOOL _hasSeenIncompatibleRoom;
     NSTimeInterval _lastPeerActivity;
     NSUInteger _connectionGeneration;
+    // 批次五十六：控制消息确认制/去重/分片重组与自愈节流状态。
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *_pendingControlMessages;
+    NSMutableOrderedSet<NSString *> *_receivedControlIDs;
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *_controlChunkAssemblies;
+    NSMutableArray<NSString *> *_controlChunkAssemblyOrder;
+    BOOL _controlResendScheduled;
+    BOOL _beginningSynchronization;
+    BOOL _inLobby;
+    BOOL _stopRequested;
+    NSInteger _peerProtocolVersion;
+    NSString *_lobbyRoundIdentifier;
+    NSString *_gameRetryRound;
+    NSString *_readyRetryRound;
+    NSString *_gameRetrySuppressedRound;
+    NSTimeInterval _lastSyncRequestTime;
+    NSTimeInterval _lastGameResendTime;
 }
 
 + (instancetype)sharedSession {
@@ -191,6 +219,10 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     _hostFramesByNumber = [NSMutableDictionary dictionary];
     _guestInputHistory = [NSMutableArray array];
     _hostTickHistory = [NSMutableArray array];
+    _pendingControlMessages = [NSMutableDictionary dictionary];
+    _receivedControlIDs = [NSMutableOrderedSet orderedSet];
+    _controlChunkAssemblies = [NSMutableDictionary dictionary];
+    _controlChunkAssemblyOrder = [NSMutableArray array];
     return self;
 }
 
@@ -200,6 +232,49 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
 - (void)setRemoteButtonMask:(uint32_t)mask {
     @synchronized (self) { _remoteButtonMask = mask; }
+}
+
+// 批次五十六：当前游戏直接读 _gameIdentifier/_gameTitle，configure 时更新、回大厅/stop 时清空，
+// 保证与协议层内部状态始终一致。
+- (NSString *)currentGameIdentifier {
+    @synchronized (self) { return [_gameIdentifier copy] ?: @""; }
+}
+
+- (NSString *)currentGameTitle {
+    @synchronized (self) { return [_gameTitle copy] ?: @""; }
+}
+
+- (NSInteger)peerProtocolVersion {
+    @synchronized (self) { return _peerProtocolVersion; }
+}
+
+// 批次五十六：清空待 ack 控制消息（断开连接、对方版本过旧时调用，停止无意义重发）。
+- (void)clearPendingControlMessages {
+    @synchronized (self) { [_pendingControlMessages removeAllObjects]; }
+}
+
+// 批次五十六：stop 时清空待 ack 控制消息、去重表与分片重组状态。
+- (void)clearControlState {
+    @synchronized (self) {
+        [_pendingControlMessages removeAllObjects];
+        [_receivedControlIDs removeAllObjects];
+        [_controlChunkAssemblies removeAllObjects];
+        [_controlChunkAssemblyOrder removeAllObjects];
+    }
+}
+
+// 批次五十六：记录对方协议版本。旧版消息不带 proto 字段，按 proto=2 推断；
+// 对方版本较旧时清掉待 ack 控制消息（旧版不会回 ack），状态文案在 setStatus 里追加提示。
+- (void)recordPeerProtocolVersion:(NSInteger)version {
+    if (version <= 0) version = 2;
+    BOOL changed = (version != _peerProtocolVersion);
+    _peerProtocolVersion = version;
+    if (version < kNESLANProtocolVersion) {
+        [self clearPendingControlMessages];
+        if (changed && self.connected) {
+            [self setStatus:self.statusText connected:YES role:self.role];
+        }
+    }
 }
 
 - (void)resetSynchronizationState {
@@ -249,7 +324,15 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
 - (void)setStatus:(NSString *)status connected:(BOOL)connected role:(NESLANRole)role {
     void (^update)(void) = ^{
-        self.statusText = status ?: @"未连接";
+        NSString *displayStatus = status ?: @"未连接";
+        // 批次五十六：对方 proto<3 时持续提示新功能不可用，但保持 v2 帧同步兼容不断连。
+        if (connected && self->_peerProtocolVersion > 0 &&
+            self->_peerProtocolVersion < kNESLANProtocolVersion &&
+            ![displayStatus containsString:@"对方版本较旧"]) {
+            displayStatus = [displayStatus stringByAppendingString:
+                @"（对方版本较旧，换游戏/复位等新功能不可用，请更新）"];
+        }
+        self.statusText = displayStatus;
         self.connected = connected;
         self.role = role;
         self.localPlayerIndex = (role == NESLANRoleGuest ? 1 : 0);
@@ -289,6 +372,15 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 }
 
 - (void)stop {
+    _stopRequested = YES;
+    // 批次五十六：stop 时清空待 ack 控制消息与去重表。
+    [self clearControlState];
+    _peerProtocolVersion = 0;
+    _inLobby = NO;
+    _lobbyRoundIdentifier = nil;
+    _gameRetryRound = nil;
+    _readyRetryRound = nil;
+    _gameRetrySuppressedRound = nil;
     if (_hasPeer && self.connected) {
         struct sockaddr_storage peer = _peerAddress;
         socklen_t length = _peerAddressLength;
@@ -308,6 +400,7 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     _remoteGameAwaitingOpen = NO;
     _connectionPending = NO;
     [self setStatus:@"未连接" connected:NO role:NESLANRoleNone];
+    _stopRequested = NO;
 }
 
 - (BOOL)prepareSocketOnPort:(uint16_t)port {
@@ -363,6 +456,17 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     [self sendMessage:message toAddress:&_peerAddress length:_peerAddressLength];
 }
 
+- (NSDictionary *)heartbeatMessageWithType:(NSString *)type {
+    // 批次五十六：心跳带 round/game/state/proto，供双方自愈对齐与版本判断。
+    NSString *state = self.gameSynchronized ? @"synchronized"
+        : (_gameIdentifier.length > 0 ? @"waiting" : @"lobby");
+    return @{ @"type": type,
+              @"round": _roundIdentifier ?: @"",
+              @"game": _gameIdentifier ?: @"",
+              @"state": state,
+              @"proto": @(kNESLANProtocolVersion) };
+}
+
 - (void)sendHeartbeatForGeneration:(NSUInteger)generation {
     if (generation != _connectionGeneration || !_linkActive || !_hasPeer) return;
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
@@ -373,13 +477,16 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _hasPeer = NO;
         _peerAddressLength = 0;
         _connectionGeneration += 1;
+        // 批次五十六：断开连接后停止控制消息重发。
+        [self clearPendingControlMessages];
+        _peerProtocolVersion = 0;
         NSString *status = role == NESLANRoleHost
             ? @"玩家连接超时，等待重新加入"
             : @"连接超时，请重新搜索房间";
         [self setStatus:status connected:NO role:role];
         return;
     }
-    [self sendMessage:@{ @"type": @"ping" }
+    [self sendMessage:[self heartbeatMessageWithType:@"ping"]
              toAddress:&_peerAddress length:_peerAddressLength];
     __weak NESLANSession *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -419,7 +526,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         memcpy(&storage, &address, sizeof(address));
         NSDictionary *discover = @{ @"type": @"discover",
                                     @"sync": @(kNESLANSyncVersion),
-                                    @"heartbeat": @YES };
+                                    @"heartbeat": @YES,
+                                    @"proto": @(kNESLANProtocolVersion) };
         BOOL sentControl = [self sendMessage:discover
                                     protocol:kNESLANControlProtocol
                                    toAddress:&storage length:sizeof(address)];
@@ -487,7 +595,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 - (void)sendJoinToPeer {
     NSDictionary *join = @{ @"type": @"join",
                             @"sync": @(kNESLANSyncVersion),
-                            @"heartbeat": @YES };
+                            @"heartbeat": @YES,
+                            @"proto": @(kNESLANProtocolVersion) };
     [self sendMessage:join protocol:kNESLANControlProtocol
             toAddress:&_peerAddress length:_peerAddressLength];
     [self sendMessage:join protocol:kNESLANSyncProtocol
@@ -512,6 +621,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     _hasPeer = YES;
     _gameIdentifier = [gameIdentifier copy] ?: @"";
     _gameTitle = [title copy] ?: @"NES 游戏";
+    // 批次五十六：房间信息里带了房主 proto，先记下，连接后状态文案即可提示旧版。
+    _peerProtocolVersion = [endpoint[@"proto"] integerValue];
     self.role = NESLANRoleGuest;
     _connectionPending = YES;
     NSUInteger generation = ++_joinGeneration;
@@ -534,7 +645,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     NSString *game = _gameIdentifier ?: @"";
     if (game.length == 0 || !_hasPeer) return;
     NSDictionary *message = @{ @"type": @"hello", @"game": game,
-                               @"title": _gameTitle ?: @"NES 游戏" };
+                               @"title": _gameTitle ?: @"NES 游戏",
+                               @"proto": @(kNESLANProtocolVersion) };
     struct sockaddr_storage peer = _peerAddress;
     socklen_t length = _peerAddressLength;
     dispatch_async(_ioQueue, ^{
@@ -547,27 +659,38 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _roundIdentifier.length == 0 || !_hasPeer) return;
     NSDictionary *message = @{ @"type": @"game", @"game": _gameIdentifier,
                                @"title": _gameTitle ?: @"NES 游戏",
-                               @"round": _roundIdentifier };
+                               @"round": _roundIdentifier,
+                               @"proto": @(kNESLANProtocolVersion) };
     struct sockaddr_storage peer = _peerAddress;
     socklen_t length = _peerAddressLength;
     dispatch_async(_ioQueue, ^{
         [self sendMessage:message toAddress:&peer length:length];
     });
+    // 批次五十六：game 确认制重发，直到收到对应 round 的 ready（同步成功）为止，无次数上限。
+    if (!self.gameSynchronized) [self retryCurrentGameRound:[_roundIdentifier copy]];
 }
 
-- (void)retryCurrentGameRound:(NSString *)round attempts:(NSInteger)attempts {
-    if (attempts <= 0 || self.role != NESLANRoleHost || !self.connected ||
-        ![_roundIdentifier isEqualToString:round] || self.gameSynchronized) {
-        return;
-    }
+- (void)retryCurrentGameRound:(NSString *)round {
+    if (round.length == 0 || [_gameRetryRound isEqualToString:round]) return;
+    _gameRetryRound = [round copy];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                    _ioQueue, ^{
-        if (self.role != NESLANRoleHost || !self.connected ||
-            ![self->_roundIdentifier isEqualToString:round] || self.gameSynchronized) {
-            return;
-        }
-        [self sendCurrentGameToPeer];
-        [self retryCurrentGameRound:round attempts:attempts - 1];
+        [self gameRetryTickForRound:round];
+    });
+}
+
+- (void)gameRetryTickForRound:(NSString *)round {
+    // 批次五十六：校验 round/connected/未同步；玩家2报告缺游戏的 round 不再重发。
+    if (self.role != NESLANRoleHost || !self.connected ||
+        ![_roundIdentifier isEqualToString:round] || self.gameSynchronized ||
+        _inLobby || [_gameRetrySuppressedRound isEqualToString:round]) {
+        if ([_gameRetryRound isEqualToString:round]) _gameRetryRound = nil;
+        return;
+    }
+    [self sendCurrentGameToPeer];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        [self gameRetryTickForRound:round];
     });
 }
 
@@ -575,18 +698,63 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     if (self.role != NESLANRoleGuest || _gameIdentifier.length == 0 ||
         _readyRoundIdentifier.length == 0 || !_hasPeer) return;
     NSDictionary *message = @{ @"type": @"ready", @"game": _gameIdentifier,
-                               @"round": _readyRoundIdentifier };
+                               @"round": _readyRoundIdentifier,
+                               @"proto": @(kNESLANProtocolVersion) };
     struct sockaddr_storage peer = _peerAddress;
     socklen_t length = _peerAddressLength;
     dispatch_async(_ioQueue, ^{
         [self sendMessage:message toAddress:&peer length:length];
     });
+    // 批次五十六：ready 确认制重发，直到收到 start 同步成功为止；房主收到重复 ready 会重发 start。
+    if (!self.gameSynchronized) [self retryReadyRound:[_readyRoundIdentifier copy]];
+}
+
+// 批次五十六：玩家2 ready 重发循环，同 round 只跑一个。
+- (void)retryReadyRound:(NSString *)round {
+    if (round.length == 0 || [_readyRetryRound isEqualToString:round]) return;
+    _readyRetryRound = [round copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        [self readyRetryTickForRound:round];
+    });
+}
+
+- (void)readyRetryTickForRound:(NSString *)round {
+    if (self.role != NESLANRoleGuest || !self.connected ||
+        ![_readyRoundIdentifier isEqualToString:round] || self.gameSynchronized || _inLobby) {
+        if ([_readyRetryRound isEqualToString:round]) _readyRetryRound = nil;
+        return;
+    }
+    [self sendReadyToPeer];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        [self readyRetryTickForRound:round];
+    });
 }
 
 - (void)beginGameSynchronization {
-    if (!self.connected || !_hasPeer) return;
-    [self resetSynchronizationState];
+    if (!self.connected || !_hasPeer || _stopRequested) return;
     @synchronized (self) {
+        // 批次五十六：防重入——已同步或正在同步（回调中/重复 ready/start/tick）直接返回。
+        if (_gameSynchronized || _beginningSynchronization) return;
+        _beginningSynchronization = YES;
+    }
+    NSString *round = [_roundIdentifier copy];
+    [self resetSynchronizationState];
+    // 批次五十六：gameSynchronized 置 YES 之前在主线程同步调用 onRoundWillStart，
+    // 播放器在此复位核心，保证帧推进前已执行。回调内不要调用 stop/dissolveRoom。
+    void (^callback)(void) = self.onRoundWillStart;
+    if (callback) {
+        if (NSThread.isMainThread) callback();
+        else dispatch_sync(dispatch_get_main_queue(), callback);
+    }
+    // 回调里可能回大厅/换 round/断开，此时放弃本次同步，避免把已退出的局又置为同步。
+    BOOL shouldSynchronize = self.connected && _hasPeer && !_inLobby &&
+        ((round == nil && _roundIdentifier == nil) ||
+         [round isEqualToString:_roundIdentifier]);
+    @synchronized (self) {
+        _beginningSynchronization = NO;
+        if (!shouldSynchronize) return;
         _gameSynchronized = YES;
         _networkFrame = 0;
         _nextLocalScheduleFrame = kNESLANInputDelayFrames;
@@ -708,8 +876,12 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
 - (void)configureGameIdentifier:(NSString *)gameIdentifier title:(NSString *)title {
     NSString *nextIdentifier = [gameIdentifier copy] ?: @"";
+    // 批次五十六：更新 currentGameIdentifier/currentGameTitle（getter 读这两个 ivar）。
     _gameIdentifier = nextIdentifier;
     _gameTitle = [title copy] ?: @"NES 游戏";
+    _inLobby = NO;
+    _lobbyRoundIdentifier = nil;
+    _gameRetrySuppressedRound = nil;
     BOOL shouldReadyForRemoteGame = (self.role == NESLANRoleGuest && _remoteGameAwaitingOpen);
     // 每次从菜单打开播放器都是新一局，同一款游戏重开也必须从第 0 帧重新对齐。
     if (self.role == NESLANRoleHost) {
@@ -727,7 +899,6 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
     if (self.connected) {
         if (self.role == NESLANRoleHost) {
             [self sendCurrentGameToPeer];
-            [self retryCurrentGameRound:[_roundIdentifier copy] attempts:20];
             [self setStatus:@"已选择游戏，等待玩家2准备" connected:YES role:NESLANRoleHost];
         } else {
             if (_readyRoundIdentifier.length > 0) {
@@ -736,6 +907,351 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             } else {
                 [self setStatus:@"已进入游戏，等待玩家1选择房间游戏" connected:YES role:NESLANRoleGuest];
             }
+        }
+    }
+}
+
+// 批次五十六：回大厅的本地状态重置（本地发起与收到对方 back_to_lobby 共用）。
+// 保持连接与角色，只清同步状态、round 与当前游戏；记住退出时的 round，
+// 防止房主心跳自愈把旧 round 的 game 重发过来把玩家2又拉回旧局。
+- (void)applyBackToLobbyState {
+    _lobbyRoundIdentifier = [_roundIdentifier copy] ?: _lobbyRoundIdentifier;
+    [self resetSynchronizationState];
+    _roundIdentifier = nil;
+    _readyRoundIdentifier = nil;
+    _remoteRoundIdentifier = nil;
+    _remoteGameIdentifier = nil;
+    _remoteGameAwaitingOpen = NO;
+    _gameIdentifier = @"";
+    _gameTitle = @"";
+    _gameRetrySuppressedRound = nil;
+    _inLobby = YES;
+    if (self.connected) {
+        NSString *status = self.role == NESLANRoleHost
+            ? @"已回大厅，选择游戏后开始"
+            : @"已回大厅，等待房主选择游戏";
+        [self setStatus:status connected:YES role:self.role];
+    }
+}
+
+- (void)requestReset {
+    // 批次五十六：房主直接以当前游戏开新 round；玩家2发 reset_request 由房主开新 round。
+    // 双方靠 onRoundWillStart 复位核心，玩家2靠 onRemoteGame 重载游戏。
+    if (self.role == NESLANRoleHost) {
+        if (_gameIdentifier.length > 0) {
+            [self configureGameIdentifier:_gameIdentifier title:_gameTitle];
+        }
+    } else if (self.role == NESLANRoleGuest && self.connected) {
+        [self sendControlEvent:@"reset_request" payload:@{}];
+    }
+}
+
+- (void)backToLobby {
+    // 批次五十六：重置同步状态、通知对方，保持连接与角色；菜单层负责退回大厅界面。
+    BOOL wasConnected = self.connected;
+    [self applyBackToLobbyState];
+    if (wasConnected) [self sendControlEvent:@"back_to_lobby" payload:@{}];
+}
+
+- (void)dissolveRoom {
+    // 批次五十六：发 room_closed 后延时约 0.3 秒再 stop，确保包发出；
+    // 对方旧版不识 room_closed 时，stop 发出的 leave 也能让对方断开。
+    if (!self.connected || !_hasPeer) {
+        [self stop];
+        return;
+    }
+    [self sendControlEvent:@"room_closed" payload:@{}];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self stop];
+        [self setStatus:@"房间已解散" connected:NO role:NESLANRoleNone];
+    });
+}
+
+- (void)notifyPauseState:(BOOL)paused {
+    [self sendControlEvent:@"pause_state" payload:@{ @"paused": @(paused) }];
+}
+
+- (void)notifySpeedIndex:(NSInteger)speedIndex {
+    [self sendControlEvent:@"speed_index" payload:@{ @"index": @(speedIndex) }];
+}
+
+- (void)notifyBackground:(BOOL)background {
+    [self sendControlEvent:(background ? @"background" : @"foreground") payload:@{}];
+}
+
+- (void)reportGameMissing:(NSString *)identifier {
+    [self sendControlEvent:@"game_missing" payload:@{ @"identifier": identifier ?: @"" }];
+    if (self.connected) {
+        [self setStatus:@"本地缺少房主选择的游戏，已通知房主" connected:YES role:self.role];
+    }
+}
+
+// 批次五十六：控制消息发送。type=control、event、payload、唯一 id；对方回 control_ack 带 id，
+// 未 ack 每 0.5 秒重发直到 ack 或断开连接。整包超 60KB 时把 payload 的 JSON 分片
+// （chunkIndex/chunkCount/chunkData 为 base64 片段），接收方重组后才广播；ack 按片确认，
+// 重发只发未 ack 的片。对方 proto<3 时不发（旧版不回 ack、新功能不可用）。
+- (void)sendControlEvent:(NSString *)event payload:(NSDictionary *)payload {
+    if (event.length == 0 || !self.connected || !_hasPeer) return;
+    if (_peerProtocolVersion > 0 && _peerProtocolVersion < kNESLANProtocolVersion) return;
+    NSDictionary *safePayload = [payload isKindOfClass:[NSDictionary class]] ? payload : @{};
+    NSString *identifier = [[NSUUID UUID] UUIDString];
+    NSDictionary *single = @{ @"type": @"control", @"event": event,
+                              @"payload": safePayload, @"id": identifier,
+                              @"proto": @(kNESLANProtocolVersion) };
+    NSData *singleData = [NSJSONSerialization dataWithJSONObject:single options:0 error:nil];
+    if (!singleData) return;
+
+    NSMutableDictionary<NSNumber *, NSDictionary *> *messages = [NSMutableDictionary dictionary];
+    if (singleData.length <= kNESLANControlSinglePacketLimit) {
+        messages[@0] = single;
+    } else {
+        NSData *payloadData = [NSJSONSerialization dataWithJSONObject:safePayload options:0 error:nil];
+        if (!payloadData) return;
+        NSUInteger chunkCount = (payloadData.length + kNESLANControlChunkRawSize - 1) /
+            kNESLANControlChunkRawSize;
+        if (chunkCount == 0 || chunkCount > kNESLANControlMaxChunks) return;
+        for (NSUInteger index = 0; index < chunkCount; index++) {
+            NSUInteger offset = index * kNESLANControlChunkRawSize;
+            NSUInteger length = MIN(kNESLANControlChunkRawSize, payloadData.length - offset);
+            NSData *chunk = [payloadData subdataWithRange:NSMakeRange(offset, length)];
+            messages[@(index)] = @{ @"type": @"control", @"event": event,
+                                    @"payload": @{}, @"id": identifier,
+                                    @"chunkIndex": @(index), @"chunkCount": @(chunkCount),
+                                    @"chunkData": [chunk base64EncodedStringWithOptions:0],
+                                    @"proto": @(kNESLANProtocolVersion) };
+        }
+    }
+
+    @synchronized (self) {
+        _pendingControlMessages[identifier] =
+            [@{ @"messages": messages } mutableCopy];
+    }
+    struct sockaddr_storage peer = _peerAddress;
+    socklen_t length = _peerAddressLength;
+    NSArray<NSDictionary *> *initialMessages = messages.allValues;
+    dispatch_async(_ioQueue, ^{
+        for (NSDictionary *message in initialMessages) {
+            [self sendMessage:message toAddress:&peer length:length];
+        }
+        [self scheduleControlResendIfNeeded];
+    });
+}
+
+// 批次五十六：控制消息重发循环（只在 _ioQueue 上调度，同一时间只跑一个）。
+- (void)scheduleControlResendIfNeeded {
+    if (_controlResendScheduled) return;
+    _controlResendScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kNESLANControlResendInterval * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        [self resendPendingControlMessages];
+    });
+}
+
+- (void)resendPendingControlMessages {
+    if (!self.connected || !_hasPeer) {
+        [self clearPendingControlMessages];
+        _controlResendScheduled = NO;
+        return;
+    }
+    NSMutableArray<NSDictionary *> *messages = [NSMutableArray array];
+    @synchronized (self) {
+        for (NSMutableDictionary *entry in _pendingControlMessages.allValues) {
+            [messages addObjectsFromArray:[entry[@"messages"] allValues]];
+        }
+    }
+    if (messages.count == 0) {
+        _controlResendScheduled = NO;
+        return;
+    }
+    for (NSDictionary *message in messages) {
+        [self sendMessage:message toAddress:&_peerAddress length:_peerAddressLength];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kNESLANControlResendInterval * NSEC_PER_SEC)),
+                   _ioQueue, ^{
+        [self resendPendingControlMessages];
+    });
+}
+
+// 批次五十六：收到 control_ack 后移除对应片，全部 ack 后移除整条待确认消息。
+- (void)handleControlAck:(NSDictionary *)message {
+    NSString *identifier = [message[@"id"] isKindOfClass:[NSString class]] ? message[@"id"] : @"";
+    if (identifier.length == 0) return;
+    NSNumber *chunkIndex = [message[@"chunkIndex"] isKindOfClass:[NSNumber class]]
+        ? message[@"chunkIndex"] : @0;
+    @synchronized (self) {
+        NSMutableDictionary *entry = _pendingControlMessages[identifier];
+        [entry[@"messages"] removeObjectForKey:chunkIndex];
+        if ([entry[@"messages"] count] == 0) {
+            [_pendingControlMessages removeObjectForKey:identifier];
+        }
+    }
+}
+
+// 批次五十六：记录已处理控制 id（调用方需持有 @synchronized），只保留最近若干个。
+- (void)rememberReceivedControlIDLocked:(NSString *)identifier {
+    [_receivedControlIDs addObject:identifier];
+    while (_receivedControlIDs.count > kNESLANControlDedupLimit) {
+        [_receivedControlIDs removeObjectAtIndex:0];
+    }
+}
+
+// 批次五十六：控制事件分发。先做协议层内部处理，再经通知广播给菜单/播放器层；
+// room_closed 按约定先广播再 stop。存档快照类事件（save_snapshot_*、load_snapshot_request）
+// 只透传广播，由上层处理。
+- (void)dispatchControlEvent:(NSString *)event payload:(NSDictionary *)payload {
+    if ([event isEqualToString:@"room_closed"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter]
+                postNotificationName:NESLANControlEventNotification
+                              object:self
+                            userInfo:@{ @"event": event, @"payload": payload }];
+            [self stop];
+            [self setStatus:@"房主已解散房间" connected:NO role:NESLANRoleNone];
+        });
+        return;
+    }
+    if ([event isEqualToString:@"reset_request"] && self.role == NESLANRoleHost &&
+        _gameIdentifier.length > 0) {
+        [self configureGameIdentifier:_gameIdentifier title:_gameTitle];
+    } else if ([event isEqualToString:@"back_to_lobby"]) {
+        [self applyBackToLobbyState];
+    } else if ([event isEqualToString:@"sync_request"] && self.role == NESLANRoleHost) {
+        [self resendCurrentGameThrottled];
+    } else if ([event isEqualToString:@"game_missing"] && self.role == NESLANRoleHost) {
+        NSString *identifier = [payload[@"identifier"] isKindOfClass:[NSString class]]
+            ? payload[@"identifier"] : @"";
+        if (identifier.length > 0 && [identifier isEqualToString:_gameIdentifier]) {
+            // 玩家2缺这款游戏，停止本 round 的 game 重发，等房主换游戏开新 round。
+            _gameRetrySuppressedRound = [_roundIdentifier copy];
+        }
+        if (self.connected) {
+            [self setStatus:@"玩家2缺少该游戏，请选择其他游戏" connected:YES role:self.role];
+        }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:NESLANControlEventNotification
+                          object:self
+                        userInfo:@{ @"event": event, @"payload": payload }];
+    });
+}
+
+// 批次五十六：接收控制消息。先回 control_ack（分片带 chunkIndex），再按 id 去重，
+// 重复只回 ack 不重复广播；分片齐了重组 payload 后才广播。
+- (void)handleControlMessage:(NSDictionary *)message
+                 fromAddress:(const struct sockaddr_storage *)address
+                      length:(socklen_t)length {
+    NSString *event = [message[@"event"] isKindOfClass:[NSString class]] ? message[@"event"] : @"";
+    NSString *identifier = [message[@"id"] isKindOfClass:[NSString class]] ? message[@"id"] : @"";
+    if (event.length == 0 || identifier.length == 0) return;
+    NSNumber *chunkIndexNumber = [message[@"chunkIndex"] isKindOfClass:[NSNumber class]]
+        ? message[@"chunkIndex"] : nil;
+    NSNumber *chunkCountNumber = [message[@"chunkCount"] isKindOfClass:[NSNumber class]]
+        ? message[@"chunkCount"] : nil;
+    BOOL chunked = (chunkIndexNumber != nil && chunkCountNumber != nil);
+
+    NSMutableDictionary *ack = [@{ @"type": @"control_ack", @"id": identifier,
+                                   @"proto": @(kNESLANProtocolVersion) } mutableCopy];
+    if (chunked) ack[@"chunkIndex"] = chunkIndexNumber;
+    [self sendMessage:ack toAddress:address length:length];
+
+    @synchronized (self) {
+        if ([_receivedControlIDs containsObject:identifier]) return;
+    }
+
+    if (!chunked) {
+        NSDictionary *payload = [message[@"payload"] isKindOfClass:[NSDictionary class]]
+            ? message[@"payload"] : @{};
+        @synchronized (self) { [self rememberReceivedControlIDLocked:identifier]; }
+        [self dispatchControlEvent:event payload:payload];
+        return;
+    }
+
+    NSInteger chunkIndex = chunkIndexNumber.integerValue;
+    NSInteger chunkCount = chunkCountNumber.integerValue;
+    NSString *chunkText = [message[@"chunkData"] isKindOfClass:[NSString class]]
+        ? message[@"chunkData"] : @"";
+    NSData *chunkData = [[NSData alloc] initWithBase64EncodedString:chunkText options:0];
+    if (chunkCount <= 0 || chunkCount > (NSInteger)kNESLANControlMaxChunks ||
+        chunkIndex < 0 || chunkIndex >= chunkCount || !chunkData) {
+        return;
+    }
+
+    NSDictionary *completePayload = nil;
+    BOOL complete = NO;
+    @synchronized (self) {
+        NSMutableDictionary *assembly = _controlChunkAssemblies[identifier];
+        if (!assembly) {
+            assembly = [@{ @"event": event, @"chunkCount": @(chunkCount),
+                           @"chunks": [NSMutableDictionary dictionary] } mutableCopy];
+            _controlChunkAssemblies[identifier] = assembly;
+            [_controlChunkAssemblyOrder addObject:identifier];
+            // 未完成重组只保留最近若干个，防止异常分片长期占内存。
+            while (_controlChunkAssemblyOrder.count > kNESLANControlChunkAssemblyLimit) {
+                NSString *oldest = _controlChunkAssemblyOrder.firstObject;
+                [_controlChunkAssemblyOrder removeObjectAtIndex:0];
+                [_controlChunkAssemblies removeObjectForKey:oldest];
+            }
+        }
+        if ([assembly[@"chunkCount"] integerValue] != chunkCount ||
+            ![assembly[@"event"] isEqualToString:event]) {
+            return;
+        }
+        NSMutableDictionary<NSNumber *, NSData *> *chunks = assembly[@"chunks"];
+        if (!chunks[@(chunkIndex)]) chunks[@(chunkIndex)] = chunkData;
+        if ((NSInteger)chunks.count == chunkCount) {
+            NSMutableData *joined = [NSMutableData data];
+            for (NSInteger index = 0; index < chunkCount; index++) {
+                [joined appendData:chunks[@(index)]];
+            }
+            id parsed = [NSJSONSerialization JSONObjectWithData:joined options:0 error:nil];
+            completePayload = [parsed isKindOfClass:[NSDictionary class]] ? parsed : @{};
+            [_controlChunkAssemblies removeObjectForKey:identifier];
+            [_controlChunkAssemblyOrder removeObject:identifier];
+            [self rememberReceivedControlIDLocked:identifier];
+            complete = YES;
+        }
+    }
+    if (complete) [self dispatchControlEvent:event payload:completePayload ?: @{}];
+}
+
+// 批次五十六：房主自愈重发当前 game，1 秒节流，避免心跳/sync_request 造成消息风暴。
+- (void)resendCurrentGameThrottled {
+    if (self.role != NESLANRoleHost || !self.connected || _inLobby ||
+        _gameIdentifier.length == 0 ||
+        [_gameRetrySuppressedRound isEqualToString:_roundIdentifier]) {
+        return;
+    }
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    if (now - _lastGameResendTime < kNESLANHealThrottleInterval) return;
+    _lastGameResendTime = now;
+    [self sendCurrentGameToPeer];
+}
+
+// 批次五十六：心跳自愈对齐。玩家2发现房主 round 与本地不一致且房主已选游戏时发
+// sync_request；房主发现玩家2 round 不一致且本地已选游戏未同步时重发 game。均 1 秒节流。
+- (void)handleHeartbeatMessage:(NSDictionary *)message {
+    if (!self.connected || _inLobby) return;
+    NSString *peerRound = [message[@"round"] isKindOfClass:[NSString class]]
+        ? message[@"round"] : @"";
+    NSString *peerGame = [message[@"game"] isKindOfClass:[NSString class]]
+        ? message[@"game"] : @"";
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    if (self.role == NESLANRoleGuest) {
+        if (peerGame.length > 0 && peerRound.length > 0 &&
+            ![peerRound isEqualToString:_roundIdentifier ?: @""] &&
+            now - _lastSyncRequestTime >= kNESLANHealThrottleInterval) {
+            _lastSyncRequestTime = now;
+            [self sendControlEvent:@"sync_request"
+                           payload:@{ @"round": peerRound, @"game": peerGame }];
+        }
+    } else if (self.role == NESLANRoleHost) {
+        if (_gameIdentifier.length > 0 && !self.gameSynchronized &&
+            ![peerRound isEqualToString:_roundIdentifier ?: @""]) {
+            [self resendCurrentGameThrottled];
         }
     }
 }
@@ -767,7 +1283,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         NSDictionary *room = @{ @"type": @"room", @"name": name,
                                 @"port": @(kNESLANPort),
                                 @"sync": @(kNESLANSyncVersion),
-                                @"heartbeat": @YES };
+                                @"heartbeat": @YES,
+                                @"proto": @(kNESLANProtocolVersion) };
         if (![self sendMessage:room protocol:protocol toAddress:address length:length]) {
             [self setStatus:[NSString stringWithFormat:@"收到搜索，但房间信息回复失败（errno %d）", errno]
                   connected:NO role:NESLANRoleHost];
@@ -793,7 +1310,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             ? message[@"name"] : @"NES 房间";
         uint16_t port = [message[@"port"] unsignedShortValue] ?: kNESLANPort;
         room.identifier = [NSString stringWithFormat:@"%@:%u", host, port];
-        room.endpoint = @{ @"host": host, @"port": @(port) };
+        room.endpoint = @{ @"host": host, @"port": @(port),
+                           @"proto": @([message[@"proto"] integerValue]) };
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.role != NESLANRoleGuest || self.connected) return;
             self->_roomMap[room.identifier] = room;
@@ -825,9 +1343,12 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _heartbeatEnabled = [message[@"heartbeat"] boolValue];
         _lastPeerActivity = CFAbsoluteTimeGetCurrent();
         _connectionPending = YES;
+        // 批次五十六：记录玩家2协议版本，旧版不带 proto 按 2 推断。
+        [self recordPeerProtocolVersion:[message[@"proto"] integerValue]];
         NSDictionary *ack = @{ @"type": @"join_ack",
                                @"sync": @(kNESLANSyncVersion),
-                               @"heartbeat": @(_heartbeatEnabled) };
+                               @"heartbeat": @(_heartbeatEnabled),
+                               @"proto": @(kNESLANProtocolVersion) };
         [self sendMessage:ack protocol:protocol toAddress:address length:length];
         _connectionPending = NO;
         [self setStatus:@"已连接，加载同一款游戏后开始" connected:YES role:NESLANRoleHost];
@@ -854,6 +1375,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _linkActive = YES;
         _heartbeatEnabled = [message[@"heartbeat"] boolValue];
         _lastPeerActivity = CFAbsoluteTimeGetCurrent();
+        // 批次五十六：记录房主协议版本，旧版不带 proto 按 2 推断。
+        [self recordPeerProtocolVersion:[message[@"proto"] integerValue]];
         [self setStatus:@"已连接，加载同一款游戏后开始" connected:YES role:NESLANRoleGuest];
         if (startingLink) [self beginHeartbeat];
         [self sendHello];
@@ -863,17 +1386,41 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
 
     if (!_hasPeer || !NESLANAddressEqual(&_peerAddress, address)) return;
     _lastPeerActivity = CFAbsoluteTimeGetCurrent();
+    // 批次五十六：hello/game/ready/心跳带 proto，记录对方版本；旧版不带 proto 按 2 推断。
+    if (message[@"proto"]) {
+        [self recordPeerProtocolVersion:[message[@"proto"] integerValue]];
+    } else if ([type isEqualToString:@"hello"] || [type isEqualToString:@"game"] ||
+               [type isEqualToString:@"ready"] || [type isEqualToString:@"ping"] ||
+               [type isEqualToString:@"pong"]) {
+        [self recordPeerProtocolVersion:2];
+    }
     if ([type isEqualToString:@"ping"]) {
-        [self sendMessage:@{ @"type": @"pong" } toAddress:address length:length];
+        [self sendMessage:[self heartbeatMessageWithType:@"pong"]
+                toAddress:address length:length];
+        [self handleHeartbeatMessage:message];
         return;
     }
-    if ([type isEqualToString:@"pong"]) return;
+    if ([type isEqualToString:@"pong"]) {
+        [self handleHeartbeatMessage:message];
+        return;
+    }
+    if ([type isEqualToString:@"control"] && self.connected) {
+        [self handleControlMessage:message fromAddress:address length:length];
+        return;
+    }
+    if ([type isEqualToString:@"control_ack"]) {
+        [self handleControlAck:message];
+        return;
+    }
     if ([type isEqualToString:@"leave"]) {
         _linkActive = NO;
         _heartbeatEnabled = NO;
         _connectionGeneration += 1;
         _hasPeer = NO;
         _peerAddressLength = 0;
+        // 批次五十六：断开连接后停止控制消息重发。
+        [self clearPendingControlMessages];
+        _peerProtocolVersion = 0;
         _remoteGameIdentifier = nil;
         _remoteRoundIdentifier = nil;
         if (self.role == NESLANRoleHost) {
@@ -899,6 +1446,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
         _remoteGameIdentifier = game;
         if (game.length == 0 || round.length == 0) return;
+        // 批次五十六：已回大厅时忽略旧 round 的 game 重发，避免被拉回旧局；新 round 正常接受。
+        if (_inLobby && [round isEqualToString:_lobbyRoundIdentifier]) return;
         BOOL newRound = ![round isEqualToString:_remoteRoundIdentifier];
         if (!newRound) {
             if ([_readyRoundIdentifier isEqualToString:round] &&
@@ -911,6 +1460,8 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
         _remoteRoundIdentifier = [round copy];
         _roundIdentifier = [round copy];
         _readyRoundIdentifier = nil;
+        _inLobby = NO;
+        _lobbyRoundIdentifier = nil;
         [self resetSynchronizationState];
         _remoteGameAwaitingOpen = YES;
         [self setStatus:[NSString stringWithFormat:@"玩家1选择：%@", title]
@@ -929,8 +1480,11 @@ static NSArray<NSString *> *NESLANScanAddresses(void) {
             return;
         }
         if (!self.gameSynchronized) [self beginGameSynchronization];
-        [self sendMessage:@{ @"type": @"start", @"round": _roundIdentifier }
-                toAddress:address length:length];
+        if (self.connected) {
+            [self sendMessage:@{ @"type": @"start", @"round": _roundIdentifier,
+                                 @"proto": @(kNESLANProtocolVersion) }
+                    toAddress:address length:length];
+        }
     } else if ([type isEqualToString:@"start"] && self.role == NESLANRoleGuest && self.connected) {
         NSString *round = [message[@"round"] isKindOfClass:[NSString class]] ? message[@"round"] : @"";
         if (![round isEqualToString:_roundIdentifier]) return;
