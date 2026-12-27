@@ -99,11 +99,11 @@ static const CGFloat kTabIconAlphaOn        = 1.00;
 static const CGFloat kTabIconGlowOpacity    = 0.50;
 static const CGFloat kTabIconGlowRadius     = 2.0;
 
-static const NSInteger kGridColumns     = 5;      // 横屏固定 5 列（批次七卡带化，6→5 给卡带让出宽度）
-static const CGFloat kGridColumnGap     = 12.0;   // 列距
-static const CGFloat kGridRowGap        = 8.0;    // 行距（批次七 16→8，卡带比旧卡片矮，行距同步收紧）
-static const CGFloat kGridCardHeight    = 145.5;  // 卡片高（批次七 150→145.5）
-static const CGFloat kGridShelfSpace    = 12.0;   // 卡片下方为搁板预留的高度
+static const NSInteger kGridColumns     = 6;      // v1.6.16 横长方形卡带一排 6 个
+static const CGFloat kGridColumnGap     = 10.0;   // 列距
+static const CGFloat kGridRowGap        = 14.0;   // 行距（含挂钩区）
+static const CGFloat kGridCardHeight    = 88.0;   // 卡带高（左右宽上下窄，一页两排）
+static const CGFloat kGridShelfSpace    = 22.0;   // 卡片上方挂钩区 + 下方留白
 
 // 批次三十八：置顶卡片落位规格
 // 行高 222 = 卡片高 145.5 + 倾斜后外接框多出来的部分（145.5*cos35 + 列宽*sin35 ≈ 193.8）留白，
@@ -124,11 +124,11 @@ static const CGFloat kCardCorner        = 14.0;
 static const CGFloat kCardTitleBandH    = 36.0;   // 卡片底部深色标题带
 static const CGFloat kShelfOverhang     = 6.0;    // 搁板左右外扩半列距，行内连成整条
 
-// 批次七：卡带框架图 card_shell.png（962×875）窗洞实测比例，真帧窗口按此落位
-static const CGFloat kShellWindowX      = 0.05;    // 窗口左沿 = 卡宽 × 0.05
-static const CGFloat kShellWindowY      = 0.128;   // 窗口上沿 = 卡高 × 0.128
-static const CGFloat kShellWindowW      = 0.90;    // 窗口宽   = 卡宽 × 0.90
-static const CGFloat kShellWindowH      = 0.7429;  // 窗口高   = 卡高 × 0.7429
+// v1.6.16：新横长方形卡带壳 card_shell.png（1778×1132）窗洞实测比例
+static const CGFloat kShellWindowX      = 0.105;
+static const CGFloat kShellWindowY      = 0.204;
+static const CGFloat kShellWindowW      = 0.790;
+static const CGFloat kShellWindowH      = 0.487;
 
 // S5：玻璃门改为「每次进入前台播一次」——冷启动与后台切回都播，菜单内部跳转不播，
 // 因此不再使用持久化标记（旧的 nesmenu.glassdoor.played 在覆盖安装/清理缓存后会失效）。
@@ -155,10 +155,10 @@ static NSString * const kThemeNightDefaultsKey = @"nesmenu.theme.night";
 // 长方形金属灯架，外框约占原图宽 29.4%~70.6%、高 9.6%~18.0%，点击命中区按这个框走。
 // 批次四：逐像素核对底图后，把外框改为「灯罩上沿 7.8% ～ 灯架下沿 18.2%」，
 // 右沿再多放 0.6% 给夜间红光外溢，让搜索胶囊的避让距离算得准。
-static const CGFloat kLampNormX0 = 0.294;
-static const CGFloat kLampNormY0 = 0.078;
-static const CGFloat kLampNormX1 = 0.712;
-static const CGFloat kLampNormY1 = 0.182;
+static const CGFloat kLampNormX0 = 0.325;
+static const CGFloat kLampNormY0 = 0.018;
+static const CGFloat kLampNormX1 = 0.675;
+static const CGFloat kLampNormY1 = 0.115;
 
 // 批次四：搜索胶囊与灯架必须错开。胶囊右对齐顶栏右沿，宽度由「灯架右沿到顶栏右沿」
 // 的剩余空间决定，所以 4.7 吋以上 iPhone 仍留在顶栏原位、只自动收窄；
@@ -458,6 +458,49 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     return image;
 }
 
+
+/// v1.6.16 金属挂钩：两个爪插进洞洞板孔里，金属圆柱高光质感，代码绘制日夜适配
+@interface NESHookView : UIView
+@property (nonatomic, assign) CGFloat night;
+@end
+@implementation NESHookView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) { self.backgroundColor = [UIColor clearColor]; self.userInteractionEnabled = NO; self.opaque = NO; }
+    return self;
+}
+- (void)setNight:(CGFloat)night { _night = night; [self setNeedsDisplay]; }
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGFloat W = CGRectGetWidth(rect), H = CGRectGetHeight(rect);
+    CGFloat xs[2] = {W * 0.23, W * 0.77};
+    for (int i = 0; i < 2; i++) {
+        CGFloat x = xs[i];
+        // 洞口暗圈
+        [[UIColor colorWithWhite:0.08 alpha:0.85] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x - 6.5, 0.5, 13.0, 13.0)] fill];
+        [[UIColor colorWithWhite:1.0 alpha:0.35] setStroke];
+        UIBezierPath *rim = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x - 6.5, 0.5, 13.0, 13.0)];
+        rim.lineWidth = 1.0; [rim stroke];
+        // 金属爪：暗边 + 本体 + 高光线
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:0.28 alpha:1.0].CGColor);
+        CGContextSetLineWidth(ctx, 6.5);
+        CGContextMoveToPoint(ctx, x, 7.0); CGContextAddLineToPoint(ctx, x, H - 3.0); CGContextStrokePath(ctx);
+        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:(_night > 0.5 ? 0.62 : 0.72) alpha:1.0].CGColor);
+        CGContextSetLineWidth(ctx, 5.0);
+        CGContextMoveToPoint(ctx, x, 7.0); CGContextAddLineToPoint(ctx, x, H - 3.0); CGContextStrokePath(ctx);
+        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:0.97 alpha:0.95].CGColor);
+        CGContextSetLineWidth(ctx, 1.6);
+        CGContextMoveToPoint(ctx, x - 1.4, 8.0); CGContextAddLineToPoint(ctx, x - 1.4, H - 4.0); CGContextStrokePath(ctx);
+        // 爪头圆球
+        [[UIColor colorWithWhite:0.80 alpha:1.0] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x - 4.0, H - 8.0, 8.0, 8.0)] fill];
+    }
+}
+@end
+
 #pragma mark - GameCell（六列毛玻璃卡片：白底衬 + 色块封面 + 高光与反光条 + 描边暗线 + 金色双环 + 玻璃搁板）
 
 @interface GameCell : UICollectionViewCell
@@ -470,6 +513,8 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 @property (nonatomic, strong) UIView *saveDot;
 @property (nonatomic, strong) UIView *saveGlow;   // 批次十五：存档点白金炫光外圈（红点+柔光）
 @property (nonatomic, strong) UIView *bottomLine;
+@property (nonatomic, strong) NESHookView *hookView;
+@property (nonatomic, assign) NSUInteger swayOrdinal;
 @property (nonatomic, strong) UIView *shelfView;
 @property (nonatomic, strong) UIView *shelfShade;
 
@@ -525,6 +570,8 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _cardView.backgroundColor = [UIColor clearColor];   // 批次七：底色交给卡带框架图，不再叠白底衬
     _cardView.layer.cornerRadius = 0.0;                // 卡带是直角矩形，圆角会把卡带四角切掉
     _cardView.layer.masksToBounds = YES;
+    _hookView = [[NESHookView alloc] initWithFrame:CGRectZero];
+    [self.contentView addSubview:_hookView];
     [self.contentView addSubview:_cardView];
 
     // 批次七：第 1 层——卡带框架图，铺满整张 cell，之后所有封面元素都落在它的窗洞里
@@ -667,13 +714,13 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 
     // 批次三十八：置顶 cell 是整行宽，卡片本体按列宽居中摆放，四周留白给倾斜后的外接框
     CGFloat cardX = 0.0;
-    CGFloat cardY = 0.0;
+    CGFloat cardY = _pinnedPresentation ? 0.0 : 16.0;   // 上方留挂钩区
     if (_pinnedPresentation && _pinnedCardWidth > 0.0 && _pinnedCardWidth < W) {
         cardW = _pinnedCardWidth;
         cardX = floor((W - cardW) * 0.5);
         cardY = MAX(0.0, floor((self.bounds.size.height - cardH) * 0.5));
     }
-    self.cardView.layer.anchorPoint = CGPointMake(0.5, 0.5);
+    self.cardView.layer.anchorPoint = _pinnedPresentation ? CGPointMake(0.5, 0.5) : CGPointMake(0.5, 0.0);
 
     // 批次三十八：置顶卡带带 tilt/scale 变换时不能直接改 frame。
     // frame 是按当前变换反算出来的，每次 layout 都会把 bounds 再除以 0.92，
@@ -732,8 +779,11 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 
     // 搁板：位于卡片下方，左右各外扩半列距
     // 置顶卡是倾斜漂浮的，不再挂在搁板上
-    _shelfView.hidden = _pinnedPresentation;
-    _shelfShade.hidden = _pinnedPresentation;
+    _shelfView.hidden = YES;   // v1.6.16 改挂钩，搁板下线
+    _shelfShade.hidden = YES;
+    _hookView.hidden = _pinnedPresentation;
+    _hookView.frame = CGRectMake(cardX, cardY - 16.0, cardW, 22.0);
+    _hookView.night = _themeNight;
     CGFloat shelfY = cardY + cardH + 4.0;
     _shelfView.frame = CGRectMake(cardX - kShelfOverhang, shelfY, cardW + kShelfOverhang * 2.0, 5.0);
     _shelfShade.frame = CGRectMake(cardX - kShelfOverhang, shelfY + 5.0, cardW + kShelfOverhang * 2.0, 1.0);
@@ -777,6 +827,8 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
 }
 
 - (void)configureWithGame:(NSDictionary *)game ordinal:(NSUInteger)ordinal hasSave:(BOOL)hasSave {
+    _swayOrdinal = ordinal;
+    [_cardView.layer removeAnimationForKey:@"hookSway"];
     NSString *title = nil;
     id rawTitle = [game isKindOfClass:[NSDictionary class]] ? game[@"title"] : nil;
     if ([rawTitle isKindOfClass:[NSString class]] && [(NSString *)rawTitle length] > 0) {
@@ -884,6 +936,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _shelfView.hidden = NO;
     _shelfShade.hidden = NO;
     _cardView.transform = CGAffineTransformIdentity;
+    [_cardView.layer removeAnimationForKey:@"hookSway"];
     _cardView.alpha = 1.0;
     _saveDot.hidden = YES;
     _saveGlow.hidden = YES;
@@ -916,6 +969,22 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     }
     if (_pressed) {
         t = CGAffineTransformScale(t, 0.965, 0.965);
+    }
+    // v1.6.16 挂钩摇晃：绕顶部挂钩点 ±1.6°，相位按序号错开
+    if (!_pinnedPresentation && !_pressed) {
+        if (![_cardView.layer animationForKey:@"hookSway"]) {
+            CABasicAnimation *sway = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            sway.fromValue = @(-1.6 * M_PI / 180.0);
+            sway.toValue = @(1.6 * M_PI / 180.0);
+            sway.duration = 2.6;
+            sway.autoreverses = YES;
+            sway.repeatCount = HUGE_VALF;
+            sway.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            sway.beginTime = CACurrentMediaTime() - (CFTimeInterval)(_swayOrdinal % 12) * 0.43;
+            [_cardView.layer addAnimation:sway forKey:@"hookSway"];
+        }
+    } else {
+        [_cardView.layer removeAnimationForKey:@"hookSway"];
     }
     if (CGAffineTransformEqualToTransform(_cardView.transform, t)) return;
     [CATransaction begin];
@@ -1273,7 +1342,7 @@ static const NSInteger kNESFavCellUnfavTag = 9817;
 
 static const CGFloat kFavCardW = 141.0;
 static const CGFloat kFavCardH = 133.0;
-static const CGFloat kFavCardAspect = 0.946;
+static const CGFloat kFavCardAspect = 0.667;
 static const CGFloat kFavWoodH = 30.0;
 static const CGFloat kFavTopGap = 10.0;
 static const CGFloat kFavBottomGap = 28.0;
@@ -3271,7 +3340,7 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 #pragma mark 布局
 
 - (NSInteger)columnCountForWidth:(CGFloat)width {
-    if (width >= 700.0) return 5;
+    if (width >= 700.0) return 6;
     if (width >= 520.0) return 4;
     return 3;
 }
@@ -6486,6 +6555,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 @property (nonatomic, copy) NSArray *logoTitleFrames;       // 8 帧循环
 @property (nonatomic, assign) CGFloat logoScale;
 @property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UILabel *logoCountLabel;   // v1.6.16「共 N 款」动态胶囊
 
 - (void)setupHeaderLogo;
 - (void)setupHeaderLogoTitle;
@@ -7071,6 +7141,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     BOOL showArtTitle = (!_searching && _logoTitleFrames.count > 0 && _logoTitleView.image != nil);
     _logoTitleView.hidden = !showArtTitle;
     _subtitleLabel.hidden = showArtTitle;
+    _logoCountLabel.text = [NSString stringWithFormat:@"共 %lu 款", (unsigned long)_games.count];
+    _logoCountLabel.hidden = !showArtTitle;
 }
 
 #pragma mark - v1.6.2 顶栏双手柄 logo + 「NES 经典合集」艺术字
@@ -7147,12 +7219,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 /// 「NES 经典合集」艺术字：只负责贴字，背景、opaque、遮罩一律不要，
 /// 否则预览图里那种纯黑底就会跟着进包 —— 这是硬性红线。
 - (void)setupHeaderLogoTitle {
-    NSMutableArray *frames = [NSMutableArray array];
-    for (NSUInteger i = 0; i < kLogoTitleFrameCount; i++) {
-        UIImage *img = [UIImage imageNamed:[NSString stringWithFormat:@"logo_title_ne_%02lu", (unsigned long)i]];
-        if (img) [frames addObject:img];
-    }
-    _logoTitleFrames = [frames copy];
+    // v1.6.16 新艺术字单图（无数字），旧 8 帧循环下线
+    UIImage *titleImg = [UIImage imageNamed:@"logo_title_ne_still"];
+    _logoTitleFrames = titleImg ? @[titleImg] : @[];
 
     UIImage *still = [UIImage imageNamed:@"logo_title_ne_still"];
     if (!still && _logoTitleFrames.count > 0) {
@@ -7168,6 +7237,19 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _logoTitleView.image = still;                           // 00 帧静态兜底
     _logoTitleView.hidden = (still == nil);
     [_topBar addSubview:_logoTitleView];
+
+    // v1.6.16 数量胶囊：数字读 _games.count，删除/恢复后 refreshSubtitleText 实时更新
+    _logoCountLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _logoCountLabel.textAlignment = NSTextAlignmentCenter;
+    _logoCountLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    _logoCountLabel.textColor = [UIColor colorWithRed:0.35 green:0.27 blue:0.15 alpha:1.0];
+    _logoCountLabel.backgroundColor = [UIColor colorWithRed:0.98 green:0.94 blue:0.84 alpha:0.92];
+    _logoCountLabel.layer.cornerRadius = 9.0;
+    _logoCountLabel.layer.masksToBounds = YES;
+    _logoCountLabel.layer.borderWidth = 1.0;
+    _logoCountLabel.layer.borderColor = [UIColor colorWithRed:0.75 green:0.59 blue:0.31 alpha:0.9].CGColor;
+    _logoCountLabel.userInteractionEnabled = NO;
+    [_topBar addSubview:_logoCountLabel];
 }
 
 /// 一枚手柄的完整层结构：stage（管透视）→ spinner（管旋转）→ front / back / 左右侧壁
@@ -7284,8 +7366,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     CGFloat padH = kLogoPadHeight * scale;
     CGFloat gap = kLogoPadGap * scale;
     CGFloat depth = kLogoPadDepth * scale;
-    CGFloat titleW = kLogoTitleWidth * scale;
     CGFloat titleH = kLogoTitleHeight * scale;
+    // 艺术字向右伸展靠近灯架左边缘（maxWidth 已避让搜索胶囊），右侧给数量胶囊留位
+    CGFloat countW = 62.0 * scale;
+    CGFloat titleW = MAX(kLogoTitleWidth * scale,
+                         MIN(215.0 * scale, (maxWidth > 1.0 ? maxWidth : 215.0) - countW - 6.0));
     CGFloat rowW = padW * 2.0 + gap;
 
     // 两行合起来在 48pt 顶栏里垂直居中：手柄在上，艺术字在下
@@ -7316,7 +7401,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
     // 艺术字紧跟手柄正下方，宽度跟手柄一起缩，绝不越到右边搜索胶囊上
     CGFloat titleY = CGRectGetMaxY(_logoRowView.frame) + kLogoTitleGap;
-    _logoTitleView.frame = CGRectMake(floor((rowW - titleW) * 0.5), titleY, titleW, titleH);
+    _logoTitleView.frame = CGRectMake(0.0, titleY, titleW, titleH);
+    _logoCountLabel.frame = CGRectMake(titleW + 6.0, titleY + floor((titleH - 18.0 * scale) * 0.5),
+                                       countW, 18.0 * scale);
 
     // 副标题（搜索态的命中数）与艺术字共用同一行位置：宽度不够时只轻微缩字号
     CGFloat availableW = MAX(40.0, maxWidth > 1.0 ? maxWidth : rowW);
@@ -7365,26 +7452,35 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     // 还没上屏不启（present 游戏、切后台时 layer 不在渲染树里，动画加了也白加）
     if (!self.isViewLoaded || self.view.window == nil) return;
     // 已经在跑就别重建，回前台重复调用也安全
-    if ([_logoRedSpinner.layer animationForKey:@"logoFlip"] &&
-        [_logoBlueSpinner.layer animationForKey:@"logoFlip"]) {
+    if ([_logoRedStage.layer animationForKey:@"logoFloat"] &&
+        [_logoBlueStage.layer animationForKey:@"logoFloat"]) {
         return;
     }
 
     CFTimeInterval begin = CACurrentMediaTime();
-    // 两枚反向：一枚绕 +Y 转，一枚绕 -Y 转；因为 cos(-θ) = cos(θ)，
-    // 正/背面切换的关键帧两枚可以共用同一套时间点。
-    [self addLogoFlipToSpinner:_logoRedSpinner
-                         front:_logoRedFront
-                          back:_logoRedBack
-                     clockwise:YES
-                     beginTime:begin];
-    [self addLogoFlipToSpinner:_logoBlueSpinner
-                         front:_logoBlueFront
-                          back:_logoBlueBack
-                     clockwise:NO
-                     beginTime:begin];
-
-    [self startLogoTitleAnimationWithBeginTime:begin];
+    // v1.6.16 双手柄浮动摇摆（不旋转）：上下浮动 + 小角度摇摆，交错节奏
+    NSArray<UIView *> *stages = @[_logoRedStage, _logoBlueStage];
+    for (NSUInteger i = 0; i < stages.count; i++) {
+        UIView *stage = stages[i];
+        CABasicAnimation *floatAnim = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        floatAnim.fromValue = @(-2.5);
+        floatAnim.toValue = @(2.5);
+        floatAnim.duration = 2.2;
+        floatAnim.autoreverses = YES;
+        floatAnim.repeatCount = HUGE_VALF;
+        floatAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        floatAnim.beginTime = begin - (CFTimeInterval)i * 1.1;
+        [stage.layer addAnimation:floatAnim forKey:@"logoFloat"];
+        CABasicAnimation *tilt = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        tilt.fromValue = @(-3.0 * M_PI / 180.0);
+        tilt.toValue = @(3.0 * M_PI / 180.0);
+        tilt.duration = 2.2;
+        tilt.autoreverses = YES;
+        tilt.repeatCount = HUGE_VALF;
+        tilt.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        tilt.beginTime = begin - (CFTimeInterval)i * 1.1;
+        [stage.layer addAnimation:tilt forKey:@"logoTilt"];
+    }
 }
 
 /// 艺术字 8 帧逐帧循环：2.4 秒一轮，回前台/低电量恢复时统一按同一个时间基准起跑
@@ -7456,8 +7552,10 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
 - (void)stopHeaderLogoAnimation {
     // 停就停在「正面 + 00 帧」这一个完全静态的画面，不动别的任何东西
-    [_logoRedSpinner.layer removeAnimationForKey:@"logoFlip"];
-    [_logoBlueSpinner.layer removeAnimationForKey:@"logoFlip"];
+    [_logoRedStage.layer removeAnimationForKey:@"logoFloat"];
+    [_logoBlueStage.layer removeAnimationForKey:@"logoFloat"];
+    [_logoRedStage.layer removeAnimationForKey:@"logoTilt"];
+    [_logoBlueStage.layer removeAnimationForKey:@"logoTilt"];
     _logoRedSpinner.layer.transform = CATransform3DIdentity;
     _logoBlueSpinner.layer.transform = CATransform3DIdentity;
 

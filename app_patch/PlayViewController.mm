@@ -307,6 +307,11 @@ static NSString *const kPrefPadHideSnapshot = @"nespad.hidesnapshot";
 
 /// 存档面板「快速档位」行专用 tag（与 0=自动、1~5=槽位区分）
 static const NSInteger kSaveQuickTag = 90;
+// v1.6.16 存档槽拆行标签：单人自动/双人自动/单人快速/双人快速
+static const NSInteger kSaveAuto1PTag = 10;
+static const NSInteger kSaveAuto2PTag = 11;
+static const NSInteger kSaveQuick1PTag = 12;
+static const NSInteger kSaveQuick2PTag = 13;
 
 /// 变速档位表：0.5 ~ 4.0 共 8 档，默认下标 1（1.0 倍速）
 static const double kSpeedSteps[8] = {0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0};
@@ -3006,9 +3011,16 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (NSString *)slotKindForSavePanelTag:(NSInteger)tag {
-    if (tag == kSaveQuickTag) return @"quick";
-    if (tag <= 0) return @"auto";
+    if (tag == kSaveQuickTag || tag == kSaveQuick1PTag || tag == kSaveQuick2PTag) return @"quick";
+    if (tag <= 0 || tag == kSaveAuto1PTag || tag == kSaveAuto2PTag) return @"auto";
     return [NSString stringWithFormat:@"slot%ld", (long)tag];
+}
+
+/// v1.6.16 拆行槽的模式：-1 手动共享，0 单人，1 双人
+- (NSInteger)savePanelModeForTag:(NSInteger)tag {
+    if (tag == kSaveAuto1PTag || tag == kSaveQuick1PTag) return 0;
+    if (tag == kSaveAuto2PTag || tag == kSaveQuick2PTag) return 1;
+    return -1;
 }
 
 - (BOOL)isManualSlotKind:(NSString *)slotKind {
@@ -5836,7 +5848,11 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 #pragma mark - 自绘存档面板（每槽「读」「存」直连）
 
 - (NSString *)savePanelPathForTag:(NSInteger)tag {
-    // 批次五十六：自动/快速槽按当前模式分流（联机绝不读到单人槽），手动槽共享
+    // v1.6.16 拆行：每行固定对应自己的文件，手动槽共享
+    if (tag == kSaveAuto1PTag) return [self autoStatePath];
+    if (tag == kSaveAuto2PTag) return [self doubleAutoStatePath];
+    if (tag == kSaveQuick1PTag) return [self quickStatePath];
+    if (tag == kSaveQuick2PTag) return [self doubleQuickStatePath];
     if (tag == kSaveQuickTag) return [self currentQuickStatePath];
     if (tag <= 0) return [self currentAutoStatePath];
     return [self statePathForSlot:tag - 1];
@@ -5914,7 +5930,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     // 批次十九：存档槽自持暂停来源位（玻璃面板已收回时仍保持暂停）
     [self acquirePauseSource:NESPauseSourceSlotPanel];
 
-    NSInteger rows = kSaveSlotCount + 2;
+    NSInteger rows = kSaveSlotCount + 4;   // v1.6.16 单双人自动/快速拆行共 9 行
     CGFloat panelW = MIN(W - 32.0, 620.0);
     CGFloat headerH = 46.0;
     CGFloat footerH = 44.0;
@@ -5964,12 +5980,17 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    for (NSInteger i = 0; i <= kSaveSlotCount + 1; i++) {
-        BOOL isQuick = (i == kSaveSlotCount + 1);
-        BOOL isAuto = (i == kSaveSlotCount);
-        NSInteger tag = isQuick ? kSaveQuickTag : (isAuto ? 0 : (i + 1));
-        NSString *path = isQuick ? [self currentQuickStatePath]
-                                 : (isAuto ? [self currentAutoStatePath] : [self statePathForSlot:i]);
+    for (NSInteger i = 0; i < rows; i++) {
+        BOOL isManual = (i < kSaveSlotCount);
+        BOOL isAuto = (i == kSaveSlotCount || i == kSaveSlotCount + 1);
+        BOOL isQuick = (i >= kSaveSlotCount + 2);
+        BOOL rowDouble = (i == kSaveSlotCount + 1 || i == kSaveSlotCount + 3);
+        NSInteger tag = isManual ? (i + 1)
+                        : (i == kSaveSlotCount ? kSaveAuto1PTag
+                        : (i == kSaveSlotCount + 1 ? kSaveAuto2PTag
+                        : (i == kSaveSlotCount + 2 ? kSaveQuick1PTag : kSaveQuick2PTag)));
+        NSString *path = [self savePanelPathForTag:tag];
+        BOOL modeMismatch = !isManual && (rowDouble != [self isDoubleModeGame]);
         BOOL exists = path.length > 0 && [fm fileExistsAtPath:path];
         CGFloat rowY = headerH + rowH * (CGFloat)i;
 
@@ -5981,8 +6002,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [panel addSubview:row];
 
         UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(pad, 0, nameW, rowH)];
-        name.text = isQuick ? @"快速存档（快捷面板）"
-                            : (isAuto ? @"自动存档" : [NSString stringWithFormat:@"槽 %ld", (long)(i + 1)]);
+        name.text = isManual ? [NSString stringWithFormat:@"槽 %ld", (long)(i + 1)]
+                    : (isAuto ? (rowDouble ? @"双人自动" : @"单人自动")
+                              : (rowDouble ? @"双人快速" : @"单人快速"));
         name.textColor = exists
             ? (day ? [UIColor colorWithWhite:0.0 alpha:0.85] : [UIColor colorWithWhite:1.0 alpha:0.92])
             : (day ? [UIColor colorWithWhite:0.0 alpha:0.45] : [UIColor colorWithWhite:1.0 alpha:0.55]);
@@ -5991,9 +6013,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
         // 批次五十六：模式徽标 + 游戏名/时间/帧号（元数据缺失的旧槽默认单人、只显示时间）
         NSDictionary *meta = exists ? [self metadataForStatePath:path] : nil;
-        BOOL badgeDouble = exists
-            ? [[self modeForStatePath:path metadata:meta] isEqualToString:@"double"]
-            : ((isAuto || isQuick) && [self isDoubleModeGame]);
+        BOOL badgeDouble = isManual
+            ? (exists && [[self modeForStatePath:path metadata:meta] isEqualToString:@"double"])
+            : rowDouble;
         if (exists || isAuto || isQuick) {
             CGFloat badgeH = MIN(20.0, MAX(16.0, rowH - 12.0));
             UIView *badge = [self modeBadgeViewDouble:badgeDouble day:day
@@ -6039,6 +6061,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         read.layer.borderWidth = 1.0;
         read.layer.borderColor = [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:0.70].CGColor;
         read.enabled = exists;
+        if (modeMismatch) { row.alpha = 0.55; }
         [read addTarget:self action:@selector(savePanelReadTapped:) forControlEvents:UIControlEventTouchUpInside];
         [row addSubview:read];
 
@@ -6077,12 +6100,23 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (void)savePanelReadTapped:(UIButton *)sender {
-    // 批次五十六：统一读档入口（双人房主同步载入/玩家2提示，单人本地载入并收面板）
+    NSInteger mode = [self savePanelModeForTag:sender.tag];
+    if (mode >= 0 && ((mode == 1) != [self isDoubleModeGame])) {
+        [self flashTip:(mode == 1 ? @"这是双人存档，请在双人模式读取" : @"这是单人存档，请在单人模式读取")
+           resumeAfter:NO];
+        return;
+    }
     NSString *path = [self savePanelPathForTag:sender.tag];
     [self performLoadForSlotKind:[self slotKindForSavePanelTag:sender.tag] path:path fromPanel:YES];
 }
 
 - (void)savePanelWriteTapped:(UIButton *)sender {
+    NSInteger mode = [self savePanelModeForTag:sender.tag];
+    if (mode >= 0 && ((mode == 1) != [self isDoubleModeGame])) {
+        [self flashTip:(mode == 1 ? @"双人槽请在双人模式保存" : @"单人槽请在单人模式保存")
+           resumeAfter:NO];
+        return;
+    }
     NSString *path = [self savePanelPathForTag:sender.tag];
     NSString *slotKind = [self slotKindForSavePanelTag:sender.tag];
     __weak PlayViewController *weakSelf = self;
