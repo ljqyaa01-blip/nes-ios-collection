@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.6.15 / Build 91
+# 版本：v1.6.16 / Build 92
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
 # 产物：build/Tunshi2.ipa（未签名或 ad-hoc 签名，需本地自签后安装）
@@ -41,8 +41,35 @@ if [ -f "$ROOT/roms.zip" ] && [ ! -d "$ROOT/roms" ]; then
   unzip -q -o "$ROOT/roms.zip" -d "$ROOT"
 fi
 if [ -d "$ROOT/app_patch" ]; then
-  log "应用双人游戏源码补丁..."
+  log "应用源码补丁..."
   cp -R "$ROOT/app_patch/." "$APP_SRC/"
+fi
+
+# v1.6.16：新素材以 base64 文本入仓（app_patch/assets_b64/*.b64），构建时解码入 app/
+# 覆盖旧卡带壳/logo/底图，新增八套皮肤；同时删除旧四套皮肤与旧 logo 背面/侧壁/帧图、旧底图 PNG
+rm -f "$APP_SRC"/skin_plastic_*.png "$APP_SRC"/skin_cartoon_*.png \
+      "$APP_SRC"/skin_glass_*.png "$APP_SRC"/skin_metal_*.png \
+      "$APP_SRC"/logo_pad_red_back*.png "$APP_SRC"/logo_pad_blue_back*.png \
+      "$APP_SRC"/logo_pad_red_side*.png "$APP_SRC"/logo_pad_blue_side*.png \
+      "$APP_SRC"/logo_title_ne_0*.png \
+      "$APP_SRC"/menu_bg_day.png "$APP_SRC"/menu_bg_night.png \
+      "$APP_SRC"/menu_bg_pegboard.png "$APP_SRC"/menu_bg.png "$APP_SRC"/menu_bg_raw.png
+if [ -d "$APP_SRC/assets_b64" ]; then
+  log "解码 v1.6.16 素材（皮肤/卡带壳/logo/洞洞板底图）..."
+  python3 - "$APP_SRC" <<'PYEOF'
+import base64, os, sys
+app = sys.argv[1]
+src = os.path.join(app, 'assets_b64')
+count = 0
+for name in sorted(os.listdir(src)):
+    if not name.endswith('.b64'):
+        continue
+    data = base64.b64decode(open(os.path.join(src, name), 'rb').read())
+    open(os.path.join(app, name[:-4]), 'wb').write(data)
+    count += 1
+print(f'[构建] 已解码素材 {count} 个')
+PYEOF
+  rm -rf "$APP_SRC/assets_b64"
 fi
 
 [ -d "$APP_SRC" ] || die "找不到应用源码目录: $APP_SRC"
@@ -62,6 +89,33 @@ done
 if [ -f "$ROOT/excluded_games.txt" ] && [ -d "$ROOT/roms" ]; then
   command -v python3 >/dev/null 2>&1 || die "过滤永久排除游戏需要 Python 3"
   python3 "$ROOT/scripts/filter_excluded_games.py"
+fi
+
+# v1.6.16 精简构建：默认只保留游戏库前 100 款，减小测试包体积。
+# 切回全量：GAME_LIMIT=0 ./build.sh（或把下面默认值改 0），仓库 ROM 分片与全量清单未动。
+GAME_LIMIT="${GAME_LIMIT:-100}"
+if [ "$GAME_LIMIT" -gt 0 ] && [ -f "$ROOT/roms/roms.json" ]; then
+  log "精简构建：只保留前 $GAME_LIMIT 款游戏（GAME_LIMIT=0 切回全量）..."
+  python3 - "$ROOT" "$GAME_LIMIT" <<'PYEOF'
+import json, os, sys
+root, limit = sys.argv[1], int(sys.argv[2])
+path = os.path.join(root, 'roms', 'roms.json')
+data = json.load(open(path, encoding='utf-8'))
+games = data['games'][:limit]
+data['games'] = games
+json.dump(data, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+keep_rom = {g['file'] for g in games}
+keep_frame = {g['id'].lower() + '.png' for g in games}
+for name in os.listdir(os.path.join(root, 'roms')):
+    if name.endswith('.nes') and name not in keep_rom:
+        os.remove(os.path.join(root, 'roms', name))
+frames = os.path.join(root, 'app', 'frames')
+if os.path.isdir(frames):
+    for name in os.listdir(frames):
+        if name.endswith('.png') and name not in keep_frame:
+            os.remove(os.path.join(frames, name))
+print(f'[构建] 精简后游戏 {len(games)} 款')
+PYEOF
 fi
 
 command -v xcrun >/dev/null 2>&1 || die "未找到 xcrun，请在 macOS 且已安装 Xcode Command Line Tools 的环境运行"
@@ -203,7 +257,7 @@ if [ -f "$ROM_FILE" ]; then
 fi
 
 # 应用图标、菜单背景、卡带框架图、标签栏图标与卡面图标（批次B：tab_*；批次C：card_* 三倍率日夜两套必须进 bundle，否则弹层与勾选退回自绘/空白；批次十八：pad_* 五图标三倍率日夜两套进 bundle；批次44：panel_* / panel2_* 面板图标 9 组三倍率日夜两套进 bundle；批次三十六：settings_* 设置页图标进出日志入口；批次三十九：menu_peg* 竖屏洞洞板平铺瓦片必须进 bundle，否则竖屏退回纯底色）
-for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/menu_peg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/settings_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/logo_title_ne_*.png "$APP_SRC"/logo_pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/skin_*.png "$APP_SRC"/sfx_*.m4a; do
+for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/menu_bg*.jpg "$APP_SRC"/menu_peg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/settings_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/logo_title_ne_*.png "$APP_SRC"/logo_pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/skin_*.png "$APP_SRC"/sfx_*.m4a; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
   fi
