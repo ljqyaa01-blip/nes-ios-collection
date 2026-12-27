@@ -14,6 +14,8 @@
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
+// 批次五十六：存档快照哈希校验（SHA256）
+#import <CommonCrypto/CommonDigest.h>
 
 static NSString *const kROMFileName = @"game.nes";
 static NSString *const kSaveFileName = @"tunshi2.sav";
@@ -1083,6 +1085,32 @@ static void NESApplyTextShadowToLabels(UIView *host) {
     /// 批次46：面板贴住屏幕下沿后，底部用来接住安全区的补白高度（保证面板整体尺寸基本不变）
     CGFloat _glassBottomSafeFill;
     UILabel *_glassAutoSaveValueLabel;
+
+    // ---- 批次五十六：双人联机播放器改造 ----
+    BOOL _wasLANGame;                 // 本局是否双人局（断线后存档仍走双人槽，防污染单人槽）
+    BOOL _exitingPlayer;              // 已开始退出（防 back_to_lobby / room_closed 重复退出）
+    BOOL _exitStepsDone;              // 退出收尾只执行一次
+    BOOL _applyingRemotePause;        // 应用远端暂停中（防 pause_state 回环广播）
+    BOOL _remotePauseActive;          // 当前暂停由对方发起（谁暂停谁恢复，本地关面板不误恢复）
+    BOOL _applyingRemoteSpeed;        // 应用房主调速中（玩家2本地调速拦截的豁免开关）
+    BOOL _stickSizeAdjusting;         // 大小滑杆调节中（摇杆钳制到顶提示只在此期间弹）
+    CFTimeInterval _lastStickMaxTipTime;   // 「摇杆已达最大尺寸」节流时间戳
+    CFTimeInterval _lastGuestSpeedTipTime; // 「双人模式由房主调速」节流时间戳
+    NSUInteger _simFrameCount;        // 模拟帧计数（存档元数据 / 快照 payload 的 frame）
+    const uint32_t *_pendingNetworkBuffer; // 联机多帧推进时待上屏的最后一帧
+    void (^_roundWillStartBlock)(void);    // 本播放器装到 lan.onRoundWillStart 的回调（销毁时比对清除）
+    BOOL _hostAutoSaveKnown;
+    NSUInteger _roundStartCount;       // round 开始次数（首局不提示复位）          // 玩家2已知房主自动存档开启（不再周期性请求快照）
+    NSString *_lastAutoSnapshotHash;  // 房主上次已发送的双人自动快照哈希（数据未变不重发）
+    NSString *_pendingSnapshotSaveKind;    // 等待对方 save_snapshot_ack 的存档种类（自动存档不提示）
+    NSString *_pendingLoadSlotKind;   // 房主发起的双人读档：槽位种类
+    NSString *_pendingLoadPath;       // 房主发起的双人读档：本地文件路径
+    NSString *_pendingLoadHash;       // 房主发起的双人读档：快照哈希
+    NSInteger _pendingLoadStage;      // 0 无 / 1 等 ready / 2 等落盘 ack / 3 等执行 ack
+    NSUInteger _pendingLoadToken;     // 双人读档超时令牌（防旧超时误伤新流程）
+    BOOL _pendingLoadFromPanel;       // 双人读档是否从存档槽面板发起（完成/中止时决定面板去留）
+    NSString *_guestAwaitingLoadKind; // 玩家2已备好快照、等房主 execute 的槽位种类
+    NSString *_guestAwaitingLoadHash; // 玩家2已备好快照的哈希
 }
 
 // 通道 B 回调（由 PadFallbackRecognizer 调用）
@@ -1225,7 +1253,7 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (void)startLoop;
 - (void)stopLoop;
 - (void)tick;
-- (void)runNetworkHostFrame;
+- (BOOL)runNetworkHostFrame;
 - (void)runNetworkGuestFrames;
 - (void)finishNetworkSimulationWithBuffer:(const uint32_t *)buffer;
 - (void)advanceTurboIfNeeded;
@@ -1298,6 +1326,55 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (void)handleLayoutDoneTapped;
 - (void)showHint:(NSString *)text;
 - (void)flashTip:(NSString *)text resumeAfter:(BOOL)resume;
+
+// 批次五十六：双人联机（复位 / 退出 / 同步暂停 / 房主调速 / 前后台 / 存档快照同步）
+- (BOOL)isLANConnected;
+- (BOOL)isLANHost;
+- (BOOL)isLANGuest;
+- (BOOL)isDoubleModeGame;
+- (NSString *)currentGameIdentifierForSave;
+- (NSString *)currentGameTitleForSave;
+- (void)installLANRoundCallback;
+- (void)setupLANControlHandlers;
+- (void)handleLANControlEvent:(NSNotification *)notification;
+- (void)applyRemotePauseState:(BOOL)paused;
+- (void)performExitSteps;
+- (void)beginExitWithLANAction:(nullable void (^)(NESLANSession *lan))lanAction;
+- (void)clearStickRadiusNormalizedAndPersist;
+- (NSString *)doubleAutoStatePath;
+- (NSString *)doubleQuickStatePath;
+- (NSString *)currentAutoStatePath;
+- (NSString *)currentQuickStatePath;
+- (NSString *)pathForSlotKind:(NSString *)slotKind doubleMode:(BOOL)doubleMode;
+- (NSString *)slotKindForSavePanelTag:(NSInteger)tag;
+- (BOOL)isManualSlotKind:(NSString *)slotKind;
+- (NSString *)sha256HexForData:(nullable NSData *)data;
+- (NSString *)sha256HexForFileAtPath:(nullable NSString *)path;
+- (nullable NSDictionary *)metadataForStatePath:(nullable NSString *)path;
+- (NSString *)modeForStatePath:(nullable NSString *)path metadata:(nullable NSDictionary *)metadata;
+- (void)writeMetadataForStatePath:(NSString *)path
+                             mode:(NSString *)mode
+                            frame:(NSUInteger)frame
+                          savedAt:(NSTimeInterval)savedAt
+                           gameId:(NSString *)gameId
+                            title:(NSString *)title;
+- (void)writeMetadataAfterSaveToPath:(NSString *)path;
+- (BOOL)sendSnapshotForSlotKind:(NSString *)slotKind path:(NSString *)path purpose:(NSString *)purpose;
+- (void)requestHostSnapshotForSlotKind:(NSString *)slotKind;
+- (BOOL)performSaveForSlotKind:(NSString *)slotKind path:(NSString *)path;
+- (void)performLoadForSlotKind:(NSString *)slotKind path:(NSString *)path fromPanel:(BOOL)fromPanel;
+- (void)confirmOverwriteIfNeededForSlotKind:(NSString *)slotKind
+                                       path:(NSString *)path
+                                 completion:(void (^)(void))completion;
+- (void)hostBeginDoubleLoadForSlotKind:(NSString *)slotKind path:(NSString *)path fromPanel:(BOOL)fromPanel;
+- (void)hostAbortDoubleLoadWithTip:(NSString *)tip;
+- (void)hostExecuteDoubleLoad;
+- (void)guestHandleLoadSnapshotRequest:(NSDictionary *)payload;
+- (void)handleSnapshotData:(NSDictionary *)payload;
+- (void)handleSnapshotAck:(NSDictionary *)payload;
+- (void)handleSaveSnapshotRequest:(NSDictionary *)payload;
+- (void)performAutoSaveForceRequest:(BOOL)forceRequest localGuestFallback:(BOOL)localGuestFallback;
+- (UIView *)modeBadgeViewDouble:(BOOL)isDouble day:(BOOL)day frame:(CGRect)frame;
 
 @end
 
@@ -2001,11 +2078,17 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [nc addObserver:self selector:@selector(handleNESSettingChanged:)
                name:NESSettingDidChangeNotification object:nil];
 
+    // 批次五十六：双人控制事件（暂停/调速/退出/快照等）与 round 开始回调
+    [self setupLANControlHandlers];
+
     [self loadGame];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+
+    // 批次五十六：onRoundWillStart 归播放器用，上屏时再确认一次（防菜单层中途改写）
+    [self installLANRoundCallback];
 
     // 第二次强制重排：等视图真正上屏后按最终尺寸再算一遍，避免首帧 bounds 未定
     _screenView.frame = self.view.bounds;
@@ -2075,13 +2158,22 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    // 批次五十六：清掉本播放器装的 round 回调防野指针；若已被新播放器替换则不误清
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (_roundWillStartBlock && lan.onRoundWillStart == _roundWillStartBlock) {
+        lan.onRoundWillStart = nil;
+    }
+    _roundWillStartBlock = nil;
     if (_link) {
         [_link invalidate];
         _link = nil;
     }
     [self saveBattery];
-    if (_autoSaveEnabled) {
-        [self performAutoSave];
+    // 批次五十六：正常退出已在退出收尾里存过，这里不重复存；
+    // 否则退出回大厅后连接已断，重复存会把双人进度写进单人自动槽。
+    // 非正常销毁且为玩家2时本地落一份双人自动槽兜底（请求房主快照已来不及回收）。
+    if (_autoSaveEnabled && !_exitingPlayer) {
+        [self performAutoSaveForceRequest:NO localGuestFallback:YES];
     }
     [_core unload];
 }
@@ -2474,7 +2566,17 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         radius = _stickRadiusNormalized * minEdge;
     }
     CGFloat maxRadius = MIN(W * 0.24, H * 0.44);
-    if (radius > maxRadius) radius = maxRadius;
+    if (radius > maxRadius) {
+        radius = maxRadius;
+        // 批次五十六：钳制到顶时给提示（只在大小滑杆调节期间、2.5 秒节流，防布局回调刷屏）
+        if (_stickSizeAdjusting) {
+            CFTimeInterval nowTip = CACurrentMediaTime();
+            if (nowTip - _lastStickMaxTipTime > 2.5) {
+                _lastStickMaxTipTime = nowTip;
+                [self flashTip:@"摇杆已达最大尺寸" resumeAfter:NO];
+            }
+        }
+    }
     // 摇杆半径硬下限 30pt（原 46pt）
     if (radius < 30.0) radius = 30.0;
 
@@ -2769,11 +2871,20 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     NSString *path = [self resolveROMPath];
     if (!path) {
         [self showHint:@"未找到游戏 ROM\n请把 game.nes 放入 App 的「文档」目录后重新打开"];
+        // 批次五十六：联机时本机缺游戏要明确告诉对方，别让房主无限等 ready
+        NESLANSession *lanMissing = [NESLANSession sharedSession];
+        if (lanMissing.isConnected) {
+            [lanMissing reportGameMissing:(self.romIdentifier.length > 0 ? self.romIdentifier : @"")];
+        }
         return;
     }
 
     if (![_core loadROMAtPath:path]) {
         [self showHint:@"游戏加载失败\n请确认 ROM 文件完整"];
+        NESLANSession *lanMissing = [NESLANSession sharedSession];
+        if (lanMissing.isConnected) {
+            [lanMissing reportGameMissing:(self.romIdentifier.length > 0 ? self.romIdentifier : path.lastPathComponent.stringByDeletingPathExtension)];
+        }
         return;
     }
 
@@ -2782,9 +2893,17 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     NESLANSession *lan = [NESLANSession sharedSession];
     if (lan.isConnected) {
+        _wasLANGame = YES;
         NSString *gameIdentifier = self.romIdentifier.length > 0 ? self.romIdentifier : path.lastPathComponent.stringByDeletingPathExtension;
         NSString *gameTitle = self.romTitle.length > 0 ? self.romTitle : gameIdentifier;
         [lan configureGameIdentifier:gameIdentifier title:gameTitle];
+        // 批次五十六：速度以房主为准——房主进局即广播当前档位；
+        // 玩家2主动 sync_request 请房主重发暂停/速度，避免两边本地偏好不一致
+        if (lan.role == NESLANRoleHost) {
+            [lan notifySpeedIndex:_speedIndex];
+        } else if (lan.role == NESLANRoleGuest) {
+            [lan sendControlEvent:@"sync_request" payload:@{}];
+        }
     }
 
     double fps = _core.frameRate > 1.0 ? _core.frameRate : 60.0;
@@ -2805,6 +2924,11 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [self startLoop];
 
     // 菜单长按「快速读档」：ROM 与电池存档就绪后，再把指定即时存档套上去
+    // 批次五十六：联机局禁止本地套单人存档（必然分叉），双人读档统一走房主快照流程
+    if (self.pendingStatePath.length > 0 && lan.isConnected) {
+        NSLog(@"[双人] 联机局忽略菜单传入的本地存档 %@", self.pendingStatePath.lastPathComponent);
+        self.pendingStatePath = nil;
+    }
     if (self.pendingStatePath.length > 0) {
         NSString *pending = self.pendingStatePath;
         self.pendingStatePath = nil;
@@ -2832,12 +2956,149 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     return [docs stringByAppendingPathComponent:name];
 }
 
-/// 自动存档独立槽位：<key>.auto.sta
+/// 自动存档独立槽位（单人）：<key>.auto.sta —— 批次五十六保持原名，兼容旧档
 - (NSString *)autoStatePath {
     NSString *docs = [self documentsDirectory];
     if (!docs) return nil;
     NSString *name = [NSString stringWithFormat:@"%@.auto.sta", _saveKey];
     return [docs stringByAppendingPathComponent:name];
+}
+
+// 批次五十六：双人自动存档独立文件 <key>.auto2p.sta，与单人互不覆盖
+- (NSString *)doubleAutoStatePath {
+    NSString *docs = [self documentsDirectory];
+    if (!docs) return nil;
+    NSString *name = [NSString stringWithFormat:@"%@.auto2p.sta", _saveKey];
+    return [docs stringByAppendingPathComponent:name];
+}
+
+// 批次五十六：双人快速存档独立文件 <key>.quick2p.sta（单人仍为 <key>.quick.sta）
+- (NSString *)doubleQuickStatePath {
+    NSString *docs = [self documentsDirectory];
+    if (!docs) return nil;
+    NSString *name = [NSString stringWithFormat:@"%@.quick2p.sta", _saveKey];
+    return [docs stringByAppendingPathComponent:name];
+}
+
+/// 批次五十六：按当前模式选自动槽（联机/曾联机走双人槽，绝不读到单人槽）
+- (NSString *)currentAutoStatePath {
+    return [self isDoubleModeGame] ? [self doubleAutoStatePath] : [self autoStatePath];
+}
+
+/// 批次五十六：按当前模式选快速槽
+- (NSString *)currentQuickStatePath {
+    return [self isDoubleModeGame] ? [self doubleQuickStatePath] : [self quickStatePath];
+}
+
+/// 批次五十六：槽位种类（auto / quick / slot1~slot5）到文件路径；手动槽单双人共享同一文件
+- (NSString *)pathForSlotKind:(NSString *)slotKind doubleMode:(BOOL)doubleMode {
+    if ([slotKind isEqualToString:@"auto"]) {
+        return doubleMode ? [self doubleAutoStatePath] : [self autoStatePath];
+    }
+    if ([slotKind isEqualToString:@"quick"]) {
+        return doubleMode ? [self doubleQuickStatePath] : [self quickStatePath];
+    }
+    if ([slotKind hasPrefix:@"slot"]) {
+        NSInteger n = [[slotKind substringFromIndex:4] integerValue];
+        if (n >= 1 && n <= kSaveSlotCount) return [self statePathForSlot:n - 1];
+    }
+    return nil;
+}
+
+- (NSString *)slotKindForSavePanelTag:(NSInteger)tag {
+    if (tag == kSaveQuickTag) return @"quick";
+    if (tag <= 0) return @"auto";
+    return [NSString stringWithFormat:@"slot%ld", (long)tag];
+}
+
+- (BOOL)isManualSlotKind:(NSString *)slotKind {
+    return [slotKind hasPrefix:@"slot"];
+}
+
+#pragma mark - 批次五十六：存档元数据与哈希
+
+/// 元数据 sidecar：<存档文件>.meta.json，含 mode/gameId/gameTitle/savedAt/frame/role
+- (NSString *)metaPathForStatePath:(NSString *)path {
+    return path.length > 0 ? [path stringByAppendingString:@".meta.json"] : nil;
+}
+
+- (nullable NSDictionary *)metadataForStatePath:(nullable NSString *)path {
+    NSString *metaPath = [self metaPathForStatePath:path];
+    if (metaPath.length == 0) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:metaPath];
+    if (data.length == 0) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+
+/// 模式判定：优先元数据；无元数据的旧手动槽默认单人，双人自动/快速槽按文件名判双人
+- (NSString *)modeForStatePath:(nullable NSString *)path metadata:(nullable NSDictionary *)metadata {
+    NSString *mode = [metadata[@"mode"] isKindOfClass:[NSString class]] ? metadata[@"mode"] : nil;
+    if ([mode isEqualToString:@"double"] || [mode isEqualToString:@"single"]) return mode;
+    NSString *name = path.lastPathComponent ?: @"";
+    if ([name containsString:@".auto2p."] || [name containsString:@".quick2p."]) return @"double";
+    return @"single";
+}
+
+- (void)writeMetadataForStatePath:(NSString *)path
+                             mode:(NSString *)mode
+                            frame:(NSUInteger)frame
+                          savedAt:(NSTimeInterval)savedAt
+                           gameId:(NSString *)gameId
+                            title:(NSString *)title {
+    NSString *metaPath = [self metaPathForStatePath:path];
+    if (metaPath.length == 0) return;
+    NESLANSession *lan = [NESLANSession sharedSession];
+    NSString *role = @"single";
+    if ([mode isEqualToString:@"double"]) {
+        role = (lan.role == NESLANRoleHost) ? @"host" : ((lan.role == NESLANRoleGuest) ? @"guest" : @"double");
+    }
+    NSDictionary *meta = @{
+        @"mode": mode ?: @"single",
+        @"gameId": gameId ?: @"",
+        @"gameTitle": title ?: @"",
+        @"savedAt": @(savedAt > 0 ? savedAt : [[NSDate date] timeIntervalSince1970]),
+        @"frame": @(frame),
+        @"role": role,
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
+    if (data.length > 0) [data writeToFile:metaPath atomically:YES];
+}
+
+/// 本地保存成功后按文件名/当前模式补写元数据（所有 saveStateToPath 调用点统一覆盖）
+- (void)writeMetadataAfterSaveToPath:(NSString *)path {
+    NSString *name = path.lastPathComponent ?: @"";
+    NSString *mode = nil;
+    if ([name containsString:@".auto2p."] || [name containsString:@".quick2p."]) {
+        mode = @"double";
+    } else if ([name containsString:@".auto."] || [name containsString:@".quick."]) {
+        mode = @"single";
+    } else {
+        // 手动共享槽：按当前模式标注
+        mode = [self isDoubleModeGame] ? @"double" : @"single";
+    }
+    [self writeMetadataForStatePath:path
+                               mode:mode
+                              frame:_simFrameCount
+                            savedAt:[[NSDate date] timeIntervalSince1970]
+                             gameId:[self currentGameIdentifierForSave]
+                              title:[self currentGameTitleForSave]];
+}
+
+- (NSString *)sha256HexForData:(nullable NSData *)data {
+    if (data.length == 0) return @"";
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+- (NSString *)sha256HexForFileAtPath:(nullable NSString *)path {
+    if (path.length == 0) return @"";
+    return [self sha256HexForData:[NSData dataWithContentsOfFile:path]];
 }
 
 - (NSString *)describeTimeForPath:(nullable NSString *)path {
@@ -2857,6 +3118,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     BOOL ok = [_core saveStateToPath:path];
     if (!ok) {
         NSLog(@"[存档] 即时存档写入失败: %@", path);
+    } else {
+        // 批次五十六：手动槽共享靠元数据区分单/双人，每次保存都刷新 sidecar
+        [self writeMetadataAfterSaveToPath:path];
     }
     return ok;
 }
@@ -2866,6 +3130,11 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     BOOL ok = [_core loadStateFromPath:path];
     if (ok) {
         _frameCount = 0;
+        // 批次五十六：帧计数对齐到存档元数据记录的帧号（无元数据旧档归零）
+        NSDictionary *meta = [self metadataForStatePath:path];
+        NSNumber *frame = [meta[@"frame"] isKindOfClass:[NSNumber class]] ? meta[@"frame"] : nil;
+        _simFrameCount = frame ? (NSUInteger)frame.unsignedLongLongValue : 0;
+        _liveLocalMask = 0;
         [self releaseAllPadButtons];
         [_core releaseAllButtons];
     }
@@ -2893,26 +3162,35 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     }
 }
 
-- (void)runNetworkHostFrame {
+/// 批次五十六：返回是否真的推进了一帧；上屏/自动存档收尾由 tick 统一做（多帧只上屏最后一帧）
+- (BOOL)runNetworkHostFrame {
     NESLANSession *lan = [NESLANSession sharedSession];
     [self advanceTurboIfNeeded];
     uint32_t hostMask = 0;
     uint32_t guestMask = 0;
     uint32_t localMask = _liveLocalMask;
-    if (![lan prepareHostFrameWithLocalMask:localMask hostMask:&hostMask guestMask:&guestMask]) return;
+    if (![lan prepareHostFrameWithLocalMask:localMask hostMask:&hostMask guestMask:&guestMask]) return NO;
 
     [_core setButtonMask:hostMask player:0];
     [_core setButtonMask:guestMask player:1];
     [_core runFrame];
+    _simFrameCount++;
     [lan commitPreparedHostFrame];
     [_core flushAudioStage];
-    [self finishNetworkSimulationWithBuffer:_core.pixelBuffer];
+    _pendingNetworkBuffer = _core.pixelBuffer;
+    return YES;
 }
 
 - (void)runNetworkGuestFrames {
     NESLANSession *lan = [NESLANSession sharedSession];
     const uint32_t *buffer = NULL;
-    for (NSInteger i = 0; i < 2; i++) {
+    // 批次五十六：消费上限随房主速度放宽（1 倍 2 帧追赶余量，4 倍最多 8 帧），
+    // 否则房主加速后玩家2帧队列只进不出、延迟越积越大
+    double speed = [self currentSpeed];
+    NSInteger maxFrames = (NSInteger)ceil(speed * 2.0);
+    if (maxFrames < 2) maxFrames = 2;
+    if (maxFrames > 8) maxFrames = 8;
+    for (NSInteger i = 0; i < maxFrames; i++) {
         uint32_t hostMask = 0;
         uint32_t guestMask = 0;
         if (![lan consumeGuestFrameWithHostMask:&hostMask guestMask:&guestMask]) break;
@@ -2920,6 +3198,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [_core setButtonMask:hostMask player:0];
         [_core setButtonMask:guestMask player:1];
         [_core runFrame];
+        _simFrameCount++;
         [_core flushAudioStage];
         buffer = _core.pixelBuffer;
     }
@@ -2957,10 +3236,43 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 - (void)tick {
     NESLANSession *lan = [NESLANSession sharedSession];
     if (lan.isConnected) {
+        _wasLANGame = YES;
         [lan updateLocalInputMask:_liveLocalMask paused:_paused];
         if (_paused || !_romReady || !lan.gameSynchronized) return;
         if (lan.role == NESLANRoleHost) {
-            [self runNetworkHostFrame];
+            // 批次五十六：房主按速度累加器决定本 tick 推进帧数（沿用单人累加与上限保护，0.5~4 倍）
+            double speed = [self currentSpeed];
+            if (speed < 0.5) speed = 0.5;
+            if (speed > 4.0) speed = 4.0;
+            _speedAcc += speed;
+            NSInteger frames = 0;
+            while (_speedAcc >= 1.0 && frames < 4) {
+                _speedAcc -= 1.0;
+                frames += 1;
+            }
+            if (_speedAcc > 4.0) _speedAcc = 0.0;   // 防御：异常累积直接归零
+            if (frames <= 0) return;               // 低于 1 倍速的空 tick：不推进、不上屏
+            _pendingNetworkBuffer = NULL;
+            double tickStart = CACurrentMediaTime();
+            NSInteger done = 0;
+            for (NSInteger f = 0; f < frames; f++) {
+                // 单帧时间预算与单人一致，超时放弃本 tick 剩余帧并把额度退回累加器（封顶防雪崩）
+                if (f > 0 && CACurrentMediaTime() - tickStart > 0.012) {
+                    _speedAcc += (double)(frames - f);
+                    if (_speedAcc > 4.0) _speedAcc = 4.0;
+                    break;
+                }
+                if (![self runNetworkHostFrame]) {
+                    // 玩家2输入未到/超出确认窗口：剩余帧额度退回，等下一 tick 再试
+                    _speedAcc += (double)(frames - f);
+                    if (_speedAcc > 4.0) _speedAcc = 4.0;
+                    break;
+                }
+                done++;
+            }
+            if (done > 0 && _pendingNetworkBuffer) {
+                [self finishNetworkSimulationWithBuffer:_pendingNetworkBuffer];
+            }
         } else if (lan.role == NESLANRoleGuest) {
             [self runNetworkGuestFrames];
         }
@@ -3000,6 +3312,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [self advanceTurboIfNeeded];
 
         [_core runFrame];
+        _simFrameCount++;
         _fpsWindowFrames++;
         // 音频必须每帧冲刷一次：核心一帧内会多次回调音频，暂存区若不冲刷会积压近 1 秒
         // 才批量送出，表现为音乐断续、爆音，变速时进一步恶化成卡顿
@@ -3060,14 +3373,38 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (void)performAutoSave {
+    [self performAutoSaveForceRequest:NO localGuestFallback:NO];
+}
+
+/// 批次五十六：自动存档拆分。
+/// 单人写 <key>.auto.sta（原名兼容）；双人写 <key>.auto2p.sta，且只由房主生成快照
+/// 经 save_snapshot_data 同步给玩家2落同一份（哈希未变不重发，控制包大小）。
+/// 玩家2周期性自动存档不写自己的核心（帧可能滞后），改为请求房主快照；
+/// 已知房主自动存档开启后停发请求。退出/切后台 forceRequest 强制请求一次。
+- (void)performAutoSaveForceRequest:(BOOL)forceRequest localGuestFallback:(BOOL)localGuestFallback {
     if (!_romReady) return;
-    NSString *path = [self autoStatePath];
+    NESLANSession *lan = [NESLANSession sharedSession];
+    BOOL doubleMode = [self isDoubleModeGame];
+
+    if (doubleMode && lan.isConnected && lan.role == NESLANRoleGuest && !localGuestFallback) {
+        if (forceRequest || !_hostAutoSaveKnown) {
+            [self requestHostSnapshotForSlotKind:@"auto"];
+        }
+        [self saveBattery];
+        return;
+    }
+
+    NSString *path = doubleMode ? [self doubleAutoStatePath] : [self autoStatePath];
     if (![self saveStateToPath:path]) {
         if (!_autoSaveWarned) {
             _autoSaveWarned = YES;
             NSLog(@"[自动存档] 写入失败，已停止重复提示");
         }
         return;
+    }
+    // 房主：把同一份快照同步给玩家2（sendSnapshot 内部按哈希去重）
+    if (doubleMode && lan.isConnected && lan.role == NESLANRoleHost) {
+        [self sendSnapshotForSlotKind:@"auto" path:path purpose:@"save"];
     }
     [self saveBattery];
 }
@@ -3076,11 +3413,14 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 #pragma mark - 前后台
 
 - (void)handleResignActive {
+    // 批次五十六：切后台先通知对方（对方提示等待），暂停本身走 setPaused 的 pause_state 同步
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (lan.isConnected) [lan notifyBackground:YES];
     [self acquirePauseSource:NESPauseSourceExternal];
     [self setPaused:YES];
     [self saveBattery];
     if (_autoSaveEnabled) {
-        [self performAutoSave];
+        [self performAutoSaveForceRequest:YES localGuestFallback:NO];
     }
 }
 
@@ -3105,6 +3445,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (void)handleBecomeActive {
+    // 批次五十六：回前台通知对方；恢复仍走 setPaused 广播（对方暂停时不误恢复，见 setPaused）
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (lan.isConnected) [lan notifyBackground:NO];
     // 批次十九：面板在场时保持暂停；仅普通暂停在回前台后恢复
     [self releasePauseSource:NESPauseSourceExternal];
     if (_pauseSources == 0) [self setPaused:NO];
@@ -3115,6 +3458,13 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (void)setPaused:(BOOL)paused {
+    // 批次五十六：谁暂停谁恢复——对方暂停期间，本地关面板/提示到期等恢复动作不生效，
+    // 等对方 pause_state 恢复（或 round 开始/读档执行时统一清）。应用远端状态时豁免。
+    if (!paused && _remotePauseActive && !_applyingRemotePause && !_exitingPlayer) {
+        [self refreshPauseLabelState];
+        return;
+    }
+    BOOL changed = (_paused != paused);
     _paused = paused;
     if (paused) {
         _fpsWindowStart = CACurrentMediaTime();
@@ -3141,7 +3491,14 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     }
 
     NESLANSession *lan = [NESLANSession sharedSession];
-    if (lan.isConnected) [lan updateLocalInputMask:_liveLocalMask paused:paused];
+    if (lan.isConnected) {
+        [lan updateLocalInputMask:_liveLocalMask paused:paused];
+        // 批次五十六：同步暂停——面板类暂停（玻璃/存档槽/布局/调大小）都走 setPaused，
+        // 在此统一广播即可全覆盖；应用远端暂停时不回发防回环，退出收尾不广播
+        if (changed && !_applyingRemotePause && !_exitingPlayer) {
+            [lan notifyPauseState:paused];
+        }
+    }
 }
 
 - (void)saveBattery {
@@ -3149,6 +3506,601 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     if (![_core saveBatteryToPath:_savePath]) {
         NSLog(@"[存档] 电池存档写入失败，可能该 ROM 不支持电池存档");
     }
+}
+
+#pragma mark - 批次五十六：双人联机控制（复位/退出/暂停/调速/前后台/快照同步）
+
+- (BOOL)isLANConnected {
+    return [NESLANSession sharedSession].isConnected;
+}
+
+- (BOOL)isLANHost {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    return lan.isConnected && lan.role == NESLANRoleHost;
+}
+
+- (BOOL)isLANGuest {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    return lan.isConnected && lan.role == NESLANRoleGuest;
+}
+
+/// 本局是否双人模式：已连接，或本局曾联机（断线后存档仍走双人槽，防污染单人进度）
+- (BOOL)isDoubleModeGame {
+    return _wasLANGame || [self isLANConnected];
+}
+
+- (NSString *)currentGameIdentifierForSave {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (lan.isConnected && lan.currentGameIdentifier.length > 0) return lan.currentGameIdentifier;
+    if (self.romIdentifier.length > 0) return self.romIdentifier;
+    return _saveKey ?: @"game";
+}
+
+- (NSString *)currentGameTitleForSave {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (lan.isConnected && lan.currentGameTitle.length > 0) return lan.currentGameTitle;
+    if (self.romTitle.length > 0) return self.romTitle;
+    return [self currentGameIdentifierForSave];
+}
+
+/// onRoundWillStart 归播放器用：双方同帧复位核心、清帧计数、释放按键、解除暂停
+- (void)installLANRoundCallback {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (_roundWillStartBlock && lan.onRoundWillStart == _roundWillStartBlock) return;
+    __weak PlayViewController *weakSelf = self;
+    void (^block)(void) = ^{
+        __strong PlayViewController *s = weakSelf;
+        if (!s || s->_exitingPlayer) return;
+        if (s->_core) [s->_core reset];
+        s->_frameCount = 0;
+        s->_simFrameCount = 0;
+        s->_speedAcc = 0.0;
+        s->_liveLocalMask = 0;
+        s->_lastAutoSnapshotHash = nil;
+        s->_hostAutoSaveKnown = NO;
+        s->_pendingLoadStage = 0;
+        s->_pendingLoadToken++;
+        s->_pendingSnapshotSaveKind = nil;
+        s->_guestAwaitingLoadKind = nil;
+        s->_guestAwaitingLoadHash = nil;
+        [s releaseAllPadButtons];
+        if (s->_core) [s->_core releaseAllButtons];
+        // 收掉可能开着的面板并解除暂停；双方都会收到 round 开始，不再回发 pause_state
+        s->_applyingRemotePause = YES;
+        s->_remotePauseActive = NO;
+        if (s->_glassPanel) [s dismissGlassPanelAndResume:NO];
+        [s removeSavePanelView];
+        [s removeQuickPanelView];
+        if (s->_tunePanel) [s closeTunePanel];
+        if (s->_layoutEditing) [s exitLayoutEditMode];
+        s->_pauseSources = NESPauseSourceNone;
+        [s setPaused:NO];
+        s->_applyingRemotePause = NO;
+        s->_roundStartCount++;
+        if (s->_roundStartCount > 1) [s flashTip:@"已同步复位" resumeAfter:NO];
+    };
+    _roundWillStartBlock = [block copy];
+    lan.onRoundWillStart = _roundWillStartBlock;
+}
+
+- (void)setupLANControlHandlers {
+    if ([self isLANConnected]) _wasLANGame = YES;
+    [self installLANRoundCallback];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleLANControlEvent:)
+                                                 name:NESLANControlEventNotification
+                                               object:nil];
+}
+
+/// 应用远端暂停/恢复（不回发）；本地面板在场时恢复只清远端标记、不强行开跑
+- (void)applyRemotePauseState:(BOOL)paused {
+    if (paused) {
+        _remotePauseActive = YES;
+        _applyingRemotePause = YES;
+        [self setPaused:YES];
+        _applyingRemotePause = NO;
+        [self flashTip:@"对方已暂停" resumeAfter:NO];
+        return;
+    }
+    _remotePauseActive = NO;
+    BOOL blockedLocally = (_pauseSources != 0 || _glassPanel || _savePanel || _quickPanel || _tunePanel || _layoutEditing);
+    if (!blockedLocally) {
+        _applyingRemotePause = YES;
+        [self setPaused:NO];
+        _applyingRemotePause = NO;
+        [self flashTip:@"对方已恢复，继续游戏" resumeAfter:NO];
+    } else {
+        [self flashTip:@"对方已恢复" resumeAfter:NO];
+    }
+}
+
+/// 退出收尾（原 glassExitTapped 逻辑）：先存档（连接尚在，玩家2才能请求房主自动快照），再停循环回菜单
+- (void)performExitSteps {
+    if (_exitStepsDone) return;
+    _exitStepsDone = YES;
+    [self saveBattery];
+    if (_autoSaveEnabled) [self performAutoSaveForceRequest:YES localGuestFallback:NO];
+    [self setPaused:YES];
+    [self stopLoop];
+    _pauseSources = NESPauseSourceNone;
+    if ([self.delegate respondsToSelector:@selector(playViewControllerDidRequestExit:)]) {
+        [self.delegate playViewControllerDidRequestExit:self];
+    }
+}
+
+/// 本地发起退出：先置退出标记防 back_to_lobby/room_closed 回声重复退出，
+/// 连接尚在时先存档（玩家2请求房主自动快照/房主发送快照），再执行协议动作
+/// （backToLobby/dissolveRoom/nil），最后走收尾；收尾里会再本地落一份双人自动槽兜底。
+- (void)beginExitWithLANAction:(nullable void (^)(NESLANSession *lan))lanAction {
+    if (_exitingPlayer) return;
+    _exitingPlayer = YES;
+    // 先存档再断协议：玩家2的自动快照请求、房主的自动快照发送都需要在连接尚在时发出
+    [self saveBattery];
+    if (_autoSaveEnabled) [self performAutoSaveForceRequest:YES localGuestFallback:NO];
+    if (lanAction) lanAction([NESLANSession sharedSession]);
+    // performExitSteps 会再存一次：连接已断时双人自动槽本地落盘兜底，内容一致无副作用
+    [self performExitSteps];
+}
+
+- (void)handleLANControlEvent:(NSNotification *)notification {
+    NSString *event = [notification.userInfo[@"event"] isKindOfClass:[NSString class]]
+        ? notification.userInfo[@"event"] : nil;
+    NSDictionary *payload = [notification.userInfo[@"payload"] isKindOfClass:[NSDictionary class]]
+        ? notification.userInfo[@"payload"] : @{};
+    if (_exitingPlayer) {
+        // 退出窗口内只接收存档快照落盘（如退出时请求的双人自动存档），其余事件忽略防重复退出
+        if ([event isEqualToString:@"save_snapshot_data"]) [self handleSnapshotData:payload];
+        return;
+    }
+    if (event.length == 0) return;
+    _wasLANGame = YES;
+
+    if ([event isEqualToString:@"back_to_lobby"] || [event isEqualToString:@"room_closed"]) {
+        BOOL dissolved = [event isEqualToString:@"room_closed"];
+        // 先置退出标记防重复，提示一小会儿再自动退出回菜单
+        _exitingPlayer = YES;
+        [self flashTip:(dissolved ? @"房主已解散房间" : @"对方已回大厅") resumeAfter:NO];
+        __weak PlayViewController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong PlayViewController *s = weakSelf;
+            if (s) [s performExitSteps];
+        });
+        return;
+    }
+    if ([event isEqualToString:@"pause_state"]) {
+        NSNumber *paused = [payload[@"paused"] isKindOfClass:[NSNumber class]] ? payload[@"paused"] : nil;
+        if (paused) [self applyRemotePauseState:paused.boolValue];
+        return;
+    }
+    if ([event isEqualToString:@"speed_index"]) {
+        NSNumber *index = [payload[@"index"] isKindOfClass:[NSNumber class]] ? payload[@"index"] : nil;
+        if (index) {
+            _applyingRemoteSpeed = YES;
+            [self setSpeedIndex:index.integerValue announce:NO];
+            _applyingRemoteSpeed = NO;
+            [self refreshGlassPanelDynamicLabels];
+            [self refreshTunePanelLabels];
+        }
+        return;
+    }
+    if ([event isEqualToString:@"background"]) {
+        [self flashTip:@"对方切到后台，已暂停等待" resumeAfter:NO];
+        return;
+    }
+    if ([event isEqualToString:@"foreground"]) {
+        [self flashTip:@"对方已回来" resumeAfter:NO];
+        return;
+    }
+    if ([event isEqualToString:@"game_missing"]) {
+        [self flashTip:@"对方缺少该游戏" resumeAfter:NO];
+        return;
+    }
+    if ([event isEqualToString:@"reset_request"]) {
+        // 真正的同帧复位由协议层定帧后经 onRoundWillStart 下发，这里只提示
+        [self flashTip:@"对方请求同步复位" resumeAfter:NO];
+        return;
+    }
+    if ([event isEqualToString:@"sync_request"]) {
+        // 房主重发当前暂停/速度，玩家2进局或重连后对齐
+        if ([self isLANHost]) {
+            NESLANSession *lan = [NESLANSession sharedSession];
+            [lan notifySpeedIndex:_speedIndex];
+            [lan notifyPauseState:_paused];
+        }
+        return;
+    }
+    if ([event isEqualToString:@"save_snapshot_request"]) {
+        [self handleSaveSnapshotRequest:payload];
+        return;
+    }
+    if ([event isEqualToString:@"save_snapshot_data"]) {
+        [self handleSnapshotData:payload];
+        return;
+    }
+    if ([event isEqualToString:@"save_snapshot_ack"]) {
+        [self handleSnapshotAck:payload];
+        return;
+    }
+    if ([event isEqualToString:@"load_snapshot_request"]) {
+        [self guestHandleLoadSnapshotRequest:payload];
+        return;
+    }
+}
+
+#pragma mark - 批次五十六：存档快照同步（房主快照为准）
+
+/// 房主把已落盘的存档文件作为快照发给玩家2；自动快照哈希未变时跳过（省流量）
+- (BOOL)sendSnapshotForSlotKind:(NSString *)slotKind path:(NSString *)path purpose:(NSString *)purpose {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (!lan.isConnected || lan.role != NESLANRoleHost) return NO;
+    NSData *data = path.length > 0 ? [NSData dataWithContentsOfFile:path] : nil;
+    if (data.length == 0) {
+        NSLog(@"[双人存档] 快照文件为空 kind=%@ path=%@", slotKind, path);
+        return NO;
+    }
+    NSString *hash = [self sha256HexForData:data];
+    if ([slotKind isEqualToString:@"auto"] && [purpose isEqualToString:@"save"] &&
+        [hash isEqualToString:_lastAutoSnapshotHash]) {
+        return NO;
+    }
+    if ([slotKind isEqualToString:@"auto"]) _lastAutoSnapshotHash = hash;
+    NSDictionary *payload = @{
+        @"slotKind": slotKind ?: @"",
+        @"purpose": purpose ?: @"save",
+        @"gameId": [self currentGameIdentifierForSave],
+        @"gameTitle": [self currentGameTitleForSave],
+        @"frame": @(_simFrameCount),
+        @"savedAt": @([[NSDate date] timeIntervalSince1970]),
+        @"sha256": hash,
+        @"hostAutoSaveEnabled": @(_autoSaveEnabled),
+        @"data": [data base64EncodedStringWithOptions:0],
+    };
+    [lan sendControlEvent:@"save_snapshot_data" payload:payload];
+    return YES;
+}
+
+/// 玩家2请求房主生成某槽快照（快速/手动/自动存档都走这里，房主状态为准）
+- (void)requestHostSnapshotForSlotKind:(NSString *)slotKind {
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (!lan.isConnected || lan.role != NESLANRoleGuest) return;
+    if (![slotKind isEqualToString:@"auto"]) _pendingSnapshotSaveKind = slotKind;
+    [lan sendControlEvent:@"save_snapshot_request" payload:@{
+        @"slotKind": slotKind ?: @"",
+        @"gameId": [self currentGameIdentifierForSave],
+        @"frame": @(_simFrameCount),
+    }];
+}
+
+/// 房主收到玩家2的存档请求：本地落盘同一槽，再把快照发回玩家2
+- (void)handleSaveSnapshotRequest:(NSDictionary *)payload {
+    if (![self isLANHost]) return;
+    NSString *slotKind = [payload[@"slotKind"] isKindOfClass:[NSString class]] ? payload[@"slotKind"] : nil;
+    NSString *gameId = [payload[@"gameId"] isKindOfClass:[NSString class]] ? payload[@"gameId"] : nil;
+    if (gameId.length > 0 && ![gameId isEqualToString:[self currentGameIdentifierForSave]]) return;
+    NSString *path = [self pathForSlotKind:slotKind doubleMode:YES];
+    if (path.length == 0) return;
+    if ([self saveStateToPath:path]) {
+        [self sendSnapshotForSlotKind:slotKind path:path purpose:@"save"];
+    }
+}
+
+/// 玩家2收到房主快照：校验哈希后写入对应双人/共享槽并回 ack；purpose=load 时只落盘不载入
+- (void)handleSnapshotData:(NSDictionary *)payload {
+    if (![self isLANGuest]) return;
+    NSString *slotKind = [payload[@"slotKind"] isKindOfClass:[NSString class]] ? payload[@"slotKind"] : nil;
+    NSString *purpose = [payload[@"purpose"] isKindOfClass:[NSString class]] ? payload[@"purpose"] : @"save";
+    NSString *gameId = [payload[@"gameId"] isKindOfClass:[NSString class]] ? payload[@"gameId"] : nil;
+    NSString *hash = [payload[@"sha256"] isKindOfClass:[NSString class]] ? payload[@"sha256"] : nil;
+    NSString *base64 = [payload[@"data"] isKindOfClass:[NSString class]] ? payload[@"data"] : nil;
+    NESLANSession *lan = [NESLANSession sharedSession];
+    NSString *path = [self pathForSlotKind:slotKind doubleMode:YES];
+    if (path.length == 0 || base64.length == 0) return;
+    if (gameId.length > 0 && ![gameId isEqualToString:[self currentGameIdentifierForSave]]) {
+        NSLog(@"[双人存档] 快照游戏不匹配，忽略 kind=%@ game=%@", slotKind, gameId);
+        return;
+    }
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:base64 options:0];
+    if (data.length == 0 || (hash.length > 0 && ![[self sha256HexForData:data] isEqualToString:hash])) {
+        NSLog(@"[双人存档] 快照校验失败 kind=%@", slotKind);
+        [lan sendControlEvent:@"save_snapshot_ack" payload:@{
+            @"slotKind": slotKind ?: @"", @"purpose": purpose, @"ready": @NO, @"error": @"hash_mismatch",
+        }];
+        return;
+    }
+    if (![data writeToFile:path atomically:YES]) {
+        [lan sendControlEvent:@"save_snapshot_ack" payload:@{
+            @"slotKind": slotKind ?: @"", @"purpose": purpose, @"ready": @NO, @"error": @"write_failed",
+        }];
+        return;
+    }
+    NSNumber *frame = [payload[@"frame"] isKindOfClass:[NSNumber class]] ? payload[@"frame"] : nil;
+    NSNumber *savedAt = [payload[@"savedAt"] isKindOfClass:[NSNumber class]] ? payload[@"savedAt"] : nil;
+    NSString *title = [payload[@"gameTitle"] isKindOfClass:[NSString class]] ? payload[@"gameTitle"] : nil;
+    [self writeMetadataForStatePath:path
+                               mode:@"double"
+                              frame:frame ? (NSUInteger)frame.unsignedLongLongValue : 0
+                            savedAt:savedAt ? savedAt.doubleValue : [[NSDate date] timeIntervalSince1970]
+                             gameId:gameId ?: [self currentGameIdentifierForSave]
+                              title:title ?: (self.romTitle ?: @"")];
+    if ([slotKind isEqualToString:@"auto"]) {
+        NSNumber *hostAuto = [payload[@"hostAutoSaveEnabled"] isKindOfClass:[NSNumber class]]
+            ? payload[@"hostAutoSaveEnabled"] : nil;
+        _hostAutoSaveKnown = hostAuto ? hostAuto.boolValue : NO;
+    }
+    [lan sendControlEvent:@"save_snapshot_ack" payload:@{
+        @"slotKind": slotKind ?: @"",
+        @"purpose": purpose,
+        @"sha256": hash ?: @"",
+        @"ready": @YES,
+    }];
+    // 玩家2主动请求的快速/手动存档在此确认落盘（自动存档不打扰）
+    if ([purpose isEqualToString:@"save"] && slotKind.length > 0 &&
+        [slotKind isEqualToString:_pendingSnapshotSaveKind] &&
+        ![slotKind isEqualToString:@"auto"]) {
+        _pendingSnapshotSaveKind = nil;
+        [self flashTip:@"已同步存档" resumeAfter:NO];
+    }
+}
+
+/// 保存入口（单人本地 / 双人房主快照同步 / 双人玩家2请求房主），返回是否已受理
+- (BOOL)performSaveForSlotKind:(NSString *)slotKind path:(NSString *)path {
+    if (path.length == 0) return NO;
+    // 双人读档同步中不并发存档，避免覆盖正在载入的快照
+    if (_pendingLoadStage != 0 || _guestAwaitingLoadKind.length > 0) {
+        [self flashTip:@"正在同步读档，请稍候" resumeAfter:NO];
+        return NO;
+    }
+    if ([self isLANGuest]) {
+        [self requestHostSnapshotForSlotKind:slotKind];
+        return YES;
+    }
+    BOOL ok = [self saveStateToPath:path];
+    if (ok && [self isLANHost]) {
+        _pendingSnapshotSaveKind = slotKind;
+        [self sendSnapshotForSlotKind:slotKind path:path purpose:@"save"];
+    }
+    return ok;
+}
+
+/// 跨模式覆盖二次确认：共享手动槽现有存档模式与当前模式不同时先问清覆盖的是哪种
+- (void)confirmOverwriteIfNeededForSlotKind:(NSString *)slotKind
+                                       path:(NSString *)path
+                                 completion:(void (^)(void))completion {
+    BOOL exists = path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:path];
+    if (![self isManualSlotKind:slotKind] || !exists) {
+        if (completion) completion();
+        return;
+    }
+    NSString *existingMode = [self modeForStatePath:path metadata:[self metadataForStatePath:path]];
+    NSString *currentMode = [self isDoubleModeGame] ? @"double" : @"single";
+    if ([existingMode isEqualToString:currentMode]) {
+        if (completion) completion();
+        return;
+    }
+    NSString *existingName = [existingMode isEqualToString:@"double"] ? @"双人" : @"单人";
+    NSString *currentName = [currentMode isEqualToString:@"double"] ? @"双人" : @"单人";
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"覆盖存档"
+                         message:[NSString stringWithFormat:@"该槽现有%@存档（%@），将以%@存档覆盖，确定继续？",
+                                  existingName, [self describeTimeForPath:path], currentName]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"覆盖" style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        if (completion) completion();
+    }]];
+    [self presentSheet:alert attempt:0];
+}
+
+#pragma mark - 批次五十六：双人读档（房主发起、哈希比对、双方同帧载入）
+
+/// 读档入口：单人/断线本地载入；双人只有房主可发起，玩家2提示由房主操作
+- (void)performLoadForSlotKind:(NSString *)slotKind path:(NSString *)path fromPanel:(BOOL)fromPanel {
+    if (_pendingLoadStage != 0) {
+        [self flashTip:@"正在同步读档，请稍候" resumeAfter:NO];
+        return;
+    }
+    if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        [self flashTip:@"该槽位还没有存档" resumeAfter:NO];
+        return;
+    }
+    if ([self isLANGuest]) {
+        [self flashTip:@"双人读档由房主操作" resumeAfter:NO];
+        return;
+    }
+    if ([self isLANHost]) {
+        [self hostBeginDoubleLoadForSlotKind:slotKind path:path fromPanel:fromPanel];
+        return;
+    }
+    BOOL ok = [self loadStateFromPath:path];
+    if (!ok) {
+        [self flashTip:@"读取失败" resumeAfter:NO];
+        return;
+    }
+    if (fromPanel) [self closeSaveSlotsPanel];
+    [self flashTip:@"已读取存档" resumeAfter:YES];
+}
+
+/// 房主发起：暂停双方 → 发哈希请玩家2比对（相同免传输，不同再传快照）
+- (void)hostBeginDoubleLoadForSlotKind:(NSString *)slotKind path:(NSString *)path fromPanel:(BOOL)fromPanel {
+    NSString *hash = [self sha256HexForFileAtPath:path];
+    if (hash.length == 0) {
+        [self flashTip:@"读取失败" resumeAfter:NO];
+        return;
+    }
+    _pendingLoadSlotKind = slotKind;
+    _pendingLoadPath = path;
+    _pendingLoadHash = hash;
+    _pendingLoadStage = 1;
+    _pendingLoadFromPanel = fromPanel;
+    NSUInteger token = ++_pendingLoadToken;
+    if (!_paused) [self setPaused:YES];   // 广播 pause_state，双方停在同一帧等载入
+    [self flashTip:@"等待对方同步读档…" resumeAfter:NO];
+    [[NESLANSession sharedSession] sendControlEvent:@"load_snapshot_request" payload:@{
+        @"slotKind": slotKind ?: @"",
+        @"gameId": [self currentGameIdentifierForSave],
+        @"sha256": hash,
+        @"frame": @(_simFrameCount),
+        @"execute": @NO,
+    }];
+    __weak PlayViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong PlayViewController *s = weakSelf;
+        if (!s || s->_pendingLoadToken != token || s->_pendingLoadStage == 0) return;
+        [s hostAbortDoubleLoadWithTip:@"对方未响应，读档已取消"];
+    });
+}
+
+- (void)hostAbortDoubleLoadWithTip:(NSString *)tip {
+    _pendingLoadStage = 0;
+    _pendingLoadToken++;
+    _pendingLoadSlotKind = nil;
+    _pendingLoadPath = nil;
+    _pendingLoadHash = nil;
+    [self flashTip:tip resumeAfter:NO];
+    // 面板还在就保持暂停让用户重试/返回；快速读档发起的暂停则恢复并广播
+    if (!_pendingLoadFromPanel && !_savePanel) [self setPaused:NO];
+    _pendingLoadFromPanel = NO;
+}
+
+/// 玩家2收到读档请求：execute=NO 时比对本地哈希回 ready/needData；execute=YES 时载入本地快照
+- (void)guestHandleLoadSnapshotRequest:(NSDictionary *)payload {
+    if (![self isLANGuest]) return;
+    NSString *slotKind = [payload[@"slotKind"] isKindOfClass:[NSString class]] ? payload[@"slotKind"] : nil;
+    NSString *hash = [payload[@"sha256"] isKindOfClass:[NSString class]] ? payload[@"sha256"] : nil;
+    NSString *gameId = [payload[@"gameId"] isKindOfClass:[NSString class]] ? payload[@"gameId"] : nil;
+    BOOL execute = [payload[@"execute"] isKindOfClass:[NSNumber class]] && [payload[@"execute"] boolValue];
+    NESLANSession *lan = [NESLANSession sharedSession];
+    NSString *path = [self pathForSlotKind:slotKind doubleMode:YES];
+    if (path.length == 0) return;
+    if (gameId.length > 0 && ![gameId isEqualToString:[self currentGameIdentifierForSave]]) {
+        [lan reportGameMissing:gameId];
+        [lan sendControlEvent:@"save_snapshot_ack" payload:@{
+            @"slotKind": slotKind ?: @"", @"purpose": @"load", @"ready": @NO, @"error": @"game_mismatch",
+        }];
+        return;
+    }
+    // 读档期间双方暂停（pause_state 已广播，这里兜底防漏）
+    _remotePauseActive = YES;
+    _applyingRemotePause = YES;
+    [self setPaused:YES];
+    _applyingRemotePause = NO;
+
+    if (execute) {
+        BOOL ok = [[self sha256HexForFileAtPath:path] isEqualToString:hash] && [self loadStateFromPath:path];
+        _guestAwaitingLoadKind = nil;
+        _guestAwaitingLoadHash = nil;
+        [self removeSavePanelView];
+        [self releasePauseSource:NESPauseSourceSlotPanel];
+        [lan sendControlEvent:@"save_snapshot_ack" payload:@{
+            @"slotKind": slotKind ?: @"", @"purpose": @"load",
+            @"sha256": hash ?: @"", @"executed": @(ok), @"ready": @(ok),
+        }];
+        [self flashTip:(ok ? @"已同步读取存档" : @"同步读档失败") resumeAfter:NO];
+        // 等房主广播恢复；3 秒未等到则自愈恢复，防 pause_state 丢失卡死
+        __weak PlayViewController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong PlayViewController *s = weakSelf;
+            if (!s || !s->_remotePauseActive || s->_exitingPlayer) return;
+            if (s->_pauseSources != 0 || s->_glassPanel || s->_savePanel || s->_tunePanel || s->_quickPanel) return;
+            s->_remotePauseActive = NO;
+            [s setPaused:NO];
+        });
+        return;
+    }
+
+    NSString *localHash = [self sha256HexForFileAtPath:path];
+    BOOL same = hash.length > 0 && [localHash isEqualToString:hash];
+    if (same) {
+        _guestAwaitingLoadKind = slotKind;
+        _guestAwaitingLoadHash = hash;
+    }
+    [lan sendControlEvent:@"save_snapshot_ack" payload:@{
+        @"slotKind": slotKind ?: @"",
+        @"purpose": @"load",
+        @"sha256": hash ?: @"",
+        @"ready": @(same),
+        @"needData": @(!same),
+    }];
+}
+
+/// 房主收到 ack：存档同步提示 / 读档状态机推进
+- (void)handleSnapshotAck:(NSDictionary *)payload {
+    NSString *slotKind = [payload[@"slotKind"] isKindOfClass:[NSString class]] ? payload[@"slotKind"] : nil;
+    NSString *purpose = [payload[@"purpose"] isKindOfClass:[NSString class]] ? payload[@"purpose"] : @"save";
+    BOOL ready = [payload[@"ready"] isKindOfClass:[NSNumber class]] && [payload[@"ready"] boolValue];
+    BOOL needData = [payload[@"needData"] isKindOfClass:[NSNumber class]] && [payload[@"needData"] boolValue];
+    BOOL executed = [payload[@"executed"] isKindOfClass:[NSNumber class]] && [payload[@"executed"] boolValue];
+    NSString *error = [payload[@"error"] isKindOfClass:[NSString class]] ? payload[@"error"] : nil;
+
+    if ([purpose isEqualToString:@"save"]) {
+        // 玩家2收到房主存档快照的 ack（自动存档不打扰）
+        if ([self isLANHost] && slotKind.length > 0 &&
+            [slotKind isEqualToString:_pendingSnapshotSaveKind] &&
+            ![slotKind isEqualToString:@"auto"]) {
+            _pendingSnapshotSaveKind = nil;
+            [self flashTip:(ready ? @"对方已同步存档" : @"对方同步存档失败") resumeAfter:NO];
+        }
+        return;
+    }
+    if (![purpose isEqualToString:@"load"] || ![self isLANHost]) return;
+    if (_pendingLoadStage == 0 || ![slotKind isEqualToString:_pendingLoadSlotKind]) return;
+
+    if (error.length > 0) {
+        [self hostAbortDoubleLoadWithTip:@"对方同步读档失败"];
+        return;
+    }
+    if (_pendingLoadStage == 1 && needData) {
+        // 玩家2本地没有相同快照：传数据，等落盘 ack
+        _pendingLoadStage = 2;
+        [self sendSnapshotForSlotKind:_pendingLoadSlotKind path:_pendingLoadPath purpose:@"load"];
+        return;
+    }
+    if ((_pendingLoadStage == 1 || _pendingLoadStage == 2) && ready && !executed) {
+        [self hostExecuteDoubleLoad];
+        return;
+    }
+    if (_pendingLoadStage == 3 && executed) {
+        _pendingLoadStage = 0;
+        _pendingLoadToken++;
+        _pendingLoadSlotKind = nil;
+        _pendingLoadPath = nil;
+        _pendingLoadHash = nil;
+        _pendingLoadFromPanel = NO;
+        [self setPaused:NO];   // 广播恢复，双方继续
+    }
+}
+
+/// 房主下发 execute 并同帧载入本地快照；execute ack 或超时后广播恢复
+- (void)hostExecuteDoubleLoad {
+    _pendingLoadStage = 3;
+    NSUInteger token = ++_pendingLoadToken;
+    [[NESLANSession sharedSession] sendControlEvent:@"load_snapshot_request" payload:@{
+        @"slotKind": _pendingLoadSlotKind ?: @"",
+        @"gameId": [self currentGameIdentifierForSave],
+        @"sha256": _pendingLoadHash ?: @"",
+        @"execute": @YES,
+    }];
+    BOOL ok = [self loadStateFromPath:_pendingLoadPath];
+    [self removeSavePanelView];
+    [self releasePauseSource:NESPauseSourceSlotPanel];
+    _pauseSources = NESPauseSourceNone;
+    [self flashTip:(ok ? @"已同步读取存档" : @"读取失败") resumeAfter:NO];
+    __weak PlayViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong PlayViewController *s = weakSelf;
+        if (!s || s->_pendingLoadToken != token || s->_pendingLoadStage != 3) return;
+        s->_pendingLoadStage = 0;
+        s->_pendingLoadSlotKind = nil;
+        s->_pendingLoadPath = nil;
+        s->_pendingLoadHash = nil;
+        s->_pendingLoadFromPanel = NO;
+        [s setPaused:NO];
+    });
 }
 
 #pragma mark - 输入核心
@@ -4561,32 +5513,86 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (void)glassSpeedChanged:(UISlider *)slider {
+    // 批次五十六：双人模式只有房主可调速，玩家2恢复滑杆原值并提示（节流防拖动刷屏）
+    if ([self isLANGuest]) {
+        slider.value = (float)_speedIndex;
+        CFTimeInterval nowTip = CACurrentMediaTime();
+        if (nowTip - _lastGuestSpeedTipTime > 2.0) {
+            _lastGuestSpeedTipTime = nowTip;
+            [self flashTip:@"双人模式由房主调速" resumeAfter:NO];
+        }
+        [self refreshGlassPanelDynamicLabels];
+        return;
+    }
     NSInteger idx = (NSInteger)floor((double)slider.value + 0.5);
     if (idx < 0) idx = 0;
     if (idx > 7) idx = 7;
     slider.value = (float)idx;
-    if (idx != _speedIndex) [self setSpeedIndex:idx announce:NO];
+    if (idx != _speedIndex) [self setSpeedIndex:idx announce:NO];   // 房主在 setSpeedIndex 内广播
     [self refreshGlassPanelDynamicLabels];
 }
 
 - (void)glassRestartTapped:(UIButton *)sender {
     [self dismissGlassPanelAndResume:NO];
+    // 批次五十六：联机复位不再本地 reset，请求协议层定帧后双方经 onRoundWillStart 同帧复位；
+    // 保持暂停等 round 开始统一解除，避免先恢复旧局再被复位
+    if ([self isLANConnected]) {
+        _pauseSources = NESPauseSourceNone;
+        [[NESLANSession sharedSession] requestReset];
+        [self flashTip:@"已请求双方同步复位" resumeAfter:NO];
+        return;
+    }
     if (_core) [_core reset];
+    _frameCount = 0;
+    _simFrameCount = 0;
+    _liveLocalMask = 0;
     [self releaseAllPadButtons];
     _pauseSources = NESPauseSourceNone;
     [self setPaused:NO];
 }
 
 - (void)glassExitTapped:(UIButton *)sender {
-    [self dismissGlassPanelAndResume:NO];
-    [self saveBattery];
-    if (_autoSaveEnabled) [self performAutoSave];
-    [self setPaused:YES];
-    [self stopLoop];
-    _pauseSources = NESPauseSourceNone;
-    if ([self.delegate respondsToSelector:@selector(playViewControllerDidRequestExit:)]) {
-        [self.delegate playViewControllerDidRequestExit:self];
+    if (_exitingPlayer) return;
+    NESLANSession *lan = [NESLANSession sharedSession];
+    if (!lan.isConnected) {
+        [self dismissGlassPanelAndResume:NO];
+        [self beginExitWithLANAction:nil];
+        return;
     }
+    if (lan.role == NESLANRoleGuest) {
+        // 批次五十六：玩家2退出只回大厅，不拆房
+        [self dismissGlassPanelAndResume:NO];
+        [self beginExitWithLANAction:^(NESLANSession *session) {
+            [session backToLobby];
+        }];
+        return;
+    }
+    // 批次五十六：房主退出二选一——回大厅换游戏（保留房间）/ 解散房间；取消则留在玻璃面板
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"退出双人游戏"
+                         message:@"回大厅换游戏将保留房间；解散房间将结束本次联机。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak PlayViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"回大厅换游戏" style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        __strong PlayViewController *s = weakSelf;
+        if (!s) return;
+        [s dismissGlassPanelAndResume:NO];
+        [s beginExitWithLANAction:^(NESLANSession *session) {
+            [session backToLobby];
+        }];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"解散房间" style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        __strong PlayViewController *s = weakSelf;
+        if (!s) return;
+        [s dismissGlassPanelAndResume:NO];
+        [s beginExitWithLANAction:^(NESLANSession *session) {
+            [session dissolveRoom];
+        }];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentSheet:alert attempt:0];
 }
 
 - (void)glassOptionTapped:(UIButton *)sender {
@@ -4740,9 +5746,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
                                             handler:^(UIAlertAction *a) {
         __strong PlayViewController *s = weakSelf;
         if (!s) return;
-        [s->_core reset];
-        [s releaseAllPadButtons];
-        [s setPaused:NO];
+        // 批次五十六：与玻璃面板复位同一入口，联机走同步复位不本地 reset
+        [s glassRestartTapped:nil];
     }]];
 
     [sheet addAction:[UIAlertAction actionWithTitle:@"返回游戏列表"
@@ -4750,16 +5755,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
                                             handler:^(UIAlertAction *a) {
         __strong PlayViewController *s = weakSelf;
         if (!s) return;
-        [s saveBattery];
-        if (s->_autoSaveEnabled) {
-            [s performAutoSave];
-        }
-        [s setPaused:YES];
-        [s stopLoop];
-        id<PlayViewControllerDelegate> d = s.delegate;
-        if (d) {
-            [d playViewControllerDidRequestExit:s];
-        }
+        // 批次五十六：与玻璃面板退出同一入口，联机先通知对方（回大厅/解散）再退出
+        [s glassExitTapped:nil];
     }]];
 
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
@@ -4779,7 +5776,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
 /// slot < 0 表示自动存档槽
 - (void)presentSlotActionMenuForSlot:(NSInteger)slot {
-    NSString *path = slot < 0 ? [self autoStatePath] : [self statePathForSlot:slot];
+    // 批次五十六：自动槽按当前模式分流，手动槽共享
+    NSString *slotKind = slot < 0 ? @"auto" : [NSString stringWithFormat:@"slot%ld", (long)(slot + 1)];
+    NSString *path = slot < 0 ? [self currentAutoStatePath] : [self statePathForSlot:slot];
     NSString *name = slot < 0 ? @"自动存档" : [NSString stringWithFormat:@"槽 %ld", (long)(slot + 1)];
 
     BOOL exists = path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:path];
@@ -4798,8 +5797,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
                                                 handler:^(UIAlertAction *a) {
             __strong PlayViewController *s = weakSelf;
             if (!s) return;
-            BOOL ok = [s loadStateFromPath:path];
-            [s flashTip:(ok ? @"已读取存档" : @"读取失败") resumeAfter:YES];
+            [s performLoadForSlotKind:slotKind path:path fromPanel:NO];
         }]];
     }
 
@@ -4808,9 +5806,12 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
                                             handler:^(UIAlertAction *a) {
         __strong PlayViewController *s = weakSelf;
         if (!s) return;
-        BOOL ok = [s saveStateToPath:path];
-        [s saveBattery];
-        [s flashTip:(ok ? @"已保存到该槽位" : @"保存失败") resumeAfter:YES];
+        [s confirmOverwriteIfNeededForSlotKind:slotKind path:path completion:^{
+            BOOL ok = [s performSaveForSlotKind:slotKind path:path];
+            [s saveBattery];
+            [s flashTip:(ok ? ([s isLANGuest] ? @"已请求房主同步存档" : @"已保存到该槽位")
+                             : @"保存失败") resumeAfter:YES];
+        }];
     }]];
 
     [sheet addAction:[UIAlertAction actionWithTitle:@"返回存档槽列表"
@@ -4835,9 +5836,49 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 #pragma mark - 自绘存档面板（每槽「读」「存」直连）
 
 - (NSString *)savePanelPathForTag:(NSInteger)tag {
-    if (tag == kSaveQuickTag) return [self quickStatePath];
-    if (tag <= 0) return [self autoStatePath];
+    // 批次五十六：自动/快速槽按当前模式分流（联机绝不读到单人槽），手动槽共享
+    if (tag == kSaveQuickTag) return [self currentQuickStatePath];
+    if (tag <= 0) return [self currentAutoStatePath];
     return [self statePathForSlot:tag - 1];
+}
+
+/// 批次五十六：模式徽标——代码矢量绘制玻璃胶囊（单人蓝 1P / 双人红 2P，小人剪影 + 文字），日夜适配
+- (UIView *)modeBadgeViewDouble:(BOOL)isDouble day:(BOOL)day frame:(CGRect)frame {
+    UIView *badge = [[UIView alloc] initWithFrame:frame];
+    UIColor *accent = isDouble
+        ? [UIColor colorWithRed:0.90 green:0.22 blue:0.25 alpha:1.0]
+        : [UIColor colorWithRed:0.16 green:0.48 blue:1.00 alpha:1.0];
+    badge.backgroundColor = [accent colorWithAlphaComponent:(day ? 0.14 : 0.26)];
+    badge.layer.cornerRadius = frame.size.height * 0.5;
+    badge.layer.borderWidth = 1.0;
+    badge.layer.borderColor = [accent colorWithAlphaComponent:(day ? 0.65 : 0.85)].CGColor;
+    badge.userInteractionEnabled = NO;
+
+    UIColor *fg = day ? [accent colorWithAlphaComponent:0.95]
+                      : [UIColor colorWithWhite:1.0 alpha:0.96];
+    UIImage *icon = nil;
+    if (@available(iOS 13.0, *)) {
+        icon = [UIImage systemImageNamed:(isDouble ? @"person.2.fill" : @"person.fill")];
+    }
+    CGFloat labelX = 4.0;
+    if (icon) {
+        UIImageView *iconView = [[UIImageView alloc] initWithImage:icon];
+        iconView.tintColor = fg;
+        iconView.contentMode = UIViewContentModeScaleAspectFit;
+        CGFloat iconW = isDouble ? 18.0 : 12.0;
+        iconView.frame = CGRectMake(6.0, floor((frame.size.height - 12.0) * 0.5), iconW, 12.0);
+        [badge addSubview:iconView];
+        labelX = 6.0 + iconW + 2.0;
+    }
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(labelX, 0,
+                                                               frame.size.width - labelX - 3.0,
+                                                               frame.size.height)];
+    label.text = isDouble ? @"2P" : @"1P";
+    label.textColor = fg;
+    label.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    label.textAlignment = icon ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+    [badge addSubview:label];
+    return badge;
 }
 
 /// 批次50（P0）：只移除存档面板视图，不触碰暂停来源位（重建面板时用，避免中间态误恢复）
@@ -4901,18 +5942,24 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [panel addSubview:titleBar];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 0, panelW - 32.0, headerH)];
-    title.text = preferRead ? @"存档槽 · 点「读」载入存档" : @"存档槽 · 点「存」保存进度";
+    // 批次五十六：标题标注当前模式（自动/快速槽已按模式拆分，手动槽共享靠徽标区分）
+    title.text = [NSString stringWithFormat:@"存档槽（%@）· %@",
+                  [self isDoubleModeGame] ? @"双人" : @"单人",
+                  preferRead ? @"点「读」载入存档" : @"点「存」保存进度"];
     title.textColor = day ? [UIColor colorWithWhite:0.0 alpha:0.90] : [UIColor colorWithWhite:1.0 alpha:0.94];
     title.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBold];
     [titleBar addSubview:title];
 
-    CGFloat nameW = floor(panelW * 0.22);
+    CGFloat nameW = floor(panelW * 0.20);
     CGFloat buttonW = 54.0;
     CGFloat buttonH = MAX(22.0, rowH - 10.0);
     CGFloat pad = 14.0;
     CGFloat storeX = panelW - pad - buttonW;
     CGFloat readX = storeX - 8.0 - buttonW;
-    CGFloat timeX = pad + nameW + 8.0;
+    // 批次五十六：名称与时间之间留模式徽标位（玻璃胶囊 1P/2P）
+    CGFloat badgeW = 54.0;
+    CGFloat badgeX = pad + nameW + 6.0;
+    CGFloat timeX = badgeX + badgeW + 8.0;
     CGFloat timeW = MAX(60.0, readX - 8.0 - timeX);
 
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -4921,8 +5968,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         BOOL isQuick = (i == kSaveSlotCount + 1);
         BOOL isAuto = (i == kSaveSlotCount);
         NSInteger tag = isQuick ? kSaveQuickTag : (isAuto ? 0 : (i + 1));
-        NSString *path = isQuick ? [self quickStatePath]
-                                 : (isAuto ? [self autoStatePath] : [self statePathForSlot:i]);
+        NSString *path = isQuick ? [self currentQuickStatePath]
+                                 : (isAuto ? [self currentAutoStatePath] : [self statePathForSlot:i]);
         BOOL exists = path.length > 0 && [fm fileExistsAtPath:path];
         CGFloat rowY = headerH + rowH * (CGFloat)i;
 
@@ -4942,8 +5989,37 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         name.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
         [row addSubview:name];
 
+        // 批次五十六：模式徽标 + 游戏名/时间/帧号（元数据缺失的旧槽默认单人、只显示时间）
+        NSDictionary *meta = exists ? [self metadataForStatePath:path] : nil;
+        BOOL badgeDouble = exists
+            ? [[self modeForStatePath:path metadata:meta] isEqualToString:@"double"]
+            : ((isAuto || isQuick) && [self isDoubleModeGame]);
+        if (exists || isAuto || isQuick) {
+            CGFloat badgeH = MIN(20.0, MAX(16.0, rowH - 12.0));
+            UIView *badge = [self modeBadgeViewDouble:badgeDouble day:day
+                                                frame:CGRectMake(badgeX, floor((rowH - badgeH) * 0.5), badgeW, badgeH)];
+            if (!exists) badge.alpha = 0.45;
+            [row addSubview:badge];
+        }
+
         UILabel *time = [[UILabel alloc] initWithFrame:CGRectMake(timeX, 0, timeW, rowH)];
-        time.text = exists ? [self describeTimeForPath:path] : @"空";
+        if (exists) {
+            NSString *gameTitle = [meta[@"gameTitle"] isKindOfClass:[NSString class]] && [meta[@"gameTitle"] length] > 0
+                ? meta[@"gameTitle"] : (self.romTitle.length > 0 ? self.romTitle : @"");
+            NSNumber *metaFrame = [meta[@"frame"] isKindOfClass:[NSNumber class]] ? meta[@"frame"] : nil;
+            NSMutableString *detail = [NSMutableString string];
+            if (gameTitle.length > 0) [detail appendFormat:@"%@ · ", gameTitle];
+            [detail appendString:[self describeTimeForPath:path]];
+            if (metaFrame && metaFrame.unsignedLongLongValue > 0) {
+                [detail appendFormat:@" · %llu帧", metaFrame.unsignedLongLongValue];
+            }
+            time.text = detail;
+        } else {
+            time.text = @"空";
+        }
+        time.lineBreakMode = NSLineBreakByTruncatingTail;
+        time.adjustsFontSizeToFitWidth = YES;
+        time.minimumScaleFactor = 0.7;
         time.textColor = exists
             ? [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:0.95]
             : (day ? [UIColor colorWithWhite:0.0 alpha:0.32] : [UIColor colorWithWhite:1.0 alpha:0.32]);
@@ -5001,35 +6077,37 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (void)savePanelReadTapped:(UIButton *)sender {
+    // 批次五十六：统一读档入口（双人房主同步载入/玩家2提示，单人本地载入并收面板）
     NSString *path = [self savePanelPathForTag:sender.tag];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (path.length == 0 || ![fm fileExistsAtPath:path]) {
-        [self flashTip:@"该槽位还没有存档" resumeAfter:NO];
-        return;
-    }
-    BOOL ok = [self loadStateFromPath:path];
-    if (!ok) {
-        [self flashTip:@"读取失败" resumeAfter:NO];
-        return;
-    }
-    [self closeSaveSlotsPanel];
-    [self flashTip:@"已读取存档" resumeAfter:YES];
+    [self performLoadForSlotKind:[self slotKindForSavePanelTag:sender.tag] path:path fromPanel:YES];
 }
 
 - (void)savePanelWriteTapped:(UIButton *)sender {
     NSString *path = [self savePanelPathForTag:sender.tag];
-    BOOL ok = [self saveStateToPath:path];
-    [self saveBattery];
-    if (!ok) {
-        [self flashTip:@"保存失败" resumeAfter:NO];
-        return;
-    }
-    // 批次十九：存盘后直接收面板并恢复运行（不再重建刷新行）
-    [self closeSaveSlotsPanel];
-    [self flashTip:@"已保存" resumeAfter:YES];
+    NSString *slotKind = [self slotKindForSavePanelTag:sender.tag];
+    __weak PlayViewController *weakSelf = self;
+    // 批次五十六：共享手动槽跨模式覆盖先二次确认；双人存档房主快照同步/玩家2请求房主
+    [self confirmOverwriteIfNeededForSlotKind:slotKind path:path completion:^{
+        __strong PlayViewController *s = weakSelf;
+        if (!s) return;
+        BOOL ok = [s performSaveForSlotKind:slotKind path:path];
+        [s saveBattery];
+        if (!ok) {
+            [s flashTip:@"保存失败" resumeAfter:NO];
+            return;
+        }
+        // 批次十九：存盘后直接收面板并恢复运行（不再重建刷新行）
+        [s closeSaveSlotsPanel];
+        [s flashTip:([s isLANGuest] ? @"已请求房主同步存档" : @"已保存") resumeAfter:YES];
+    }];
 }
 
 - (void)savePanelCloseTapped:(UIButton *)sender {
+    // 批次五十六：双人读档等待对方 ack 时不关面板恢复，避免双方帧号先跑开再载入
+    if (_pendingLoadStage != 0) {
+        [self flashTip:@"正在同步读档，请稍候" resumeAfter:NO];
+        return;
+    }
     [self closeSaveSlotsPanel];
     [self setPaused:NO];
 }
@@ -5308,6 +6386,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     NSString *name = kPadControlNames[_selectedPadIndex];
     [self persistKeyScale:kPadKeySizeOptions[idx] forName:name];
+    // 批次五十六：摇杆单键大小变动同样清归一化半径
+    if ([name isEqualToString:kPadStickName]) [self clearStickRadiusNormalizedAndPersist];
     [self layoutPadControls];
     [self enforceViewOrder];
 }
@@ -5401,15 +6481,35 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     if (index < 0) index = 0;
     if (index > 7) index = 7;
 
+    // 批次五十六：双人调速只有房主可发起（所有入口统一在此拦截，玩家2应用远端档位豁免）
+    if ([self isLANGuest] && !_applyingRemoteSpeed) {
+        CFTimeInterval nowTip = CACurrentMediaTime();
+        if (nowTip - _lastGuestSpeedTipTime > 2.0) {
+            _lastGuestSpeedTipTime = nowTip;
+            [self flashTip:@"双人模式由房主调速" resumeAfter:NO];
+        }
+        [self refreshGlassPanelDynamicLabels];
+        [self refreshTunePanelLabels];
+        return;
+    }
+
     _speedIndex = index;
     _speedAcc = 0.0;
     _lastPresentTime = CACurrentMediaTime();
 
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    [defaults setInteger:index forKey:kPrefSpeedIndex];
-    [defaults synchronize];
+    // 玩家2应用房主档位时不覆盖自己的单人倍速偏好
+    if (!_applyingRemoteSpeed) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setInteger:index forKey:kPrefSpeedIndex];
+        [defaults synchronize];
+    }
 
     [_core setPlaybackSpeed:[self currentSpeed]];
+
+    // 批次五十六：房主调速广播给玩家2
+    if ([self isLANHost] && !_applyingRemoteSpeed) {
+        [[NESLANSession sharedSession] notifySpeedIndex:index];
+    }
 
     if (announce) {
         [self flashTip:[NSString stringWithFormat:@"变速 %.1f 倍", kSpeedSteps[index]] resumeAfter:NO];
@@ -5427,7 +6527,12 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
             best = i;
         }
     }
-    if (best != _speedIndex) {
+    if ([self isLANGuest]) {
+        // 批次五十六：玩家2恢复滑杆原值（setSpeedIndex 内会提示）
+        [self setSpeedIndex:best announce:NO];
+        slider.value = (float)[self currentSpeed];
+        best = _speedIndex;
+    } else if (best != _speedIndex) {
         [self setSpeedIndex:best announce:NO];
     }
     UILabel *valueLabel = (UILabel *)[_tunePanel viewWithTag:811];
@@ -5911,6 +7016,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     UISlider *keySlider = (UISlider *)[_tunePanel viewWithTag:810];
     if (keySlider && [keySlider isKindOfClass:[UISlider class]]) keySlider.value = 1.0f;
 
+    // 批次五十六：恢复默认大小同样清摇杆归一化半径
+    [self clearStickRadiusNormalizedAndPersist];
     [self layoutPadControls];
     [self layoutQuickButtons];
     [self refreshTunePanelLabels];
@@ -6084,12 +7191,40 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [self refreshTunePanelLabels];
 }
 
+/// 批次五十六：清掉拖动布局时保存的摇杆归一化半径，否则它在 layoutPadControls 里
+/// 覆盖整体/单键大小滑杆算出的半径，导致摇杆大小调不动。持久化条目只保留中心坐标两段。
+- (void)clearStickRadiusNormalizedAndPersist {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSDictionary *saved = [defaults dictionaryForKey:kPrefPadLayout];
+    NSString *entry = [saved[kPadStickName] isKindOfClass:[NSString class]] ? saved[kPadStickName] : nil;
+    NSArray<NSString *> *parts = entry.length > 0 ? [entry componentsSeparatedByString:@","] : @[];
+    if (_stickRadiusNormalized <= 0.0 && parts.count <= 2) return;   // 已干净，避免滑杆拖动反复写盘
+    _stickRadiusNormalized = 0.0;
+    if (![saved isKindOfClass:[NSDictionary class]]) return;
+    NSMutableDictionary *layout = [saved mutableCopy];
+    NSValue *center = _customCenters[kPadStickName];
+    if (center) {
+        CGPoint n = center.CGPointValue;
+        layout[kPadStickName] = [NSString stringWithFormat:@"%.4f,%.4f", n.x, n.y];
+    } else if (parts.count >= 2) {
+        layout[kPadStickName] = [NSString stringWithFormat:@"%@,%@", parts[0], parts[1]];
+    } else {
+        [layout removeObjectForKey:kPadStickName];
+    }
+    [defaults setObject:layout forKey:kPrefPadLayout];
+    [defaults synchronize];
+}
+
 /// 整体大小无级调节：只重排布局，松手才写盘
 - (void)applyPadScaleContinuous:(double)scale persist:(BOOL)persist {
     double v = [self normalizedScale:scale];
     _padScale = (CGFloat)v;
 
+    // 批次五十六：整体大小变动先清摇杆归一化半径，摇杆随滑杆一起缩放
+    [self clearStickRadiusNormalizedAndPersist];
+    _stickSizeAdjusting = YES;
     [self layoutPadControls];
+    _stickSizeAdjusting = NO;
     [self layoutQuickButtons];
     [self enforceViewOrder];
 
@@ -6120,7 +7255,12 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     if (!_keyScales) _keyScales = [NSMutableDictionary dictionary];
     _keyScales[name] = @(v);
 
+    // 批次五十六：选中摇杆调单键大小时清归一化半径，否则滑杆对摇杆无效
+    BOOL isStick = [name isEqualToString:kPadStickName];
+    if (isStick) [self clearStickRadiusNormalizedAndPersist];
+    _stickSizeAdjusting = isStick;
     [self layoutPadControls];
+    _stickSizeAdjusting = NO;
     [self layoutQuickButtons];
     [self refreshTunePanelLabels];
 }
@@ -6131,7 +7271,11 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     double v = [self normalizedScale:(double)slider.value];
     [self persistKeyScale:v forName:kPadControlNames[idx]];
+    BOOL isStick = [kPadControlNames[idx] isEqualToString:kPadStickName];
+    if (isStick) [self clearStickRadiusNormalizedAndPersist];
+    _stickSizeAdjusting = isStick;
     [self layoutPadControls];
+    _stickSizeAdjusting = NO;
     [self refreshTunePanelLabels];
 }
 
@@ -6505,25 +7649,27 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     if (key.length == 0) return;
 
     if ([key isEqualToString:@"qsave"]) {
-        NSString *path = [self quickStatePath];
+        // 批次五十六：快速槽单/双人拆分；双人房主快照同步、玩家2请求房主
+        NSString *path = [self currentQuickStatePath];
         if (path.length == 0) {
             [self flashTip:@"快速存档失败：路径无效" resumeAfter:NO];
             return;
         }
-        BOOL ok = [_core saveStateToPath:path];
-        [self flashTip:(ok ? @"已快速存档" : @"快速存档失败") resumeAfter:NO];
+        BOOL ok = [self performSaveForSlotKind:@"quick" path:path];
+        [self flashTip:(ok ? ([self isLANGuest] ? @"已请求房主快速存档" : @"已快速存档")
+                           : @"快速存档失败") resumeAfter:NO];
         return;
     }
 
     if ([key isEqualToString:@"qload"]) {
         // 批次十九：取消 3 秒双击确认，点一次即直接读取快速存档
-        NSString *path = [self quickStatePath];
+        // 批次五十六：双人快速槽独立文件；双人快读只有房主可发起并同步载入
+        NSString *path = [self currentQuickStatePath];
         if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             [self flashTip:@"还没有快速存档" resumeAfter:NO];
             return;
         }
-        BOOL ok = [_core loadStateFromPath:path];
-        [self flashTip:(ok ? @"已读取快速存档" : @"快速读档失败") resumeAfter:NO];
+        [self performLoadForSlotKind:@"quick" path:path fromPanel:NO];
         return;
     }
 
@@ -6564,12 +7710,12 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     }
 }
 
-/// 底排「快速存档」：直接写 .quick.sta，不弹面板
+/// 底排「快速存档」：单人写 .quick.sta / 双人写 .quick2p.sta 并同步，不弹面板
 - (void)quickSaveDirect {
     [self triggerQuickActionForKey:@"qsave"];
 }
 
-/// 底排「快速读档」：直接读 .quick.sta，无二次确认
+/// 底排「快速读档」：单人读 .quick.sta / 双人房主同步读 .quick2p.sta，无二次确认
 - (void)quickLoadDirect {
     [self triggerQuickActionForKey:@"qload"];
 }
