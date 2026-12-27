@@ -4834,7 +4834,7 @@ static NSString *sNESLANPanelStatusOverride = nil;
 
     // 功能项顺序沿用素材目录，保留素材与现有布局不变
     NSArray<NSArray<NSString *> *> *featureSpecs = @[
-        @[@"主题切换",     @"settings_skin"],
+        @[@"主题切换",     @"settings_theme"],
         @[@"停止所有音效", @"settings_sfxoff"],
         @[@"双人游戏",     @"settings_twoplayer"],
         @[@"屏幕镜像",     @"settings_mirror"],
