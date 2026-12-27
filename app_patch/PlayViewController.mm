@@ -117,9 +117,7 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         CGRectMake(imgX + 490.0 * k, imgY + 279.0 * k, 195.0 * k, 211.0 * k)
     };
     CGFloat armCorner = 211.0 * k * 0.28;
-    // 批次58（v1.5.3）：按下态与按键、摇杆统一为「0.96 缩放 + 白色 0.08 提亮」。
-    // 做法：裁到被按下的那一臂，把整幅十字图以整体中心为轴缩到 0.96 重绘一遍，
-    // 再叠一层白色 0.08，臂区之外的像素被裁掉，不会影响其余三臂与中心。
+    // v1.6.8 按下态：被按臂缩小 0.92 + 下沉 + 提亮 0.28 + 发光描边，禁止变黑。
     CGPoint crossCenter = CGPointMake(imgX + side * 0.5, imgY + side * 0.5);
     for (NSInteger i = 0; i < 4; i++) {
         if ((_directionMask & kArmMasks[i]) == 0) continue;
@@ -128,22 +126,31 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         CGContextSaveGState(armCtx);
         UIBezierPath *armPath = [UIBezierPath bezierPathWithRoundedRect:arms[i] cornerRadius:armCorner];
         [armPath addClip];
-        CGContextTranslateCTM(armCtx, crossCenter.x, crossCenter.y);
-        CGContextScaleCTM(armCtx, 0.96, 0.96);
+        CGContextTranslateCTM(armCtx, crossCenter.x, crossCenter.y + 1.5);
+        CGContextScaleCTM(armCtx, 0.92, 0.92);
         CGContextTranslateCTM(armCtx, -crossCenter.x, -crossCenter.y);
         for (NSString *part in parts) {
             UIImage *img = [PadSkin imageForPart:part];
             if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
         }
-        [[UIColor colorWithWhite:1.0 alpha:0.08] setFill];
+        [[UIColor colorWithWhite:1.0 alpha:0.28] setFill];
         UIRectFill(bounds);
+        CGContextRestoreGState(armCtx);
+        CGContextSaveGState(armCtx);
+        CGContextSetShadowWithColor(armCtx, CGSizeZero, 6.0,
+            [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
+        UIBezierPath *armGlow = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(arms[i], 1.5, 1.5)
+                                                           cornerRadius:armCorner];
+        armGlow.lineWidth = 2.5;
+        [[UIColor colorWithWhite:1.0 alpha:0.95] setStroke];
+        [armGlow stroke];
         CGContextRestoreGState(armCtx);
     }
 
     // 中心枢轴按下时轻亮，对应原矢量中心点反馈
     if (_directionMask != 0) {
         CGRect dot = CGRectMake(imgX + 279.0 * k, imgY + 279.0 * k, 211.0 * k, 211.0 * k);
-        [[UIColor colorWithWhite:1.0 alpha:0.10] setFill];
+        [[UIColor colorWithWhite:1.0 alpha:0.24] setFill];
         [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(dot, dot.size.width * 0.22, dot.size.height * 0.22)] fill];
     }
 
@@ -561,7 +568,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
-    self.alpha = highlighted ? 0.55 : 1.0;
+    // v1.6.8：按下缩小+下沉，不再压 alpha 变暗/变黑
+    self.alpha = 1.0;
+    [UIView animateWithDuration:0.12 delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self.transform = highlighted
+            ? CGAffineTransformTranslate(CGAffineTransformMakeScale(0.94, 0.94), 0.0, 1.5)
+            : CGAffineTransformIdentity;
+    } completion:nil];
 }
 
 - (void)layoutSubviews {
@@ -1709,20 +1725,29 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     CGFloat headR = R * kNESStickHeadRatio;                    // 0.9189R，与素材一致
     CGPoint kc = CGPointMake(c.x + _knobOffset.x, c.y + _knobOffset.y);
-    // 批次58（v1.5.3）：按下态与按键、十字键统一为「0.96 缩放 + 白色 0.08 提亮」，
-    // 缩放围绕摇杆帽自身中心，摇杆判定半径 _radius 不动。
-    CGFloat capSide = _pressed ? side * 0.96 : side;
-    [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)];
+    // v1.6.8 按下态：摇杆帽缩小 0.92 + 下沉 2pt + 提亮 0.22 + 发光环，禁止变黑；判定半径不动。
+    CGFloat capSide = _pressed ? side * 0.92 : side;
+    CGFloat sinkY = _pressed ? 2.0 : 0.0;
+    [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
 
     if (_pressed) {
         CGContextRef ctx = UIGraphicsGetCurrentContext();
         if (ctx) {
-            CGFloat hr = headR * 0.96;
+            CGFloat hr = headR * 0.92;
+            CGRect capRect = CGRectMake(kc.x - hr, kc.y - hr + sinkY, hr * 2.0, hr * 2.0);
             CGContextSaveGState(ctx);
-            CGContextAddEllipseInRect(ctx, CGRectMake(kc.x - hr, kc.y - hr, hr * 2.0, hr * 2.0));
+            CGContextAddEllipseInRect(ctx, capRect);
             CGContextClip(ctx);
-            [[UIColor colorWithWhite:1.0 alpha:0.08] setFill];
+            [[UIColor colorWithWhite:1.0 alpha:0.22] setFill];
             UIRectFill(bounds);
+            CGContextRestoreGState(ctx);
+            CGContextSaveGState(ctx);
+            CGContextSetShadowWithColor(ctx, CGSizeZero, 7.0,
+                [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
+            UIBezierPath *glowRing = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(capRect, 1.5, 1.5)];
+            glowRing.lineWidth = 2.5;
+            [[UIColor colorWithWhite:1.0 alpha:0.95] setStroke];
+            [glowRing stroke];
             CGContextRestoreGState(ctx);
         }
     }
