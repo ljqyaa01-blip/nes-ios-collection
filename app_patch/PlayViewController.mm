@@ -1778,29 +1778,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         }
     }
 
-    CGFloat headR = R * kNESStickHeadRatio;
-    // v1.7.0 所有皮肤:素材帽图含底座,椭圆裁剪只取键帽头随手指动,底座固定不动,无阴影
+    // v1.7.3 摇杆重做:底座固定+完整键帽整体移动,无椭圆裁剪/半帽/糊边
     CGPoint kc = CGPointMake(c.x + _knobOffset.x * 1.20, c.y + _knobOffset.y * 1.20);
-    CGFloat capSide = side;
-    CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
-    CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
-    CGFloat tiltAmt = MIN(1.0, offLen / maxOff);
-    CGContextRef capCtx = UIGraphicsGetCurrentContext();
-    if (capCtx && tiltAmt > 0.01) {
-        CGContextSaveGState(capCtx);
-        CGFloat squash = 1.0; // v1.7.1 不压扁
-        CGFloat ang2 = atan2(_knobOffset.y, _knobOffset.x);
-        CGContextTranslateCTM(capCtx, kc.x, kc.y);
-        CGContextRotateCTM(capCtx, ang2);
-        CGContextScaleCTM(capCtx, squash, 1.0);
-        CGContextRotateCTM(capCtx, -ang2);
-        CGContextTranslateCTM(capCtx, -kc.x, -kc.y);
-        { CGContextSaveGState(UIGraphicsGetCurrentContext()); UIBezierPath *clip=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(kc.x-capSide*0.245,kc.y-capSide*0.285,capSide*0.49,capSide*0.40)]; [clip addClip]; [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)]; CGContextRestoreGState(UIGraphicsGetCurrentContext()); }
-        CGContextRestoreGState(capCtx);
-    } else {
-        { CGContextSaveGState(UIGraphicsGetCurrentContext()); UIBezierPath *clip=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(kc.x-capSide*0.245,kc.y-capSide*0.285,capSide*0.49,capSide*0.40)]; [clip addClip]; [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)]; CGContextRestoreGState(UIGraphicsGetCurrentContext()); }
-    }
-    (void)headR;
+    [capImage drawInRect:CGRectMake(kc.x - side * 0.5, kc.y - side * 0.5, side, side)];
 
     // 按下反馈只靠杆头偏移/压扁 + 暖光投影：不叠白罩、不描框，皮肤原色保留
 
