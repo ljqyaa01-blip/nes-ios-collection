@@ -1,0 +1,43 @@
+name: 发布正式版 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 云编译运行 ID（IPA 产物所在）
+        required: true
+      tag:
+        description: 版本标签，如 v1.8
+        required: true
+      asset_name:
+        description: IPA 文件名，如 NES1.8.ipa
+        required: true
+      title:
+        description: Release 标题
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载云编译产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ inputs.run_id }} --repo ${{ github.repository }} --dir artifact
+          find artifact -name '*.ipa' -exec mv {} "${{ inputs.asset_name }}" \;
+          ls -lh "${{ inputs.asset_name }}"
+
+      - name: 创建 Release 并上传 IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.tag }}" "${{ inputs.asset_name }}" \
+            --repo ${{ github.repository }} \
+            --title "${{ inputs.title }}" \
+            --notes "红白机合集 ${{ inputs.tag }} 正式版，全量 1778 款游戏，前 100 为热门游戏。IPA 未签名，需自签后安装。" \
+            || gh release upload "${{ inputs.tag }}" "${{ inputs.asset_name }}" --repo ${{ github.repository }} --clobber
