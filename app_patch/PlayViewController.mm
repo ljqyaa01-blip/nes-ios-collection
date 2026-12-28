@@ -1742,6 +1742,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     CGPoint c = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     CGFloat side = (R * 2.0) * [PadSkin stickImageRatio];      // 底盘主体 642 ↔ 2R
+    [baseImage drawInRect:CGRectMake(c.x - side * 0.5, c.y - side * 0.5, side, side)];
     // v1.6.9 最终方案:扁平摇杆不改结构,外加一圈对应皮肤主题色圆环(不大),圆环固定不动、摇杆动
     {
         NSString *key = [PadSkin currentKey];
@@ -1753,13 +1754,16 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         else if ([key isEqualToString:@"sakura"]) ringColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.68 alpha:0.90];
         else if ([key isEqualToString:@"blackgold"]) ringColor = [UIColor colorWithRed:0.95 green:0.76 blue:0.28 alpha:0.95];
         else if ([key isEqualToString:@"galaxy"]) ringColor = [UIColor colorWithRed:0.55 green:0.45 blue:1.0 alpha:0.95];
-        CGFloat ringR = R + 1.5; // Build97 圆环紧贴皮肤一圈
-        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x - ringR, c.y - ringR, ringR * 2, ringR * 2)];
+        // Build97 圆环按皮肤可见包围盒实测紧贴(768画布),椭圆环
+        NSDictionary *vis=@{@"famicom":@[@333,@320],@"liquid":@[@472,@438],@"neon":@[@495,@461],@"macaron":@[@530,@466],@"carbon":@[@492,@483],@"sakura":@[@425,@430],@"blackgold":@[@471,@465],@"galaxy":@[@472,@463]};
+        NSArray *v=vis[key]?:@[@472,@463];
+        CGFloat rx=R*[v[0] doubleValue]/642.0, ry=R*[v[1] doubleValue]/642.0;
+        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x-rx-3.25,c.y-ry-3.25,(rx+2)*2+2.5,(ry+2)*2+2.5)];
         ring.lineWidth = 2.5;
         CGContextRef rctx = UIGraphicsGetCurrentContext();
         if (rctx) {
             CGContextSaveGState(rctx);
-            CGContextSetShadowWithColor(rctx, CGSizeZero, 6.0, ringColor.CGColor);
+            CGContextSetShadowWithColor(rctx, CGSizeZero, 2.5, [ringColor colorWithAlphaComponent:0.55].CGColor);
             [ringColor setStroke];
             [ring stroke];
             CGContextRestoreGState(rctx);
@@ -1768,7 +1772,6 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
             [ring stroke];
         }
     }
-    [baseImage drawInRect:CGRectMake(c.x - side * 0.5, c.y - side * 0.5, side, side)];
 
     CGFloat headR = R * kNESStickHeadRatio;
     // 扁平摇杆原结构:帽随手指移位+沿方向轻压扁,底座与圆环不动
@@ -6031,13 +6034,12 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
     [self.view addSubview:panel];
     // 批次45 二次调整：存档槽面板改磨砂超薄玻璃（比主玻璃面板更透），只留 3%~6% 极淡叠色
-    BOOL day = [self isDayTheme];
-    [self applyFrostedChromeToPanel:panel forceDark:YES];
+    BOOL day = NO; panel.opaque = YES; panel.layer.masksToBounds = YES; // Build97 不叠磨砂透明层
     _savePanel = panel;
 
     // 标题条：FC 红（半透明薄染，不做不透明色块）
     UIView *titleBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, headerH)];
-    titleBar.backgroundColor = [UIColor colorWithRed:0.760 green:0.118 blue:0.157 alpha:(day ? 0.16 : 0.22)];
+    titleBar.backgroundColor = [UIColor colorWithRed:0.760 green:0.118 blue:0.157 alpha:0.85];
     titleBar.layer.cornerRadius = 14.0;
     [panel addSubview:titleBar];
 
@@ -7002,8 +7004,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
                                                              floor((bounds.size.height - panelH) * 0.5),
                                                              panelW, panelH)];
     // 批次45 二次调整：改磨砂超薄玻璃，去掉不透明深灰底（比主玻璃面板更透）
-    BOOL day = [self isDayTheme];
-    [self applyFrostedChromeToPanel:panel forceDark:YES];
+    BOOL day = NO; panel.opaque = YES; panel.layer.masksToBounds = YES; // Build97 不叠磨砂透明层
     [self.view addSubview:panel];
     _tunePanel = panel;
 
@@ -7890,8 +7891,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
                                                              floor((bounds.size.height - panelH) * 0.5),
                                                              panelW, panelH)];
     // 批次45 二次调整：改磨砂超薄玻璃，去掉不透明深灰底（比主玻璃面板更透）
-    BOOL day = [self isDayTheme];
-    [self applyFrostedChromeToPanel:panel forceDark:YES];
+    BOOL day = NO; panel.opaque = YES; panel.layer.masksToBounds = YES; // Build97 不叠磨砂透明层
     [self.view addSubview:panel];
     _quickPanel = panel;
 
