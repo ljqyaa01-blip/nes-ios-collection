@@ -14,6 +14,7 @@
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h> // v1.7.2 无声排查
 // 批次五十六：存档快照哈希校验（SHA256）
 #import <CommonCrypto/CommonDigest.h>
 
@@ -1304,6 +1305,8 @@ static void NESApplyTextShadowToLabels(UIView *host) {
 - (void)performAutoSave;
 - (void)handleResignActive;
 - (void)handleBecomeActive;
+- (void)ensureAudioSessionActive;
+- (void)handleAudioInterruption:(NSNotification *)note;
 - (void)handleAutoSavePrefChanged;
 - (void)handleNESSettingChanged:(NSNotification *)notification;
 - (void)setPaused:(BOOL)paused;
@@ -2151,6 +2154,11 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(handleResignActive) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(handleBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    // v1.7.2 无声排查：来电/Siri/耳机拔插后会话被停用，回前台不恢复就一直无声
+    [nc addObserver:self selector:@selector(handleAudioInterruption:) name:AVAudioSessionInterruptionNotification object:nil];
+    [nc addObserver:self selector:@selector(handleAudioInterruption:) name:AVAudioSessionRouteChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(handleAudioInterruption:) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
+    [self ensureAudioSessionActive];
     // 批次四十一：设置页切换自动存档后同步内存态，避免两处状态各说各话
     [nc addObserver:self selector:@selector(handleAutoSavePrefChanged)
                name:@"NESPrefAutoSaveDidChangeNotification" object:nil];
@@ -2161,6 +2169,29 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [self setupLANControlHandlers];
 
     [self loadGame];
+    // v1.7.2 loadROM 后再同步一次静音态，防核心重建音频后状态漂移
+    if (_core) [_core setMuted:_muted];
+    [self ensureAudioSessionActive];
+}
+
+- (void)ensureAudioSessionActive {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *err = nil;
+    [session setCategory:AVAudioSessionCategoryPlayback
+                    mode:AVAudioSessionModeDefault
+                 options:AVAudioSessionCategoryOptionMixWithOthers
+                   error:&err];
+    [session setActive:YES error:&err];
+    if (err) NSLog(@"[音频] 会话激活失败 %@", err);
+    if (_core) [_core setMuted:_muted];
+}
+
+- (void)handleAudioInterruption:(NSNotification *)note {
+    if ([note.name isEqualToString:AVAudioSessionInterruptionNotification]) {
+        NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (type && type.unsignedIntegerValue != AVAudioSessionInterruptionTypeEnded) return;
+    }
+    [self ensureAudioSessionActive];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -2174,6 +2205,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [self layoutPadControls];
     [self layoutPadTools];
     [self refreshPadToolIcons];
+    [self ensureAudioSessionActive]; // v1.7.2 上屏恢复音频会话
     // 批次二十四：首帧 layoutQuickButtons 可能因 bounds 未定而提前返回，导致 SELECT/START 胶囊
     // 停在未上样式的默认态（透明底 + 隐藏文字，纯黑画面上完全看不见，第二次进入才恢复）。
     // 这里在真正上屏后再强制重排一次浮层，保证第一次进入与第二次进入表现一致
@@ -2832,6 +2864,10 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         NSString *iconName = kQuickButtonIcons[i];
         if (iconName.length == 0) continue;
         iconView.image = [self glassIconNamed:iconName];
+        // v1.7.2 静音持久化要有可见指示，误触静音后不再看不出来
+        if ([kQuickButtonKeys[i] isEqualToString:@"sound"]) {
+            iconView.alpha = _muted ? 0.30 : 1.0;
+        }
     }
 }
 
@@ -3552,6 +3588,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     if (_pauseSources == 0) [self setPaused:NO];
     // 从菜单返回后主题可能变化，底排图标与 select/start 需按日夜配色重取
     [self refreshPadToolIcons];
+    [self ensureAudioSessionActive]; // v1.7.2 回前台恢复音频
     _fpsWindowStart = CACurrentMediaTime();
     _fpsWindowFrames = 0;
 }

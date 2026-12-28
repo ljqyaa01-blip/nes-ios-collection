@@ -667,12 +667,16 @@ static UIImage *NESMenuIconImage(NSString *baseName, BOOL dark) {
             for (UIView *sub in iconBox.subviews) {
                 if ([sub isKindOfClass:[UIImageView class]]) { iconView = (UIImageView *)sub; break; }
             }
+            // v1.7.2 收藏图标+文字整组在胶囊中心（原左对齐偏左）
+            CGSize fit = [pillLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, kNESMenuPillH)];
+            CGFloat textW = MIN(ceil(fit.width), pillW - kNESMenuPillIcon - 7.0 - 24.0);
+            CGFloat contentW = kNESMenuPillIcon + 7.0 + textW;
+            CGFloat startX = floor((pillW - contentW) * 0.5);
             if (iconView) {
-                iconView.frame = CGRectMake(12.0, floor((kNESMenuPillH - kNESMenuPillIcon) * 0.5),
+                iconView.frame = CGRectMake(startX, floor((kNESMenuPillH - kNESMenuPillIcon) * 0.5),
                                             kNESMenuPillIcon, kNESMenuPillIcon);
             }
-            CGFloat textX = iconView ? CGRectGetMaxX(iconView.frame) + 7.0 : 12.0;
-            pillLabel.frame = CGRectMake(textX, 0.0, pillW - textX - 12.0, kNESMenuPillH);
+            pillLabel.frame = CGRectMake(startX + kNESMenuPillIcon + 7.0, 0.0, textW, kNESMenuPillH);
         } else if (iconBox) {
             // 普通图标行：图标盒整体垂直居中，无副标题时也不偏移
             iconBox.frame = CGRectMake(8.0, floor((kNESMenuRowH - kNESMenuIconBox) * 0.5), kNESMenuIconBox, kNESMenuIconBox);

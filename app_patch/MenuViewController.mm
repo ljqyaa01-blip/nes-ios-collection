@@ -34,6 +34,7 @@
 #import "PadSkin.h"
 #import "NESSettings.h"
 #import "NESLANSession.h"
+#import "NESSeriesOpening.h"
 
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
@@ -84,7 +85,7 @@ static const CGFloat kTabItemInset      = 6.0;
 
 // 批次B：标签栏改纯图标无文字。药丸净高 = 56 - 6*2 = 44pt，图标取 24pt，
 // 上下各留 10pt，与原来 15pt 粗体标题的视觉重量对齐。
-static const CGFloat kTabIconSize       = 24.0;
+static const CGFloat kTabIconSize       = 34.0; // v1.7.2 五图标无胶囊放大
 // 日夜换套图的阈值：与毛玻璃材质同步（syncThemeMaterialsIfNeeded 也用 0.5），
 // 保证「玻璃已经变深了但图标还是加深版」这种半截状态不会出现。
 static const CGFloat kTabIconNightSwitch = 0.5;
@@ -247,6 +248,7 @@ typedef NS_ENUM(NSInteger, MenuTabIndex) {
     MenuTabIndexLibrary = 0,   // 游戏库
     MenuTabIndexSaves,         // 存档
     MenuTabIndexFavorites,     // 收藏
+    MenuTabIndexSeries,        // 系列 v1.7.2
     MenuTabIndexSettings,      // 设置
     MenuTabIndexCount
 };
@@ -1219,6 +1221,7 @@ static NSString *MenuTabIconBaseName(MenuTabIndex idx) {
         case MenuTabIndexLibrary:   return @"tab_library";
         case MenuTabIndexSaves:     return @"tab_category";
         case MenuTabIndexFavorites: return @"tab_favorites";
+        case MenuTabIndexSeries:    return @"tab_series";
         case MenuTabIndexSettings:  return @"tab_settings";
         case MenuTabIndexCount:
         default:                    return nil;
@@ -1336,7 +1339,7 @@ static NSString *MenuTabIconBaseName(MenuTabIndex idx) {
     _selectedState = selected;
     self.accessibilityTraits = selected ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
                                         : UIAccessibilityTraitButton;
-    _pillView.hidden = !selected;
+    _pillView.hidden = YES; // v1.7.2 去长条胶囊，选中靠图标辉光
     _pillView.backgroundColor = MenuLerpColor([MenuAccentRed() colorWithAlphaComponent:0.92],
                                                [UIColor colorWithRed:0.780 green:0.243 blue:0.196 alpha:0.94],
                                                _themeNight);
@@ -4965,6 +4968,7 @@ static NSString *sNESLANPanelStatusOverride = nil;
 - (void)presentConfirmationsPanel;
 - (void)presentHapticsPanel;
 - (void)presentLANPanel;
+- (UIView *)panelHostView;
 @end
 
 @implementation NESSettingsPageView {
@@ -4982,6 +4986,9 @@ static NSString *sNESLANPanelStatusOverride = nil;
     UIScrollView *_skinRail;
     NSMutableArray<NESSettingsChoiceCard *> *_themeCards;
     NSMutableArray<NESSettingsChoiceCard *> *_skinCards;
+    UILabel *_openingRailTitle;
+    UIScrollView *_openingRail;
+    NSMutableArray<NESSettingsChoiceCard *> *_openingCards;
     CGFloat _themeNight;
     BOOL _dialogNight;
 }
@@ -5099,6 +5106,29 @@ static NSString *sNESLANPanelStatusOverride = nil;
         [_skinRail addSubview:card];
         [_skinCards addObject:card];
     }
+    _openingCards = [NSMutableArray array];
+    _openingRailTitle = [self makeRailTitle:@"开场动画（横向滑动选择）"];
+    _openingRail = [self makeRail];
+    NSArray<NSString *> *openingPreviews = @[@"theme_space", @"theme_arcade", @"card_shell",
+                                             @"menu_bg_day", @"skin_macaron_btn_a", @"logo_pad_red_front"];
+    NSArray<NSString *> *openingNames = [NESOpeningStyle names];
+    for (NSInteger i = 0; i < (NSInteger)openingNames.count; i++) {
+        UIImage *preview = [self previewImageNamed:openingPreviews[(NSUInteger)i]];
+        NESSettingsChoiceCard *card = [[NESSettingsChoiceCard alloc] initWithTitle:openingNames[(NSUInteger)i]
+                                                                             image:preview];
+        NSInteger idx = i;
+        card.onTap = ^{
+            [NESOpeningStyle setCurrentIndex:idx];
+            [weakSelf refreshChoiceSelection];
+            if (idx != 3) {
+                [NESOpeningOverlayView playStyle:idx inView:[weakSelf panelHostView] completion:^{}];
+            } else {
+                [NESOpeningOverlayView playSoundForStyle:3];
+            }
+        };
+        [_openingRail addSubview:card];
+        [_openingCards addObject:card];
+    }
     [self refreshChoiceSelection];
 
     return self;
@@ -5148,6 +5178,10 @@ static NSString *sNESLANPanelStatusOverride = nil;
     NSString *current = [PadSkin currentKey];
     for (NSInteger i = 0; i < (NSInteger)_skinCards.count && i < (NSInteger)keys.count; i++) {
         _skinCards[(NSUInteger)i].selectedState = [keys[(NSUInteger)i] isEqualToString:current];
+    }
+    NSInteger curOpening = [NESOpeningStyle currentIndex];
+    for (NSInteger i = 0; i < (NSInteger)_openingCards.count; i++) {
+        _openingCards[(NSUInteger)i].selectedState = (i == curOpening);
     }
 }
 
@@ -5413,6 +5447,14 @@ static NSString *sNESLANPanelStatusOverride = nil;
         _skinCards[i].frame = CGRectMake(i * (cardW + cardGap), 3.0, cardW, railH - 6.0);
     }
     _skinRail.contentSize = CGSizeMake(MAX(contentW, _skinCards.count * (cardW + cardGap) - cardGap), railH);
+    y += railH + 18.0;
+    _openingRailTitle.frame = CGRectMake(leftEdge + 2.0, y, contentW - 4.0, railTitleH);
+    y += railTitleH + 6.0;
+    _openingRail.frame = CGRectMake(leftEdge, y, contentW, railH);
+    for (NSUInteger i = 0; i < _openingCards.count; i++) {
+        _openingCards[i].frame = CGRectMake(i * (cardW + cardGap), 3.0, cardW, railH - 6.0);
+    }
+    _openingRail.contentSize = CGSizeMake(MAX(contentW, _openingCards.count * (cardW + cardGap) - cardGap), railH);
     y += railH + 20.0;
     CGFloat needed = MAX(y, H);
 
@@ -5438,8 +5480,10 @@ static NSString *sNESLANPanelStatusOverride = nil;
     }
     _themeRailTitle.textColor = MenuThemeInk(night);
     _skinRailTitle.textColor = MenuThemeInk(night);
+    _openingRailTitle.textColor = MenuThemeInk(night);
     for (NESSettingsChoiceCard *card in _themeCards) [card applyThemeNight:night];
     for (NESSettingsChoiceCard *card in _skinCards) [card applyThemeNight:night];
+    for (NESSettingsChoiceCard *card in _openingCards) [card applyThemeNight:night];
     [self refreshChoiceSelection];
 }
 
@@ -6699,6 +6743,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 @property (nonatomic, strong) UIView *accentBar;               // S5 NES 红色装饰条
 @property (nonatomic, strong) UIView *edgeLine;                // S5 门板内高光边
 @property (nonatomic, strong) UIView *handleView;
+@property (nonatomic, strong) UIView *decorView; // v1.7.2 v6装饰
 /// 批次八：毛玻璃底层——门后场景的烘焙模糊图。
 /// 图按「世界坐标」贴：门板在屏幕上滑到哪，就从整屏模糊图里裁出对应那一块，
 /// 于是透过门看到的背景是固定不动的，只有门在动，正是真玻璃的手感。
@@ -6793,12 +6838,60 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 
     // 门把手：竖向圆角条，靠中缝一侧
     _handleView = [[UIView alloc] initWithFrame:CGRectZero];
-    _handleView.backgroundColor = [UIColor colorWithWhite:0.62 alpha:0.55];
-    _handleView.layer.cornerRadius = 3.0;
+    _handleView.backgroundColor = [UIColor colorWithWhite:0.78 alpha:0.95];
+    _handleView.layer.cornerRadius = 5.0;
+    _handleView.layer.shadowColor = [UIColor blackColor].CGColor;
+    _handleView.layer.shadowOpacity = 0.35;
+    _handleView.layer.shadowRadius = 4.0;
+    _handleView.layer.shadowOffset = CGSizeMake(0, 2);
     _handleView.layer.borderWidth = 1.0;
     _handleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.60].CGColor;
     _handleView.userInteractionEnabled = NO;
     [self addSubview:_handleView];
+
+    // v1.7.2 玻璃门 v6 装饰：左门红白机贴纸 + 两门彩色小贴纸（随门滑开）
+    _decorView = [[UIView alloc] initWithFrame:CGRectZero];
+    _decorView.userInteractionEnabled = NO;
+    [self addSubview:_decorView];
+    if (_side == MenuDoorSideLeft) {
+        UIView *console = [[UIView alloc] initWithFrame:CGRectZero];
+        console.backgroundColor = [UIColor colorWithWhite:0.92 alpha:0.96];
+        console.layer.cornerRadius = 10;
+        console.layer.borderWidth = 2;
+        console.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.9].CGColor;
+        console.layer.shadowColor = [UIColor blackColor].CGColor;
+        console.layer.shadowOpacity = 0.3; console.layer.shadowRadius = 6;
+        console.layer.shadowOffset = CGSizeMake(0, 3);
+        console.tag = 9001;
+        UIView *stripe = [[UIView alloc] initWithFrame:CGRectZero];
+        stripe.backgroundColor = MenuAccentRed(); stripe.tag = 9002;
+        [console addSubview:stripe];
+        UILabel *cl = [[UILabel alloc] initWithFrame:CGRectZero];
+        cl.text = @"NES"; cl.textAlignment = NSTextAlignmentCenter;
+        cl.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBlack];
+        cl.textColor = [UIColor colorWithWhite:0.15 alpha:1];
+        cl.tag = 9003;
+        [console addSubview:cl];
+        [_decorView addSubview:console];
+    }
+    NSArray *glyphs = @[@"●", @"★", @"♥", @"🍄", @"◆", @"✦", @"●", @"★", @"♥", @"◆"];
+    NSArray *cols = @[[UIColor yellowColor], [UIColor orangeColor],
+                      [UIColor colorWithRed:1 green:0.35 blue:0.55 alpha:1],
+                      [UIColor whiteColor], [UIColor cyanColor], [UIColor greenColor],
+                      [UIColor purpleColor], [UIColor redColor],
+                      [UIColor colorWithRed:1 green:0.6 blue:0.2 alpha:1], [UIColor blueColor]];
+    for (NSUInteger i = 0; i < glyphs.count; i++) {
+        UILabel *st = [[UILabel alloc] initWithFrame:CGRectZero];
+        st.text = glyphs[i];
+        st.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBlack];
+        st.textColor = cols[i];
+        st.textAlignment = NSTextAlignmentCenter;
+        st.layer.shadowColor = [UIColor whiteColor].CGColor;
+        st.layer.shadowOpacity = 0.9; st.layer.shadowRadius = 2;
+        st.layer.shadowOffset = CGSizeZero;
+        st.tag = 9100 + (NSInteger)i;
+        [_decorView addSubview:st];
+    }
 
     return self;
 }
@@ -6838,12 +6931,26 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
         _accentBar.frame = CGRectMake(9.0, accentY, 3.0, accentH);
     }
 
-    CGFloat handleH = MIN(72.0, H * 0.16);
+    CGFloat handleH = MIN(150.0, H * 0.42); // v1.7.2 金属长把手
     CGFloat handleY = floor((H - handleH) * 0.5);
     if (_side == MenuDoorSideLeft) {
-        _handleView.frame = CGRectMake(W - 26.0, handleY, 6.0, handleH);
+        _handleView.frame = CGRectMake(W - 34.0, handleY, 10.0, handleH);
     } else {
-        _handleView.frame = CGRectMake(20.0, handleY, 6.0, handleH);
+        _handleView.frame = CGRectMake(24.0, handleY, 10.0, handleH);
+    }
+    _decorView.frame = self.bounds;
+    UIView *console = [_decorView viewWithTag:9001];
+    if (console) {
+        console.frame = CGRectMake(W * 0.22, H * 0.36, MIN(190.0, W * 0.52), 92);
+        [console viewWithTag:9002].frame = CGRectMake(0, 20, CGRectGetWidth(console.frame), 18);
+        [console viewWithTag:9003].frame = CGRectMake(0, 44, CGRectGetWidth(console.frame), 34);
+    }
+    // 小贴纸错落分布（固定种子位置，不乱）
+    static const CGFloat pos[10][2] = {{0.12,0.16},{0.72,0.12},{0.30,0.68},{0.78,0.62},{0.16,0.84},
+                                       {0.62,0.82},{0.45,0.24},{0.86,0.38},{0.08,0.48},{0.55,0.52}};
+    for (NSInteger i = 0; i < 10; i++) {
+        UIView *st = [_decorView viewWithTag:9100 + i];
+        if (st) st.frame = CGRectMake(W * pos[i][0], H * pos[i][1], 30, 30);
     }
 }
 
@@ -7035,6 +7142,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 @property (nonatomic, strong) UIImageView *lampDayImageView;    // v1.6.8 独立高清灯层（日间态）
 @property (nonatomic, strong) UIImageView *lampNightImageView;  // v1.6.8 独立高清灯层（夜间态，交叉淡入）
 @property (nonatomic, strong) UIView *themeFxView;           // 主题动效层（扫光/呼吸/脉冲）
+@property (nonatomic, strong) NESPegboardDecorView *pegDecorView; // v1.7.2 洞洞板两侧装饰
 @property (nonatomic, assign) CGFloat themeNight;            // 0 日间 … 1 夜间（过渡中取中间值）
 @property (nonatomic, assign) BOOL themeIsNight;             // 目标状态（用户意图）
 @property (nonatomic, assign) BOOL themeAnimating;           // 渐变进行中，期间点灯直接丢弃
@@ -7087,6 +7195,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 - (void)setupSearchEmptyState;
 - (void)layoutGridItemSize;
 - (void)setupTabBar;
+- (void)presentSeriesActionForName:(NSString *)name identifiers:(NSArray<NSString *> *)idents isFavorite:(BOOL)isFavorite;
+- (void)commitHideGameWithIdentifier:(NSString *)identifier title:(NSString *)title;
 - (void)handleTabItemTap:(MenuTabItem *)sender;
 - (void)selectTab:(MenuTabIndex)tab;
 - (void)playGlassDoorIfNeeded;
@@ -7374,6 +7484,10 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     _themeFxView.userInteractionEnabled = NO;
     _themeFxView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view insertSubview:_themeFxView aboveSubview:_lampGlowOverlayView];
+    // v1.7.2 洞洞板两侧装饰
+    _pegDecorView = [[NESPegboardDecorView alloc] initWithFrame:self.view.bounds];
+    _pegDecorView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view insertSubview:_pegDecorView aboveSubview:_themeFxView];
 
     // v1.6.8 独立高清灯层：压在光效之上、内容之下由 layoutThemeLayers 提到卡片之上，
     // 保证完整露出不被卡带遮挡；点按仍走透明 lampControl。
@@ -8260,6 +8374,23 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
             [_pageContainer addSubview:page];
             break;
         }
+        case MenuTabIndexSeries: {
+            NESSeriesPageView *series = [[NESSeriesPageView alloc] initWithFrame:CGRectZero];
+            __weak typeof(self) weakSelf = self;
+            series.onOpenIdentifier = ^(NSString *ident) {
+                [weakSelf presentFavoritesLongPressMenuForIdentifier:ident];
+            };
+            series.onLongPressIdentifier = ^(NSString *ident) {
+                [weakSelf presentFavoritesLongPressMenuForIdentifier:ident];
+            };
+            series.onSeriesAction = ^(NSString *name, NSArray<NSString *> *idents, BOOL isFavorite) {
+                [weakSelf presentSeriesActionForName:name identifiers:idents isFavorite:isFavorite];
+            };
+            [series reloadWithGames:_games night:_themeNight];
+            page = series;
+            [_pageContainer addSubview:page];
+            break;
+        }
         case MenuTabIndexSettings: {
             // 批次三十六：设置页替掉「即将开放」空态，左右两栏竖排，当前只有「导出日志」一个入口
             NESSettingsPageView *settings = [[NESSettingsPageView alloc] initWithFrame:CGRectZero];
@@ -8364,21 +8495,23 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     }
 
     _tabBar = [[UIVisualEffectView alloc] initWithEffect:effect];
-    _tabBar.layer.cornerRadius = kTabBarCorner;
-    _tabBar.layer.masksToBounds = YES;
-    _tabBar.layer.borderWidth = 1.0;
-    _tabBar.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
+    // v1.7.2 主人定：底部长条胶囊去掉，只放五个图标
+    _tabBar.layer.cornerRadius = 0;
+    _tabBar.layer.masksToBounds = NO;
+    _tabBar.layer.borderWidth = 0;
+    _tabBar.backgroundColor = [UIColor clearColor];
+    _tabBarHost.layer.shadowOpacity = 0;
     [_tabBarHost addSubview:_tabBar];
 
     // 白纱提亮，让白底图上的玻璃更干净
     _tabVeil = [[UIView alloc] initWithFrame:CGRectZero];
     // 批次三十四：标签栏白纱 0.16 → 0.096（原值 0.6 倍）
-    _tabVeil.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.096];
+    _tabVeil.backgroundColor = [UIColor clearColor]; // v1.7.2 去胶囊白纱
     _tabVeil.userInteractionEnabled = NO;
     [_tabBar.contentView addSubview:_tabVeil];
 
     // 批次八：第二项由「存档」改名为「分类」（枚举 MenuTabIndexSaves 与页面逻辑保持不变）
-    NSArray<NSString *> *titles = @[@"游戏库", @"分类", @"收藏", @"设置"];
+    NSArray<NSString *> *titles = @[@"游戏库", @"分类", @"收藏", @"系列", @"设置"];
     _tabItems = [NSMutableArray arrayWithCapacity:titles.count];
     for (NSUInteger i = 0; i < titles.count; i++) {
         MenuTabItem *item = [[MenuTabItem alloc] initWithTitle:titles[i] tabIndex:(MenuTabIndex)i];
@@ -8425,6 +8558,12 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         id settingsObj = _pageViews[(NSUInteger)MenuTabIndexSettings];
         if ([settingsObj isKindOfClass:[NESSettingsPageView class]]) {
             [(NESSettingsPageView *)settingsObj refreshAutoSaveState];
+        }
+    }
+    if (tab == MenuTabIndexSeries) {
+        id seriesObj = _pageViews[(NSUInteger)MenuTabIndexSeries];
+        if ([seriesObj isKindOfClass:[NESSeriesPageView class]]) {
+            [(NESSeriesPageView *)seriesObj reloadWithGames:_games night:_themeNight];
         }
     }
     if (tab == MenuTabIndexSaves) {
@@ -9351,12 +9490,23 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
 
 - (void)startGlassDoorAnimation {
+    // v1.7.2 开场动画 6 种：非玻璃门走覆盖层（配对应音效），玻璃门走原门板
+    NSInteger openingStyle = [NESOpeningStyle currentIndex];
+    if (openingStyle != 3) {
+        [self pauseFrameEffects];
+        __weak typeof(self) weakSelf = self;
+        [NESOpeningOverlayView playStyle:openingStyle inView:self.view completion:^{
+            [weakSelf resumeFrameEffects];
+            [weakSelf restoreThemeAnimationsIfNeeded];
+        }];
+        return;
+    }
     if (_doorHost) [self finishGlassDoorAnimation]; // Build97 清残留防卡住
     // 门板压在最上层且全屏拦截触摸，这 3 秒里没有任何卡片是真能被看到的，动效直接停掉
     [self pauseFrameEffects];
 
     // 开门音效：与玻璃门开启动画同起点，素材已填满 4 秒，不做起播延迟
-    [MenuSoundPlayer playDoor];
+    [NESOpeningOverlayView playSoundForStyle:3]; // v1.7.2 玻璃门配新音效时长匹配
 
     // 批次八：门板改毛玻璃后得知道门后面是什么。这里在门板上屏之前把当前菜单画面
     // 抓成快照再高斯模糊，作为两扇门的底图（必须赶在 addSubview:_doorHost 之前）。
@@ -9550,6 +9700,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
       _lampDayImageView.image = lampOff ?: lampOn;
       _lampNightImageView.image = lampOn ?: lampOff; }
     [self rebuildThemeGradingForIndex:idx];
+    _pegDecorView.hidden = (idx != 0); // v1.7.2 只洞洞板两侧装饰
 
     // 动效层重建
     for (CALayer *l in [_themeFxView.layer.sublayers copy]) [l removeFromSuperlayer];
@@ -9991,6 +10142,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _sunOverlayView.frame = bounds;
     _lampGlowOverlayView.frame = bounds;
     _themeFxView.frame = bounds;
+    _pegDecorView.frame = bounds; [_pegDecorView setNeedsDisplay];
     // fxKeep 层（星点/地球弧）自带几何，不随 bounds 拉伸；其余全屏层跟随 bounds
     for (CALayer *l in _sunOverlayView.layer.sublayers) if (![l.name isEqualToString:@"fxKeep"]) l.frame = bounds;
     for (CALayer *l in _lampGlowOverlayView.layer.sublayers) if (![l.name isEqualToString:@"fxKeep"] && ![l.name isEqualToString:@"woodCone"]) l.frame = bounds;
@@ -10553,6 +10705,43 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 #pragma mark - 收藏框架：长按 / 收藏 / 快速读档
 
 /// 收藏页长按：弹同一套玻璃菜单，只有点「取消收藏」才真的删，避免长按即消失
+
+- (void)presentSeriesActionForName:(NSString *)name identifiers:(NSArray<NSString *> *)idents isFavorite:(BOOL)isFavorite {
+    __weak typeof(self) weakSelf = self;
+    // 对话框统一走原玻璃面板
+    [NESGlassConfirmView presentOptionsInView:self.view
+                                        title:[NSString stringWithFormat:@"%@系列", name]
+                                         note:[NSString stringWithFormat:@"共 %lu 款", (unsigned long)idents.count]
+                                        night:_themeNight
+                                      options:@[isFavorite ? @"取消收藏置顶" : @"收藏置顶", @"删除整个系列"]
+                                     selected:-1
+                                     onSelect:^(NSInteger index) {
+        id seriesObj = weakSelf.pageViews[(NSUInteger)MenuTabIndexSeries];
+        if (index == 0) {
+            if ([seriesObj isKindOfClass:[NESSeriesPageView class]]) {
+                [(NESSeriesPageView *)seriesObj toggleFavoriteSeries:name];
+            }
+        } else if (index == 1) {
+            [NESGlassConfirmView presentOptionsInView:weakSelf.view
+                                                title:@"删除整个系列"
+                                                 note:@"系列与游戏本体一起删除，确定吗？"
+                                                night:weakSelf.themeNight
+                                              options:@[@"确定删除", @"取消"]
+                                             selected:-1
+                                             onSelect:^(NSInteger idx2) {
+                if (idx2 != 0) return;
+                for (NSString *ident in idents) {
+                    [weakSelf commitHideGameWithIdentifier:ident title:name];
+                }
+                id so = weakSelf.pageViews[(NSUInteger)MenuTabIndexSeries];
+                if ([so isKindOfClass:[NESSeriesPageView class]]) {
+                    [(NESSeriesPageView *)so removeSeriesLocally:name];
+                    [(NESSeriesPageView *)so reloadWithGames:weakSelf.games night:weakSelf.themeNight];
+                }
+            }];
+        }
+    }];
+}
 
 - (void)presentFavoritesLongPressMenuForIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return;
