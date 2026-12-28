@@ -2304,6 +2304,22 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [defaults synchronize];
     }
 
+    // 主人2026-12-28定:A+/B+ 默认开启,位置用日志坐标。一次性迁移只动这两个键,
+    // 其他按键位置/大小/显隐一律保留用户现有设置;迁移后用户再改不再覆盖。
+    if ([defaults integerForKey:@"nespad.turbodefaultver"] < 106) {
+        NSMutableDictionary *hide = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:kPrefPadHideMap] ?: @{}];
+        hide[@"aturbo"] = @NO; hide[@"bturbo"] = @NO;
+        [defaults setObject:hide forKey:kPrefPadHideMap];
+        NSMutableDictionary *lay = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:kPrefPadLayout] ?: @{}];
+        lay[@"aturbo"] = @"0.8861,0.4520"; lay[@"bturbo"] = @"0.7991,0.3905";
+        [defaults setObject:lay forKey:kPrefPadLayout];
+        NSMutableDictionary *sz = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:kPrefPadKeySize] ?: @{}];
+        sz[@"aturbo"] = @1.000; sz[@"bturbo"] = @1.000;
+        [defaults setObject:sz forKey:kPrefPadKeySize];
+        [defaults setInteger:106 forKey:@"nespad.turbodefaultver"];
+        [defaults synchronize];
+    }
+
     double savedScale = [defaults doubleForKey:kPrefPadScale];
     _padScale = [self normalizedScale:savedScale];
 
@@ -6813,7 +6829,8 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 }
 
 - (BOOL)defaultHiddenForControl:(NSString *)name {
-    if ([name isEqualToString:@"aturbo"] || [name isEqualToString:@"bturbo"]) return YES;
+    // 主人2026-12-28定:后续版本 A+/B+ 连发键默认开启,不再默认隐藏
+    (void)name;
     return NO;
 }
 
