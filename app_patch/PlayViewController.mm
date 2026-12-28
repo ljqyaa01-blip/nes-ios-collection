@@ -76,25 +76,34 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
 - (void)setDirectionMask:(NSInteger)directionMask {
     if (_directionMask == directionMask) return;
     _directionMask = directionMask;
-    // v1.6.9 真实倾斜：十字键整体向按下方向 3D 倾斜（上臂压下下臂抬起），松手回正
+    // v1.6.10 十字键重做：整体向按下方向 3D 倾斜约17°（按下臂压下远离、相对臂抬起靠近），
+    // 松手回正。删除一切黑色遮罩/压暗/黑色阴影罩（旧版 layer 黑影就是"黑布"来源），
+    // 投影改 drawRect 里的暖金光晕偏移；皮肤原色完整保留，不叠白罩不描框。
     CGFloat tiltX = 0, tiltY = 0;
     if (directionMask & 1) tiltY -= 1;   // up
     if (directionMask & 2) tiltY += 1;   // down
     if (directionMask & 4) tiltX -= 1;   // left
     if (directionMask & 8) tiltX += 1;   // right
+    CGFloat len = hypot(tiltX, tiltY);
     CATransform3D tr = CATransform3DIdentity;
-    tr.m34 = -1.0 / 420.0;
-    CGFloat ang = 0.30;   // 约17度
-    tr = CATransform3DRotate(tr, tiltY * ang, 1, 0, 0);
-    tr = CATransform3DRotate(tr, -tiltX * ang, 0, 1, 0);
-    tr = CATransform3DTranslate(tr, tiltX * 3.0, tiltY * 3.0, 0);
-    [UIView animateWithDuration:0.09 delay:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ self.layer.transform = tr; } completion:nil];
-    self.layer.shadowColor = [UIColor blackColor].CGColor;
-    self.layer.shadowOpacity = directionMask ? 0.35 : 0.0;
-    self.layer.shadowRadius = 6.0;
-    self.layer.shadowOffset = CGSizeMake(-tiltX * 4.0, -tiltY * 4.0 + 3.0);
+    tr.m34 = -1.0 / 420.0;               // 透视
+    if (len > 0.01) {
+        // 斜向归一化，总倾角仍约17°；符号：按下侧 z 远离观者（压下），相对侧抬起
+        CGFloat ang = 0.30 / len;        // 约17度
+        tr = CATransform3DRotate(tr, -tiltY * ang, 1, 0, 0);
+        tr = CATransform3DRotate(tr, tiltX * ang, 0, 1, 0);
+        tr = CATransform3DTranslate(tr, tiltX * 3.0, tiltY * 3.0, 0);
+    }
+    CALayer *pres = self.layer.presentationLayer;
+    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"transform"];
+    anim.fromValue = [NSValue valueWithCATransform3D:(pres ? pres.transform : self.layer.transform)];
+    anim.toValue = [NSValue valueWithCATransform3D:tr];
+    anim.duration = 0.09;
+    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [self.layer addAnimation:anim forKey:@"dpadTilt"];
+    self.layer.transform = tr;
+    self.layer.shadowOpacity = 0.0;      // 无黑影罩
+    self.layer.shadowColor = [UIColor clearColor].CGColor;
     [self setNeedsDisplay];
 }
 
@@ -121,57 +130,33 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     CGFloat imgY = oy + (S - side) * 0.5;
     CGFloat k = S / 602.0;                             // 素材 1px ↔ 视图尺寸
 
+    // v1.6.10 暖金投影光晕：偏移到按下方向的反侧（相对臂抬起侧漏光），无黑色阴影/遮罩
+    if (_directionMask != 0) {
+        CGFloat gx = 0, gy = 0;
+        if (_directionMask & 1) gy += 1;
+        if (_directionMask & 2) gy -= 1;
+        if (_directionMask & 4) gx += 1;
+        if (_directionMask & 8) gx -= 1;
+        CGContextRef gctx = UIGraphicsGetCurrentContext();
+        if (gctx) {
+            CGPoint gc = CGPointMake(CGRectGetMidX(bounds) + gx * S * 0.08,
+                                     CGRectGetMidY(bounds) + gy * S * 0.08 + S * 0.04);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGFloat comps[8] = {1.0f, 0.78f, 0.42f, 0.42f, 1.0f, 0.72f, 0.36f, 0.0f};
+            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+            CGContextDrawRadialGradient(gctx, grad, gc, 0.0, gc, S * 0.55,
+                                        kCGGradientDrawsAfterEndLocation);
+            CGGradientRelease(grad);
+            CGColorSpaceRelease(cs);
+        }
+    }
+
     NSArray<NSString *> *parts = @[@"dpad_center", @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
     for (NSString *part in parts) {
         UIImage *img = [PadSkin imageForPart:part];
         if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
     }
-
-    // 四臂按住高亮（区域与素材臂完全对齐，圆角内收防溢出）
-    static const NSInteger kArmMasks[4] = {1, 2, 4, 8};
-    CGRect arms[4] = {
-        CGRectMake(imgX + 279.0 * k, imgY + 83.0 * k,  211.0 * k, 196.0 * k),
-        CGRectMake(imgX + 279.0 * k, imgY + 490.0 * k, 211.0 * k, 195.0 * k),
-        CGRectMake(imgX + 83.0 * k,  imgY + 279.0 * k, 196.0 * k, 211.0 * k),
-        CGRectMake(imgX + 490.0 * k, imgY + 279.0 * k, 195.0 * k, 211.0 * k)
-    };
-    CGFloat armCorner = 211.0 * k * 0.28;
-    // v1.6.8 按下态：被按臂缩小 0.92 + 下沉 + 提亮 0.28 + 发光描边，禁止变黑。
-    CGPoint crossCenter = CGPointMake(imgX + side * 0.5, imgY + side * 0.5);
-    for (NSInteger i = 0; i < 4; i++) {
-        if ((_directionMask & kArmMasks[i]) == 0) continue;
-        CGContextRef armCtx = UIGraphicsGetCurrentContext();
-        if (!armCtx) break;
-        CGContextSaveGState(armCtx);
-        UIBezierPath *armPath = [UIBezierPath bezierPathWithRoundedRect:arms[i] cornerRadius:armCorner];
-        [armPath addClip];
-        CGContextTranslateCTM(armCtx, crossCenter.x, crossCenter.y + 1.5);
-        CGContextScaleCTM(armCtx, 0.92, 0.92);
-        CGContextTranslateCTM(armCtx, -crossCenter.x, -crossCenter.y);
-        for (NSString *part in parts) {
-            UIImage *img = [PadSkin imageForPart:part];
-            if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
-        }
-        [[UIColor colorWithWhite:1.0 alpha:0.28] setFill];
-        UIRectFill(bounds);
-        CGContextRestoreGState(armCtx);
-        CGContextSaveGState(armCtx);
-        CGContextSetShadowWithColor(armCtx, CGSizeZero, 6.0,
-            [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
-        UIBezierPath *armGlow = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(arms[i], 1.5, 1.5)
-                                                           cornerRadius:armCorner];
-        armGlow.lineWidth = 2.5;
-        [[UIColor colorWithWhite:1.0 alpha:0.95] setStroke];
-        [armGlow stroke];
-        CGContextRestoreGState(armCtx);
-    }
-
-    // 中心枢轴按下时轻亮，对应原矢量中心点反馈
-    if (_directionMask != 0) {
-        CGRect dot = CGRectMake(imgX + 279.0 * k, imgY + 279.0 * k, 211.0 * k, 211.0 * k);
-        [[UIColor colorWithWhite:1.0 alpha:0.24] setFill];
-        [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(dot, dot.size.width * 0.22, dot.size.height * 0.22)] fill];
-    }
+    // 按下反馈只靠整体 3D 倾斜 + 上面的暖光投影：不叠白罩、不描框、不二次绘制，皮肤原色保留
 
     if (_editingLayout) {
         CGFloat pad = S * 0.03;
@@ -224,8 +209,8 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     UIBezierPath *cross = [UIBezierPath bezierPathWithCGPath:path];
     CGPathRelease(path);
 
-    // 底板：墨色半透明 + 细亮边（1.0pt）
-    [[UIColor colorWithWhite:0.0 alpha:0.28] setFill];
+    // 底板：浅色半透明 + 细亮边（v1.6.10 删除黑色压暗底板）
+    [[UIColor colorWithWhite:1.0 alpha:0.14] setFill];
     [cross fill];
     cross.lineWidth = 1.0;
     [[UIColor colorWithWhite:1.0 alpha:0.28] setStroke];
@@ -1750,11 +1735,23 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
     CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
     CGFloat tiltAmt = MIN(1.0, offLen / maxOff);
+    // v1.6.10 暖金投影光晕（偏移到倾斜反侧），删除黑色阴影罩；底座不动、杆头原色
+    if (_pressed) {
+        CGContextRef gctx = UIGraphicsGetCurrentContext();
+        if (gctx) {
+            CGPoint gc = CGPointMake(kc.x - _knobOffset.x * 0.35, kc.y - _knobOffset.y * 0.35 + 6.0);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGFloat comps[8] = {1.0f, 0.78f, 0.42f, 0.40f, 1.0f, 0.72f, 0.36f, 0.0f};
+            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+            CGContextDrawRadialGradient(gctx, grad, gc, 0.0, gc, headR * 1.25,
+                                        kCGGradientDrawsAfterEndLocation);
+            CGGradientRelease(grad);
+            CGColorSpaceRelease(cs);
+        }
+    }
     CGContextRef capCtx = UIGraphicsGetCurrentContext();
     if (capCtx && tiltAmt > 0.01) {
         CGContextSaveGState(capCtx);
-        CGContextSetShadowWithColor(capCtx, CGSizeMake(-_knobOffset.x * 0.35, -_knobOffset.y * 0.35 + 5.0),
-                                    7.0, [UIColor colorWithWhite:0 alpha:0.40].CGColor);
         CGFloat squash = 1.0 - 0.16 * tiltAmt;
         CGFloat ang2 = atan2(_knobOffset.y, _knobOffset.x);
         CGContextTranslateCTM(capCtx, kc.x, kc.y + sinkY);
@@ -1768,27 +1765,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
     }
 
-    if (_pressed) {
-        CGContextRef ctx = UIGraphicsGetCurrentContext();
-        if (ctx) {
-            CGFloat hr = headR * 0.92;
-            CGRect capRect = CGRectMake(kc.x - hr, kc.y - hr + sinkY, hr * 2.0, hr * 2.0);
-            CGContextSaveGState(ctx);
-            CGContextAddEllipseInRect(ctx, capRect);
-            CGContextClip(ctx);
-            [[UIColor colorWithWhite:1.0 alpha:0.22] setFill];
-            UIRectFill(bounds);
-            CGContextRestoreGState(ctx);
-            CGContextSaveGState(ctx);
-            CGContextSetShadowWithColor(ctx, CGSizeZero, 7.0,
-                [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
-            UIBezierPath *glowRing = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(capRect, 1.5, 1.5)];
-            glowRing.lineWidth = 2.5;
-            [[UIColor colorWithWhite:1.0 alpha:0.95] setStroke];
-            [glowRing stroke];
-            CGContextRestoreGState(ctx);
-        }
-    }
+    // 按下反馈只靠杆头偏移/压扁 + 暖光投影：不叠白罩、不描框，皮肤原色保留
 
     // 编辑模式：虚线边框提示可拖动，选中时金色高亮
     if (_editingLayout) {
