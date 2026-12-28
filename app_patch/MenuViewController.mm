@@ -4915,8 +4915,13 @@ static NSString *sNESLANPanelStatusOverride = nil;
 }
 - (void)applyThemeNight:(CGFloat)night {
     _night = night;
+    if (NESCurrentThemeIndex() == 4) night = 1.0;  // 太空舱黑底强制亮字
     _nameLabel.textColor = MenuThemeInk(night);
-    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(night >= 0.5 ? 0.10 : 0.20)];
+    _nameLabel.layer.shadowColor = [UIColor blackColor].CGColor;
+    _nameLabel.layer.shadowOpacity = 0.65;
+    _nameLabel.layer.shadowRadius = 2.0;
+    _nameLabel.layer.shadowOffset = CGSizeMake(0, 1);
+    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(night >= 0.5 ? 0.16 : 0.20)];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -5415,6 +5420,8 @@ static NSString *sNESLANPanelStatusOverride = nil;
 }
 
 - (void)applyThemeNight:(CGFloat)night {
+    // v1.6.9 太空舱日间也是黑底:设置页图标文字强制按夜间亮色,否则黑字压黑底看不清
+    if (NESCurrentThemeIndex() == 4) night = 1.0;
     _themeNight = night;
     for (UIView *tile in _featurePills) {
         if ([tile isKindOfClass:[NESSettingsTileView class]]) {
@@ -9567,19 +9574,13 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         return;
     }
     if (idx == 1) {
-        // v1.6.10 木质：光源中心对准灯泡（灯显示高约67pt、灯泡在图高71%处 => 屏高约13%），
-        // 光扇绕天花板吊点 (0.5,0) 摆动，灯体同锚点同相位一起摆，不再光偏灯不动
-        CAGradientLayer *fx = radialFx(rgb(1.0, 0.78, 0.42), 0.44,
-                                       CGPointMake(0.5, 0.13), CGPointMake(0.94, 0.94));
-        fx.anchorPoint = CGPointMake(0.5, 0.0);
-        fx.position = CGPointMake(W * 0.5, 0.0);
-        [_themeFxView.layer addSublayer:fx];
+        // v1.6.9 木柜重做:光锥在夜间层(灯罩下方发散,见grading),日间阳光洒落在日间层;
+        // 这里只给灯体+光锥同相位摆动,光锥绕灯罩下口摆,绝不整屏晃动
         CFTimeInterval begin = CACurrentMediaTime() + 0.02;
-        [self addWoodSwingToLayer:fx beginTime:begin];
         [self addWoodSwingToLayer:_lampDayImageView.layer beginTime:begin];
         [self addWoodSwingToLayer:_lampNightImageView.layer beginTime:begin];
         for (CALayer *l in _lampGlowOverlayView.layer.sublayers) {
-            if ([l.name isEqualToString:@"woodSwingGlow"]) {
+            if ([l.name isEqualToString:@"woodCone"]) {
                 [self addWoodSwingToLayer:l beginTime:begin];
             }
         }
@@ -9604,24 +9605,8 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         return;
     }
     if (idx == 3) {
-        // v1.6.10 街机：粉/蓝双光晕反相呼吸 + 全屏霓虹洗色，日夜都一眼可见
-        // （旧版单层 alpha0.20 且日间 fx 整体只剩 0.35，呼吸几乎看不见）
-        CAGradientLayer *wash = [CAGradientLayer layer];
-        wash.name = @"fxFull"; wash.frame = b;
-        wash.colors = @[(id)[UIColor colorWithRed:1.0 green:0.22 blue:0.72 alpha:0.30].CGColor,
-                        (id)[UIColor colorWithRed:0.16 green:0.72 blue:1.0 alpha:0.30].CGColor];
-        wash.startPoint = CGPointMake(0.0, 0.0);
-        wash.endPoint = CGPointMake(1.0, 1.0);
-        [wash addAnimation:breath(0.30, 1.0, 1.6, 0.0) forKey:@"fx"];
-        [_themeFxView.layer addSublayer:wash];
-        CAGradientLayer *pink = radialFx(rgb(1.0, 0.30, 0.78), 0.58,
-                                         CGPointMake(0.5, 0.10), CGPointMake(0.92, 0.82));
-        [pink addAnimation:breath(0.25, 1.0, 1.6, 0.0) forKey:@"fx"];
-        [_themeFxView.layer addSublayer:pink];
-        CAGradientLayer *blue = radialFx(rgb(0.20, 0.78, 1.0), 0.50,
-                                         CGPointMake(0.5, 0.12), CGPointMake(0.08, 0.85));
-        [blue addAnimation:breath(1.0, 0.25, 1.6, 0.0) forKey:@"fx"];   // 与粉反相
-        [_themeFxView.layer addSublayer:blue];
+        // v1.6.9 街机重做:霓虹分日夜两套放grading的sun(青绿蓝冷色)/lamp(粉紫红暖色)层,
+        // 随2秒交叉淡入切换感明显,呼吸幅度大;fx层不用
         return;
     }
     // v1.6.10 太空舱动效：舱内环形灯青光 + 暖光双脉冲（fx 透明度日弱夜强，见 applyThemeNightFraction；
@@ -9668,23 +9653,85 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
         ^UIColor *(CGFloat r, CGFloat g, CGFloat bb, CGFloat a) {
         return [UIColor colorWithRed:r green:g blue:bb alpha:a];
     };
+    CABasicAnimation * (^breathA)(CGFloat, CGFloat, CFTimeInterval, CFTimeInterval) =
+        ^CABasicAnimation *(CGFloat lo, CGFloat hi, CFTimeInterval dur, CFTimeInterval phase) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        a.fromValue = @(lo); a.toValue = @(hi);
+        a.duration = dur; a.autoreverses = YES; a.repeatCount = HUGE_VALF;
+        a.beginTime = CACurrentMediaTime() - phase;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        return a;
+    };
     switch (idx) {
-        case 1:  // 木质柜子：日间阳光暖光 / 夜间黄铜吊灯暖黄光晕+边缘压暗
-            [_sunOverlayView.layer addSublayer:linear(rgb(1.0,0.78,0.48,0.34), rgb(1.0,0.66,0.34,0.14),
+        case 1: {  // 木质柜子 v1.6.9重做:日间背景亮+阳光洒落动效(黄光晕消失);夜间光从灯罩下方扇形发散随灯摆
+            [_sunOverlayView.layer addSublayer:linear(rgb(1.0,0.84,0.58,0.40), rgb(1.0,0.72,0.42,0.16),
                                                       CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
-            [_sunOverlayView.layer addSublayer:radial(rgb(1.0,0.86,0.62,1.0), 0.22,
-                                                      CGPointMake(0.16,0.04), CGPointMake(0.85,0.95))];
-            {   // v1.6.10 夜间光晕与灯体同锚点同相位摆动，光源对准灯泡 (0.5,0.13)
-                CAGradientLayer *woodGlow = radial(rgb(1.0,0.69,0.36,1.0), 0.46,
-                                                   CGPointMake(0.5,0.13), CGPointMake(0.96,0.94));
-                woodGlow.name = @"woodSwingGlow";
-                woodGlow.anchorPoint = CGPointMake(0.5, 0.0);
-                woodGlow.position = CGPointMake(CGRectGetWidth(b) * 0.5, 0.0);
-                [_lampGlowOverlayView.layer addSublayer:woodGlow];
+            {
+                CGFloat bw = CGRectGetWidth(b) > 1.0 ? CGRectGetWidth(b) : 844.0;
+                CGFloat bh = CGRectGetHeight(b) > 1.0 ? CGRectGetHeight(b) : 390.0;
+                // 阳光洒落:三道斜射光带缓慢漂移+呼吸,日间层淡出即消失
+                for (NSInteger i = 0; i < 3; i++) {
+                    CAGradientLayer *ray = [CAGradientLayer layer];
+                    ray.name = @"fxKeep";
+                    ray.frame = CGRectMake(bw * (0.08 + 0.26 * i), -bh * 0.2, bw * 0.16, bh * 1.4);
+                    ray.colors = @[(id)rgb(1.0,0.90,0.66,0.0).CGColor,
+                                   (id)rgb(1.0,0.88,0.60,0.34).CGColor,
+                                   (id)rgb(1.0,0.90,0.66,0.0).CGColor];
+                    ray.locations = @[@0.0, @0.5, @1.0];
+                    ray.startPoint = CGPointMake(0.0, 0.5); ray.endPoint = CGPointMake(1.0, 0.5);
+                    ray.transform = CATransform3DMakeRotation(0.42, 0, 0, 1);
+                    CABasicAnimation *drift = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+                    drift.fromValue = @(-bw * 0.05); drift.toValue = @(bw * 0.07);
+                    drift.duration = 4.5 + i * 1.3; drift.autoreverses = YES; drift.repeatCount = HUGE_VALF;
+                    drift.beginTime = CACurrentMediaTime() - i * 1.7;
+                    drift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                    [ray addAnimation:drift forKey:@"sunRay"];
+                    [ray addAnimation:breathA(0.45, 1.0, 3.4 + i, i * 1.1) forKey:@"sunBreath"];
+                    [_sunOverlayView.layer addSublayer:ray];
+                }
             }
-            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.16,0.07,0.03,0.10), rgb(0.08,0.03,0.02,0.30),
+            {
+                // 夜间光锥:源点在灯罩下口(屏宽中央、约屏高15%),扇形向下发散;
+                // 锚点钉在源点,摆动只转光锥本身,不带动整屏
+                CGFloat bw = CGRectGetWidth(b) > 1.0 ? CGRectGetWidth(b) : 844.0;
+                CGFloat bh = CGRectGetHeight(b) > 1.0 ? CGRectGetHeight(b) : 390.0;
+                CGFloat srcY = bh * 0.15;
+                CAGradientLayer *cone = [CAGradientLayer layer];
+                cone.name = @"woodCone";
+                cone.frame = b;
+                cone.anchorPoint = CGPointMake(0.5, srcY / bh);
+                cone.position = CGPointMake(bw * 0.5, srcY);
+                cone.colors = @[(id)rgb(1.0,0.78,0.40,0.62).CGColor,
+                                (id)rgb(1.0,0.70,0.34,0.30).CGColor,
+                                (id)rgb(1.0,0.66,0.30,0.0).CGColor];
+                cone.locations = @[@0.0, @0.45, @1.0];
+                cone.startPoint = CGPointMake(0.5, srcY / bh);
+                cone.endPoint = CGPointMake(0.5, 1.0);
+                CAShapeLayer *coneMask = [CAShapeLayer layer];
+                coneMask.frame = b;
+                UIBezierPath *fan = [UIBezierPath bezierPath];
+                [fan moveToPoint:CGPointMake(bw * 0.5 - bw * 0.035, srcY)];
+                [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.035, srcY)];
+                [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.30, bh * 0.96)];
+                [fan addQuadCurveToPoint:CGPointMake(bw * 0.5 - bw * 0.30, bh * 0.96)
+                            controlPoint:CGPointMake(bw * 0.5, bh * 1.08)];
+                [fan closePath];
+                coneMask.path = fan.CGPath;
+                coneMask.fillColor = [UIColor whiteColor].CGColor;
+                cone.mask = coneMask;
+                [_lampGlowOverlayView.layer addSublayer:cone];
+                // 灯罩下口亮核
+                CAGradientLayer *core = radial(rgb(1.0,0.85,0.52,1.0), 0.75,
+                                               CGPointMake(0.5, srcY / bh), CGPointMake(0.66, 0.42));
+                core.name = @"woodCone";
+                core.anchorPoint = CGPointMake(0.5, srcY / bh);
+                core.position = CGPointMake(bw * 0.5, srcY);
+                [_lampGlowOverlayView.layer addSublayer:core];
+            }
+            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.16,0.07,0.03,0.08), rgb(0.08,0.03,0.02,0.26),
                                                            CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
             break;
+        }
         case 2:  // 玻璃展柜：日间白灯偏黄背景 / 夜间黄灯偏黑背景
             [_sunOverlayView.layer addSublayer:linear(rgb(1.0,0.91,0.74,0.42), rgb(1.0,0.84,0.62,0.22),
                                                       CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
@@ -9696,18 +9743,43 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
             [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.03,0.03,0.04,0.12), rgb(0.0,0.0,0.0,0.24),
                                                            CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
             break;
-        case 3:  // 街机游戏厅：日间绿蓝亮霓虹 / 夜间紫粉暖霓虹
-            [_sunOverlayView.layer addSublayer:linear(rgb(0.24,0.90,0.78,0.34), rgb(0.16,0.55,1.0,0.24),
-                                                      CGPointMake(0.0,0.0), CGPointMake(1.0,1.0))];
-            [_sunOverlayView.layer addSublayer:radial(rgb(1.0,0.35,0.78,1.0), 0.34,
-                                                      CGPointMake(0.5,0.12), CGPointMake(0.95,0.85))];
-            [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.59,0.24,1.0,0.34), rgb(1.0,0.24,0.67,0.26),
-                                                           CGPointMake(0.0,0.0), CGPointMake(1.0,1.0))];
-            [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.35,0.78,1.0), 0.42,
-                                                           CGPointMake(0.5,0.12), CGPointMake(0.92,0.88))];
-            [_lampGlowOverlayView.layer addSublayer:radial(rgb(0.20,0.78,1.0,1.0), 0.34,
-                                                           CGPointMake(0.5,0.14), CGPointMake(0.08,0.88))];
+        case 3: {  // 街机 v1.6.9重做:白天青绿蓝冷色(无紫) / 晚上粉紫红暖色,呼吸幅度大,日夜切换感明显
+            // 日间冷色霓虹(在sun层,夜间淡出)
+            CAGradientLayer *dayWash = linear(rgb(0.10,0.95,0.80,0.42), rgb(0.10,0.45,1.0,0.36),
+                                              CGPointMake(0.0,0.0), CGPointMake(1.0,1.0));
+            [dayWash addAnimation:breathA(0.35, 1.0, 1.5, 0.0) forKey:@"neonDay"];
+            [_sunOverlayView.layer addSublayer:dayWash];
+            CAGradientLayer *dayCyan = radial(rgb(0.15,0.95,0.85,1.0), 0.65,
+                                              CGPointMake(0.5,0.10), CGPointMake(0.94,0.85));
+            [dayCyan addAnimation:breathA(0.15, 1.0, 1.5, 0.0) forKey:@"neonDay"];
+            [_sunOverlayView.layer addSublayer:dayCyan];
+            CAGradientLayer *dayBlue = radial(rgb(0.15,0.55,1.0,1.0), 0.58,
+                                              CGPointMake(0.5,0.12), CGPointMake(0.06,0.88));
+            [dayBlue addAnimation:breathA(1.0, 0.15, 1.5, 0.0) forKey:@"neonDay"];
+            [_sunOverlayView.layer addSublayer:dayBlue];
+            CAGradientLayer *dayGreen = radial(rgb(0.25,1.0,0.45,1.0), 0.40,
+                                               CGPointMake(0.12,0.85), CGPointMake(0.55,0.30));
+            [dayGreen addAnimation:breathA(0.20, 0.95, 1.9, 0.6) forKey:@"neonDay"];
+            [_sunOverlayView.layer addSublayer:dayGreen];
+            // 夜间暖色霓虹(在lamp层,日间淡出)
+            CAGradientLayer *nightWash = linear(rgb(0.62,0.20,1.0,0.46), rgb(1.0,0.20,0.55,0.42),
+                                                CGPointMake(0.0,0.0), CGPointMake(1.0,1.0));
+            [nightWash addAnimation:breathA(0.35, 1.0, 1.5, 0.0) forKey:@"neonNight"];
+            [_lampGlowOverlayView.layer addSublayer:nightWash];
+            CAGradientLayer *nightPink = radial(rgb(1.0,0.28,0.72,1.0), 0.72,
+                                                CGPointMake(0.5,0.10), CGPointMake(0.94,0.88));
+            [nightPink addAnimation:breathA(0.15, 1.0, 1.5, 0.0) forKey:@"neonNight"];
+            [_lampGlowOverlayView.layer addSublayer:nightPink];
+            CAGradientLayer *nightPurple = radial(rgb(0.62,0.25,1.0,1.0), 0.62,
+                                                  CGPointMake(0.5,0.12), CGPointMake(0.06,0.88));
+            [nightPurple addAnimation:breathA(1.0, 0.15, 1.5, 0.0) forKey:@"neonNight"];
+            [_lampGlowOverlayView.layer addSublayer:nightPurple];
+            CAGradientLayer *nightRed = radial(rgb(1.0,0.22,0.25,1.0), 0.45,
+                                               CGPointMake(0.88,0.85), CGPointMake(0.45,0.30));
+            [nightRed addAnimation:breathA(0.20, 0.95, 1.9, 0.6) forKey:@"neonNight"];
+            [_lampGlowOverlayView.layer addSublayer:nightRed];
             break;
+        }
         case 4: {  // 太空舱 v1.6.10：日间深黑太空+星光闪烁+地球边缘发亮；夜间星球暗淡、舱内灯强光
             // 日间：先深黑蓝压暗去泛白（旧版浅蓝洗色 0.31 是泛白主因），再叠地球辉光/星点/边缘光
             [_sunOverlayView.layer addSublayer:linear(rgb(0.0,0.01,0.045,0.60), rgb(0.0,0.02,0.07,0.44),
@@ -9741,11 +9813,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                     [_sunOverlayView.layer addSublayer:rim];
                 }
                 // 星光闪烁：窗外星空带内 80 颗确定性星点，各自相位/周期闪烁（日间层，夜间随 sun 淡出而暗淡）
-                for (NSInteger i = 0; i < 80; i++) {
+                for (NSInteger i = 0; i < 140; i++) {
                     uint32_t seed = (uint32_t)(i + 1) * 2654435761u;
                     CGFloat fx1 = (CGFloat)((seed >> 8) & 0xFFFF) / 65535.0;
                     CGFloat fx2 = (CGFloat)((seed >> 20) & 0xFFF) / 4095.0;
-                    CGFloat sz = 1.4 + (CGFloat)(seed % 3) * 0.9;
+                    CGFloat sz = 2.0 + (CGFloat)(seed % 4) * 1.1;  // v1.6.9 星点加大
                     CALayer *star = [CALayer layer];
                     star.name = @"fxKeep";
                     star.frame = CGRectMake(bw * (0.07 + 0.86 * fx1), bh * (0.35 + 0.34 * fx2), sz, sz);
@@ -9754,14 +9826,20 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                         ? [UIColor colorWithRed:0.65 green:0.90 blue:1.0 alpha:1.0]
                         : [UIColor whiteColor]).CGColor;
                     star.shadowColor = [UIColor whiteColor].CGColor;
-                    star.shadowOpacity = 0.9; star.shadowRadius = 4.0; star.shadowOffset = CGSizeZero;
+                    star.shadowOpacity = 0.9; star.shadowRadius = 8.0; star.shadowOffset = CGSizeZero;
                     CABasicAnimation *tw = [CABasicAnimation animationWithKeyPath:@"opacity"];
-                    tw.fromValue = @0.12; tw.toValue = @1.0;
-                    tw.duration = 0.9 + (CFTimeInterval)(seed % 17) * 0.11;
+                    tw.fromValue = @0.03; tw.toValue = @1.0;  // v1.6.9 闪烁幅度拉满
+                    tw.duration = 0.55 + (CFTimeInterval)(seed % 13) * 0.09;
                     tw.autoreverses = YES; tw.repeatCount = HUGE_VALF;
                     tw.beginTime = CACurrentMediaTime() - (CFTimeInterval)(seed % 29) * 0.13;
                     tw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
                     [star addAnimation:tw forKey:@"twinkle"];
+                    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+                    sc.fromValue = @0.55; sc.toValue = @1.65;
+                    sc.duration = tw.duration; sc.autoreverses = YES; sc.repeatCount = HUGE_VALF;
+                    sc.beginTime = tw.beginTime;
+                    sc.timingFunction = tw.timingFunction;
+                    [star addAnimation:sc forKey:@"twinkleScale"];
                     [_sunOverlayView.layer addSublayer:star];
                 }
             }
@@ -9772,6 +9850,50 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                                                            CGPointMake(0.5,0.08), CGPointMake(0.90,0.80))];
             [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.80,0.52,1.0), 0.40,
                                                            CGPointMake(0.5,0.15), CGPointMake(0.82,0.72))];
+            {
+                // v1.6.9 夜间流星:三道流星周期划过窗外星空带,幅度大(长尾+亮头)
+                CGFloat bw = CGRectGetWidth(b) > 1.0 ? CGRectGetWidth(b) : 844.0;
+                CGFloat bh = CGRectGetHeight(b) > 1.0 ? CGRectGetHeight(b) : 390.0;
+                for (NSInteger i = 0; i < 3; i++) {
+                    CAGradientLayer *meteor = [CAGradientLayer layer];
+                    meteor.name = @"fxKeep";
+                    CGFloat len = bw * (0.20 + 0.05 * i);
+                    meteor.frame = CGRectMake(0, 0, len, 3.2);
+                    meteor.cornerRadius = 1.6;
+                    meteor.colors = @[(id)rgb(0.65,0.90,1.0,0.0).CGColor,
+                                      (id)rgb(0.85,0.95,1.0,0.55).CGColor,
+                                      (id)rgb(1.0,1.0,1.0,1.0).CGColor];
+                    meteor.locations = @[@0.0, @0.72, @1.0];
+                    meteor.startPoint = CGPointMake(0.0, 0.5);
+                    meteor.endPoint = CGPointMake(1.0, 0.5);
+                    meteor.shadowColor = [UIColor colorWithRed:0.6 green:0.88 blue:1.0 alpha:1.0].CGColor;
+                    meteor.shadowOpacity = 0.95; meteor.shadowRadius = 7.0; meteor.shadowOffset = CGSizeZero;
+                    CGFloat sx = bw * (0.62 + 0.10 * i), sy = bh * (0.30 + 0.09 * i);
+                    CGFloat ex = sx - bw * 0.42, ey = sy + bh * 0.30;
+                    meteor.position = CGPointMake(sx, sy);
+                    meteor.transform = CATransform3DMakeRotation(atan2(ey - sy, ex - sx) + M_PI, 0, 0, 1);
+                    CAKeyframeAnimation *fly = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+                    fly.values = @[[NSValue valueWithCGPoint:CGPointMake(sx, sy)],
+                                   [NSValue valueWithCGPoint:CGPointMake(ex, ey)],
+                                   [NSValue valueWithCGPoint:CGPointMake(ex, ey)]];
+                    fly.keyTimes = @[@0.0, @0.16, @1.0];
+                    fly.duration = 6.5 + i * 2.7;
+                    fly.repeatCount = HUGE_VALF;
+                    fly.beginTime = CACurrentMediaTime() + 1.2 + i * 2.9;
+                    fly.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn],
+                                            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear]];
+                    [meteor addAnimation:fly forKey:@"meteorFly"];
+                    CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+                    fade.values = @[@0.0, @1.0, @1.0, @0.0, @0.0];
+                    fade.keyTimes = @[@0.0, @0.03, @0.13, @0.16, @1.0];
+                    fade.duration = fly.duration;
+                    fade.repeatCount = HUGE_VALF;
+                    fade.beginTime = fly.beginTime;
+                    [meteor addAnimation:fade forKey:@"meteorFade"];
+                    meteor.opacity = 0.0;
+                    [_lampGlowOverlayView.layer addSublayer:meteor];
+                }
+            }
             break;
         }
         default:  // 洞洞板：日间阳光斜射光斑 / 夜间双管灯扇形散光（底图本身已有日夜两张，只补光效）
@@ -9838,7 +9960,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _themeFxView.frame = bounds;
     // fxKeep 层（星点/地球弧）自带几何，不随 bounds 拉伸；其余全屏层跟随 bounds
     for (CALayer *l in _sunOverlayView.layer.sublayers) if (![l.name isEqualToString:@"fxKeep"]) l.frame = bounds;
-    for (CALayer *l in _lampGlowOverlayView.layer.sublayers) l.frame = bounds;
+    for (CALayer *l in _lampGlowOverlayView.layer.sublayers) if (![l.name isEqualToString:@"fxKeep"]) l.frame = bounds;
     for (CALayer *l in _themeFxView.layer.sublayers) if (![l.name isEqualToString:@"fxKeep"]) l.frame = bounds;
 
     // 批次三十八：竖屏改走「洞洞板原图纵向平铺」。原先竖屏把 2.4:1 的整图按整盏灯收进屏宽，
@@ -10243,9 +10365,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _lampGlowOverlayView.alpha = smoothNight;
     // v1.6.10 fx 透明度按主题：街机日夜全开呼吸、木质日间也摆、太空日弱夜强（舱灯）、玻璃夜强
     switch (NESCurrentThemeIndex()) {
-        case 1:  _themeFxView.alpha = 0.80 + 0.20 * smoothNight; break;
+        case 1:  _themeFxView.alpha = 0.0; break;  // v1.6.9 木柜:日间阳光在sun层/夜间灯罩光锥在lamp层,fx不用
         case 2:  _themeFxView.alpha = 0.55 + 0.45 * smoothNight; break;
-        case 3:  _themeFxView.alpha = 1.0; break;
+        case 3:  _themeFxView.alpha = 0.0; break;  // v1.6.9 街机霓虹分日(冷)/夜(暖)放sun/lamp层交叉淡入
         case 4:  _themeFxView.alpha = 0.30 + 0.70 * smoothNight; break;
         default: _themeFxView.alpha = 0.0; break;
     }

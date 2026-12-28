@@ -69,6 +69,10 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     if (!self) return nil;
     self.backgroundColor = [UIColor clearColor];
     self.opaque = NO;
+    self.clearsContextBeforeDrawing = YES;
+    self.layer.backgroundColor = [UIColor clearColor].CGColor;
+    self.layer.opaque = NO;
+    self.layer.shadowOpacity = 0.0;
     self.userInteractionEnabled = NO;   // 只负责画，触摸仍交给四向命中块
     return self;
 }
@@ -76,34 +80,13 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
 - (void)setDirectionMask:(NSInteger)directionMask {
     if (_directionMask == directionMask) return;
     _directionMask = directionMask;
-    // v1.6.10 十字键重做：整体向按下方向 3D 倾斜约17°（按下臂压下远离、相对臂抬起靠近），
-    // 松手回正。删除一切黑色遮罩/压暗/黑色阴影罩（旧版 layer 黑影就是"黑布"来源），
-    // 投影改 drawRect 里的暖金光晕偏移；皮肤原色完整保留，不叠白罩不描框。
-    CGFloat tiltX = 0, tiltY = 0;
-    if (directionMask & 1) tiltY -= 1;   // up
-    if (directionMask & 2) tiltY += 1;   // down
-    if (directionMask & 4) tiltX -= 1;   // left
-    if (directionMask & 8) tiltX += 1;   // right
-    CGFloat len = hypot(tiltX, tiltY);
-    CATransform3D tr = CATransform3DIdentity;
-    tr.m34 = -1.0 / 420.0;               // 透视
-    if (len > 0.01) {
-        // 斜向归一化，总倾角仍约17°；符号：按下侧 z 远离观者（压下），相对侧抬起
-        CGFloat ang = 0.30 / len;        // 约17度
-        tr = CATransform3DRotate(tr, -tiltY * ang, 1, 0, 0);
-        tr = CATransform3DRotate(tr, tiltX * ang, 0, 1, 0);
-        tr = CATransform3DTranslate(tr, tiltX * 3.0, tiltY * 3.0, 0);
-    }
-    CALayer *pres = self.layer.presentationLayer;
-    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"transform"];
-    anim.fromValue = [NSValue valueWithCATransform3D:(pres ? pres.transform : self.layer.transform)];
-    anim.toValue = [NSValue valueWithCATransform3D:tr];
-    anim.duration = 0.09;
-    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    [self.layer addAnimation:anim forKey:@"dpadTilt"];
-    self.layer.transform = tr;
-    self.layer.shadowOpacity = 0.0;      // 无黑影罩
+    // v1.6.9 十字键黑幕修复:彻底不用 layer 3D transform(旧版透视变换下 backing store
+    // 在手指处露出旋转的黑块)。倾斜改在 drawRect 里用仿射压扁+偏移实现,无黑罩无阴影。
+    self.layer.transform = CATransform3DIdentity;
+    [self.layer removeAnimationForKey:@"dpadTilt"];
+    self.layer.shadowOpacity = 0.0;
     self.layer.shadowColor = [UIColor clearColor].CGColor;
+    self.layer.backgroundColor = [UIColor clearColor].CGColor;
     [self setNeedsDisplay];
 }
 
@@ -151,11 +134,32 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         }
     }
 
+    // v1.6.9 绘制期倾斜:沿按下方向压扁(按下侧压下)+整体微移,相对侧抬起感靠暖光;
+    // 纯仿射无 layer 变换,不会露黑块
+    CGContextRef tctx = UIGraphicsGetCurrentContext();
+    BOOL tilted = (tctx && _directionMask != 0);
+    if (tilted) {
+        CGFloat tx = 0, ty = 0;
+        if (_directionMask & 1) ty -= 1;
+        if (_directionMask & 2) ty += 1;
+        if (_directionMask & 4) tx -= 1;
+        if (_directionMask & 8) tx += 1;
+        CGFloat tl = MAX(1.0, hypot(tx, ty)); tx /= tl; ty /= tl;
+        CGContextSaveGState(tctx);
+        CGPoint cc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+        CGContextTranslateCTM(tctx, cc.x + tx * S * 0.022, cc.y + ty * S * 0.022);
+        CGFloat ang = atan2(ty, tx);
+        CGContextRotateCTM(tctx, ang);
+        CGContextScaleCTM(tctx, 0.86, 1.04);   // 按下方向压扁、垂直方向微胀=倾斜透视
+        CGContextRotateCTM(tctx, -ang);
+        CGContextTranslateCTM(tctx, -cc.x, -cc.y);
+    }
     NSArray<NSString *> *parts = @[@"dpad_center", @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
     for (NSString *part in parts) {
         UIImage *img = [PadSkin imageForPart:part];
         if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
     }
+    if (tilted) CGContextRestoreGState(tctx);
     // 按下反馈只靠整体 3D 倾斜 + 上面的暖光投影：不叠白罩、不描框、不二次绘制，皮肤原色保留
 
     if (_editingLayout) {
@@ -1729,30 +1733,34 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
     CGFloat headR = R * kNESStickHeadRatio;                    // 0.9189R，与素材一致
     // v1.6.9 真实摇杆倾斜：杆头随手指方向放大偏移+沿方向压扁+投影偏移，底座不动，松手回正
-    CGPoint kc = CGPointMake(c.x + _knobOffset.x * 1.35, c.y + _knobOffset.y * 1.35);
-    CGFloat capSide = _pressed ? side * 0.92 : side;
+    CGPoint kc = CGPointMake(c.x + _knobOffset.x * 0.80, c.y + _knobOffset.y * 0.80);  // v1.6.9 只上端倾斜:杆头小偏移,不整杆平移
+    CGFloat capSide = side;  // v1.6.9 不再整帽缩小,倾斜只靠压扁+偏移
     CGFloat sinkY = _pressed ? 2.0 : 0.0;
     CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
     CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
     CGFloat tiltAmt = MIN(1.0, offLen / maxOff);
-    // v1.6.10 暖金投影光晕（偏移到倾斜反侧），删除黑色阴影罩；底座不动、杆头原色
+    // v1.6.9 真实投影:杆头下方柔和椭圆软影,随倾斜反向偏移+拉长(非同形影子,非底座形)
     if (_pressed) {
         CGContextRef gctx = UIGraphicsGetCurrentContext();
         if (gctx) {
-            CGPoint gc = CGPointMake(kc.x - _knobOffset.x * 0.35, kc.y - _knobOffset.y * 0.35 + 6.0);
+            CGContextSaveGState(gctx);
+            CGPoint sc = CGPointMake(kc.x - _knobOffset.x * 0.55, kc.y - _knobOffset.y * 0.55 + headR * 0.52);
+            CGContextTranslateCTM(gctx, sc.x, sc.y);
+            CGContextScaleCTM(gctx, 1.0 + 0.35 * tiltAmt, 0.42);
             CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-            CGFloat comps[8] = {1.0f, 0.78f, 0.42f, 0.40f, 1.0f, 0.72f, 0.36f, 0.0f};
+            CGFloat comps[8] = {0.0f, 0.0f, 0.0f, 0.34f, 0.0f, 0.0f, 0.0f, 0.0f};
             CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-            CGContextDrawRadialGradient(gctx, grad, gc, 0.0, gc, headR * 1.25,
+            CGContextDrawRadialGradient(gctx, grad, CGPointZero, 0.0, CGPointZero, headR * 0.92,
                                         kCGGradientDrawsAfterEndLocation);
             CGGradientRelease(grad);
             CGColorSpaceRelease(cs);
+            CGContextRestoreGState(gctx);
         }
     }
     CGContextRef capCtx = UIGraphicsGetCurrentContext();
     if (capCtx && tiltAmt > 0.01) {
         CGContextSaveGState(capCtx);
-        CGFloat squash = 1.0 - 0.16 * tiltAmt;
+        CGFloat squash = 1.0 - 0.26 * tiltAmt;  // v1.6.9 上端倾斜压扁加强
         CGFloat ang2 = atan2(_knobOffset.y, _knobOffset.x);
         CGContextTranslateCTM(capCtx, kc.x, kc.y + sinkY);
         CGContextRotateCTM(capCtx, ang2);
