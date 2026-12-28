@@ -37,8 +37,8 @@ jobs:
 
       - name: 读取版本号
         run: |
-          NAME=$(sed -n '3p' build.sh | sed -E 's/.*v([0-9.]+).*Build ([0-9]+).*/NESBox-v\1-build\2-ipa/')
-          case "$NAME" in NESBox-v*-build*-ipa) ;; *) NAME="NESBox-ipa" ;; esac
+          NAME=$(sed -n '3p' build.sh | sed -E 's/.*v([0-9.]+).*Build ([0-9]+).*/NES\1/')
+          case "$NAME" in NES[0-9]*) ;; *) NAME="NES" ;; esac
           echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
           echo "产物名: $NAME"
 
