@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.7.1 / Build 101
+# 版本：v1.7.2 / Build 103
 # 版本规则（主人定）：1.6.8 之后递推 以此类推；1.7/1.8 须主人发话才能用。
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
@@ -283,6 +283,7 @@ if [ -f "$ROM_FILE" ]; then
 fi
 
 # 应用图标、菜单背景、卡带框架图、标签栏图标与卡面图标（批次B：tab_*；批次C：card_* 三倍率日夜两套必须进 bundle，否则弹层与勾选退回自绘/空白；批次十八：pad_* 五图标三倍率日夜两套进 bundle；批次44：panel_* / panel2_* 面板图标 9 组三倍率日夜两套进 bundle；批次三十六：settings_* 设置页图标进出日志入口；批次三十九：menu_peg* 竖屏洞洞板平铺瓦片必须进 bundle，否则竖屏退回纯底色）
+cp "$APP_SRC/series.json" "$BUNDLE/" 2>/dev/null || true
 for res in "$APP_SRC"/AppIcon*.png "$APP_SRC"/menu_bg*.png "$APP_SRC"/menu_bg*.jpg "$APP_SRC"/theme_*.jpg "$APP_SRC"/lamp_*.png "$APP_SRC"/menu_peg*.png "$APP_SRC"/card_shell*.png "$APP_SRC"/tab_*.png "$APP_SRC"/card_*.png "$APP_SRC"/settings_*.png "$APP_SRC"/pad_*.png "$APP_SRC"/logo_title_ne_*.png "$APP_SRC"/logo_pad_*.png "$APP_SRC"/panel_*.png "$APP_SRC"/panel2_*.png "$APP_SRC"/skin_*.png "$APP_SRC"/sfx_*.m4a; do
   if [ -f "$res" ]; then
     cp "$res" "$BUNDLE/"
