@@ -147,10 +147,10 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         CGFloat tl = MAX(1.0, hypot(tx, ty)); tx /= tl; ty /= tl;
         CGContextSaveGState(tctx);
         CGPoint cc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-        CGContextTranslateCTM(tctx, cc.x + tx * S * 0.022, cc.y + ty * S * 0.022);
+        CGContextTranslateCTM(tctx, cc.x + tx * S * 0.045, cc.y + ty * S * 0.045);  // v1.6.9 凹陷位移加大
         CGFloat ang = atan2(ty, tx);
         CGContextRotateCTM(tctx, ang);
-        CGContextScaleCTM(tctx, 0.86, 1.04);   // 按下方向压扁、垂直方向微胀=倾斜透视
+        CGContextScaleCTM(tctx, 0.70, 1.08);   // v1.6.9 按下方向明显凹陷压扁、垂直微胀
         CGContextRotateCTM(tctx, -ang);
         CGContextTranslateCTM(tctx, -cc.x, -cc.y);
     }
