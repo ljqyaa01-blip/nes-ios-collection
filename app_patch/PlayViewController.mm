@@ -1732,45 +1732,77 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     [baseImage drawInRect:CGRectMake(c.x - side * 0.5, c.y - side * 0.5, side, side)];
 
     CGFloat headR = R * kNESStickHeadRatio;                    // 0.9189R，与素材一致
-    // v1.6.9 真实摇杆倾斜：杆头随手指方向放大偏移+沿方向压扁+投影偏移，底座不动，松手回正
-    CGPoint kc = CGPointMake(c.x + _knobOffset.x * 0.80, c.y + _knobOffset.y * 0.80);  // v1.6.9 只上端倾斜:杆头小偏移,不整杆平移
-    CGFloat capSide = side;  // v1.6.9 不再整帽缩小,倾斜只靠压扁+偏移
-    CGFloat sinkY = _pressed ? 2.0 : 0.0;
+    // v1.6.9 摇杆三层结构(主人澄清):底座固定不动 / 杆身倾斜连接 / 球头随手指移位。
+    // 无同形影子;球头=皮肤joy_cap缩小成球,杆身=金属杆线,底座=joy_base原位。
+    CGPoint kc = CGPointMake(c.x + _knobOffset.x * 1.15, c.y + _knobOffset.y * 1.15);
+    CGFloat ballSide = side * 0.60;
+    CGFloat sinkY = 0.0;
     CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
     CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
     CGFloat tiltAmt = MIN(1.0, offLen / maxOff);
-    // v1.6.9 真实投影:杆头下方柔和椭圆软影,随倾斜反向偏移+拉长(非同形影子,非底座形)
+    // 真实投影:球头下方柔和椭圆软影落在底座上,随移位反向偏移
     if (_pressed) {
         CGContextRef gctx = UIGraphicsGetCurrentContext();
         if (gctx) {
             CGContextSaveGState(gctx);
-            CGPoint sc = CGPointMake(kc.x - _knobOffset.x * 0.55, kc.y - _knobOffset.y * 0.55 + headR * 0.52);
+            CGPoint sc = CGPointMake(kc.x - _knobOffset.x * 0.4, c.y + headR * 0.55);
             CGContextTranslateCTM(gctx, sc.x, sc.y);
-            CGContextScaleCTM(gctx, 1.0 + 0.35 * tiltAmt, 0.42);
+            CGContextScaleCTM(gctx, 1.0 + 0.3 * tiltAmt, 0.40);
             CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-            CGFloat comps[8] = {0.0f, 0.0f, 0.0f, 0.34f, 0.0f, 0.0f, 0.0f, 0.0f};
+            CGFloat comps[8] = {0.0f, 0.0f, 0.0f, 0.32f, 0.0f, 0.0f, 0.0f, 0.0f};
             CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-            CGContextDrawRadialGradient(gctx, grad, CGPointZero, 0.0, CGPointZero, headR * 0.92,
+            CGContextDrawRadialGradient(gctx, grad, CGPointZero, 0.0, CGPointZero, headR * 0.62,
                                         kCGGradientDrawsAfterEndLocation);
             CGGradientRelease(grad);
             CGColorSpaceRelease(cs);
             CGContextRestoreGState(gctx);
         }
     }
+    // 杆身:从底座中心倾斜连到球头中心,三层描边做出金属杆(深边/杆身/高光)
+    {
+        CGContextRef sctx = UIGraphicsGetCurrentContext();
+        if (sctx) {
+            CGFloat stemW = MAX(5.0, R * 0.16);
+            struct { CGFloat w; CGFloat r, g, b, a; CGFloat off; } passes[3] = {
+                {stemW,        0.16f, 0.16f, 0.19f, 0.95f, 0.0f},
+                {stemW * 0.72f,0.55f, 0.57f, 0.62f, 1.0f,  0.0f},
+                {stemW * 0.30f,0.92f, 0.94f, 0.97f, 0.90f, -stemW * 0.16f},
+            };
+            CGFloat angS = atan2(kc.y - c.y, kc.x - c.x);
+            CGFloat px = -sin(angS), py = cos(angS);
+            for (NSInteger i = 0; i < 3; i++) {
+                UIBezierPath *stem = [UIBezierPath bezierPath];
+                [stem moveToPoint:CGPointMake(c.x + px * passes[i].off, c.y + py * passes[i].off)];
+                [stem addLineToPoint:CGPointMake(kc.x + px * passes[i].off, kc.y + py * passes[i].off)];
+                stem.lineWidth = passes[i].w;
+                stem.lineCapStyle = kCGLineCapRound;
+                [[UIColor colorWithRed:passes[i].r green:passes[i].g blue:passes[i].b alpha:passes[i].a] setStroke];
+                [stem stroke];
+            }
+            // 底座中心枢轴盖
+            CGFloat hubR = stemW * 0.85;
+            UIBezierPath *hub = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x - hubR, c.y - hubR, hubR * 2, hubR * 2)];
+            [[UIColor colorWithRed:0.30 green:0.31 blue:0.35 alpha:1.0] setFill];
+            [hub fill];
+            [[UIColor colorWithWhite:1.0 alpha:0.35] setStroke];
+            hub.lineWidth = 1.0; [hub stroke];
+        }
+    }
+    // 球头:随手指移位+沿倾斜方向轻压扁
     CGContextRef capCtx = UIGraphicsGetCurrentContext();
     if (capCtx && tiltAmt > 0.01) {
         CGContextSaveGState(capCtx);
-        CGFloat squash = 1.0 - 0.26 * tiltAmt;  // v1.6.9 上端倾斜压扁加强
+        CGFloat squash = 1.0 - 0.18 * tiltAmt;
         CGFloat ang2 = atan2(_knobOffset.y, _knobOffset.x);
         CGContextTranslateCTM(capCtx, kc.x, kc.y + sinkY);
         CGContextRotateCTM(capCtx, ang2);
         CGContextScaleCTM(capCtx, squash, 1.0);
         CGContextRotateCTM(capCtx, -ang2);
         CGContextTranslateCTM(capCtx, -kc.x, -(kc.y + sinkY));
-        [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
+        [capImage drawInRect:CGRectMake(kc.x - ballSide * 0.5, kc.y - ballSide * 0.5 + sinkY, ballSide, ballSide)];
         CGContextRestoreGState(capCtx);
     } else {
-        [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5 + sinkY, capSide, capSide)];
+        [capImage drawInRect:CGRectMake(kc.x - ballSide * 0.5, kc.y - ballSide * 0.5 + sinkY, ballSide, ballSide)];
     }
 
     // 按下反馈只靠杆头偏移/压扁 + 暖光投影：不叠白罩、不描框，皮肤原色保留
