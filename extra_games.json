@@ -1,0 +1,137 @@
+{
+  "games": [
+    {
+      "id": "G1901",
+      "title": "吞食天地2三国演义",
+      "file": "g1901.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1902",
+      "title": "吞食天地2东吴三代传",
+      "file": "g1902.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1903",
+      "title": "吞食天地2威力加强版",
+      "file": "g1903.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1904",
+      "title": "吞食天地2张角传",
+      "file": "g1904.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1905",
+      "title": "吞食天地2恋姬无双",
+      "file": "g1905.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1906",
+      "title": "吞食天地2星云终结版",
+      "file": "g1906.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1907",
+      "title": "吞食天地2曹孟德传",
+      "file": "g1907.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1908",
+      "title": "吞食天地2猛将传",
+      "file": "g1908.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1909",
+      "title": "吞食天地2甄宓传",
+      "file": "g1909.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1910",
+      "title": "吞食天地2神魔乱世",
+      "file": "g1910.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1911",
+      "title": "吞食天地2秋风五丈原",
+      "file": "g1911.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1912",
+      "title": "吞食天地2蜀汉英雄传",
+      "file": "g1912.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1913",
+      "title": "吞食天地2诸葛孔明传",
+      "file": "g1913.nes",
+      "type": "角色扮演",
+      "cover": "g0090.png"
+    },
+    {
+      "id": "G1914",
+      "title": "吞食天地2重制版",
+      "file": "g1914.nes",
+      "type": "角色扮演",
+      "cover": "g0197.png"
+    },
+    {
+      "id": "G1915",
+      "title": "吞食天地2飞将吕布传",
+      "file": "g1915.nes",
+      "type": "角色扮演",
+      "cover": "g0193.png"
+    },
+    {
+      "id": "G1916",
+      "title": "最终幻想1",
+      "file": "g1916.nes",
+      "type": "角色扮演",
+      "cover": "g0168.png"
+    },
+    {
+      "id": "G1917",
+      "title": "最终幻想2",
+      "file": "g1917.nes",
+      "type": "角色扮演",
+      "cover": "g0168.png"
+    },
+    {
+      "id": "G1918",
+      "title": "最终幻想3",
+      "file": "g1918.nes",
+      "type": "角色扮演",
+      "cover": "g0167.png"
+    },
+    {
+      "id": "G1919",
+      "title": "最终幻想7",
+      "file": "g1919.nes",
+      "type": "角色扮演",
+      "cover": "g0167.png"
+    }
+  ]
+}
