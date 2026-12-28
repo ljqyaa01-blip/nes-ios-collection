@@ -150,21 +150,22 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         CGContextTranslateCTM(tctx, cc.x + tx * S * 0.025, cc.y + ty * S * 0.025);  // Build97 倾斜减小
         CGFloat ang = atan2(ty, tx);
         CGContextRotateCTM(tctx, ang);
-        CGContextScaleCTM(tctx, 0.86, 1.03);   // Build97 角度减小不扁平,凹陷保留
+        CGContextScaleCTM(tctx, 0.90, 1.02);   // v1.7.0 立体倾斜不过扁
         CGContextRotateCTM(tctx, -ang);
         CGContextTranslateCTM(tctx, -cc.x, -cc.y);
     }
-    NSArray<NSString *> *parts = @[@"dpad_center", @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
-    // Build97 立体厚度:按下时先画两层下沉侧面(暖暗半透,非黑幕),再画顶面+高光
-    if (tilted) { CGContextRef c2=UIGraphicsGetCurrentContext();
-      for (NSInteger d=3; d>=1; d--) { CGContextSaveGState(c2); CGContextSetAlpha(c2, 0.16+0.08*d);
-        for (NSString *part in parts) { UIImage *img=[PadSkin imageForPart:part];
-          if (img) [img drawInRect:CGRectMake(imgX, imgY+d*2.2, side, side)]; }
-        CGContextRestoreGState(c2); } }
-    for (NSString *part in parts) {
-        UIImage *img = [PadSkin imageForPart:part];
-        if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
+    // v1.7.0 性能:五张768素材合成一张缓存图,滑动只画一张,解决十字键滑动卡顿
+    static UIImage *cachedCross=nil; static NSString *cachedKey=nil;
+    NSString *ck=[NSString stringWithFormat:@"%@-%.0f",[PadSkin currentKey],side];
+    if(!cachedCross || ![cachedKey isEqualToString:ck]){
+      UIGraphicsBeginImageContextWithOptions(CGSizeMake(side,side),NO,[UIScreen mainScreen].scale);
+      for (NSString *part in @[@"dpad_center",@"dpad_up",@"dpad_down",@"dpad_left",@"dpad_right"]) { UIImage *img=[PadSkin imageForPart:part]; if(img)[img drawInRect:CGRectMake(0,0,side,side)]; }
+      cachedCross=UIGraphicsGetImageFromCurrentImageContext(); UIGraphicsEndImageContext(); cachedKey=[ck copy];
     }
+    if (tilted) { CGContextRef c2=UIGraphicsGetCurrentContext();
+      for (NSInteger d=5; d>=1; d--) { CGContextSaveGState(c2); CGContextSetAlpha(c2, 0.10+0.07*d);
+        [cachedCross drawInRect:CGRectMake(imgX, imgY+d*1.8, side, side)]; CGContextRestoreGState(c2); } }
+    [cachedCross drawInRect:CGRectMake(imgX, imgY, side, side)];
     if (tilted) { // 顶面高光带
       CGContextRef c3=UIGraphicsGetCurrentContext(); CGContextSaveGState(c3);
       CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
@@ -1765,7 +1766,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         CGContextRef rctx = UIGraphicsGetCurrentContext();
         if (rctx) {
             CGContextSaveGState(rctx);
-            CGContextSetShadowWithColor(rctx, CGSizeZero, 2.5, [ringColor colorWithAlphaComponent:0.55].CGColor);
+            // v1.7.0 去阴影
             [ringColor setStroke];
             [ring stroke];
             CGContextRestoreGState(rctx);
@@ -1776,9 +1777,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     }
 
     CGFloat headR = R * kNESStickHeadRatio;
-    // 扁平摇杆原结构:帽随手指移位+沿方向轻压扁,底座与圆环不动
+    // v1.7.0 所有皮肤:素材帽图含底座,椭圆裁剪只取键帽头随手指动,底座固定不动,无阴影
     CGPoint kc = CGPointMake(c.x + _knobOffset.x * 1.20, c.y + _knobOffset.y * 1.20);
-    CGFloat capSide = side * 0.62; // Build98 摇杆头缩小,底座固定露出,头动底座不动(所有皮肤)
+    CGFloat capSide = side;
     CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
     CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
     CGFloat tiltAmt = MIN(1.0, offLen / maxOff);
@@ -1792,10 +1793,10 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         CGContextScaleCTM(capCtx, squash, 1.0);
         CGContextRotateCTM(capCtx, -ang2);
         CGContextTranslateCTM(capCtx, -kc.x, -kc.y);
-        [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)];
+        { CGContextSaveGState(UIGraphicsGetCurrentContext()); UIBezierPath *clip=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(kc.x-capSide*0.245,kc.y-capSide*0.285,capSide*0.49,capSide*0.40)]; [clip addClip]; [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)]; CGContextRestoreGState(UIGraphicsGetCurrentContext()); }
         CGContextRestoreGState(capCtx);
     } else {
-        [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)];
+        { CGContextSaveGState(UIGraphicsGetCurrentContext()); UIBezierPath *clip=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(kc.x-capSide*0.245,kc.y-capSide*0.285,capSide*0.49,capSide*0.40)]; [clip addClip]; [capImage drawInRect:CGRectMake(kc.x - capSide * 0.5, kc.y - capSide * 0.5, capSide, capSide)]; CGContextRestoreGState(UIGraphicsGetCurrentContext()); }
     }
     (void)headR;
 
