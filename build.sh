@@ -102,7 +102,7 @@ data=base64.b64decode(b''.join(open(os.path.join(root,f'extra_games.zip.b64.part
 z=zipfile.ZipFile(io.BytesIO(data))
 def remap(fn):
     m=re.match(r'g19(0[1-9]|1[0-9])\.(nes|png)$',fn)
-    return f"g20{m.group(1)}.{m.group(2)}" if m else fn
+    return f"g30{m.group(1)}.{m.group(2)}" if m else fn
 for name in z.namelist():
     if name.startswith('roms/'):
         open(os.path.join(root,'roms',remap(os.path.basename(name))),'wb').write(z.read(name))
@@ -110,7 +110,7 @@ for name in z.namelist():
         os.makedirs(os.path.join(root,'app','frames'),exist_ok=True)
         open(os.path.join(root,'app','frames',remap(os.path.basename(name))),'wb').write(z.read(name))
 extra=json.load(open(os.path.join(root,'extra_games.json'),encoding='utf-8'))['games']
-extra=[{'id':'G20'+g['id'][3:],'title':g['title'],'file':remap(g['file']),'type':g['type']} for g in extra]
+extra=[{'id':'G30'+g['id'][3:],'title':g['title'],'file':remap(g['file']),'type':g['type']} for g in extra]
 mp=os.path.join(root,'roms','roms.json')
 manifest=json.load(open(mp,encoding='utf-8'))
 ids={g['id'] for g in extra}
@@ -127,8 +127,8 @@ if [ -f "$ROOT/roms/roms.json" ]; then
 import json, os, sys
 root=sys.argv[1]; mp=os.path.join(root,'roms','roms.json')
 manifest=json.load(open(mp,encoding='utf-8')); games=manifest['games']
-extra=[g for g in games if g['id'].startswith('G20')]
-rest=[g for g in games if not g['id'].startswith('G20')]
+extra=[g for g in games if g['id'].startswith('G30')]
+rest=[g for g in games if not g['id'].startswith('G30')]
 # 热门关键词按热度排序；同系列多款依次入选，原版优先于无敌/改版
 hot_kw=['超级玛丽','超级马力欧兄弟','超级马里奥','魂斗罗','冒险岛','忍者神龟','激龟忍者','松鼠大作战','上尉密令','赤色要塞','坦克大战','俄罗斯方块','吃豆','洛克人','热血','双截龙','恶魔城','塞尔达','沙罗曼蛇','宇宙巡航机','1942','1943','1944','影子传说','马戏团','小蜜蜂','打砖块','淘金者','雪人兄弟','雪人','敲冰块','冰块','气球','大金刚','唐老鸭','米老鼠','阿拉丁','狮子王','忍者龙剑传','忍龙','影之传说','源平','月风魔','魍魉','魔界村','幽灵','龙珠','七龙珠','高达','圣斗士','北斗','机动','变形金刚','蝙蝠侠','蜘蛛侠','超人','绿巨人','忍者猫','猫','狗','兔','青蛙','越野','摩托','赛车','F1','棒球','足球','篮球','网球','高尔夫','拳击','摔角','街霸','格斗','三国志','三国','西游','封神','水浒','楚汉','成吉思汗','大航海','信长','太阁','勇者斗恶龙','最终幻想','吞食天地','重装机兵','机甲','机器人','战机','雷电','打击者','194','沙漠','海战','潜艇','坦克','装甲','兵蜂','双子','南极','企鹅','熊猫','马里奥','马力欧','玛丽']
 penalty=['无敌','改版','美版','日版','欧版','汉化','不完全','测试','演示','合集','+','VS','vs']
