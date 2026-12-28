@@ -147,18 +147,31 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         CGFloat tl = MAX(1.0, hypot(tx, ty)); tx /= tl; ty /= tl;
         CGContextSaveGState(tctx);
         CGPoint cc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-        CGContextTranslateCTM(tctx, cc.x + tx * S * 0.045, cc.y + ty * S * 0.045);  // v1.6.9 凹陷位移加大
+        CGContextTranslateCTM(tctx, cc.x + tx * S * 0.025, cc.y + ty * S * 0.025);  // Build97 倾斜减小
         CGFloat ang = atan2(ty, tx);
         CGContextRotateCTM(tctx, ang);
-        CGContextScaleCTM(tctx, 0.70, 1.08);   // v1.6.9 按下方向明显凹陷压扁、垂直微胀
+        CGContextScaleCTM(tctx, 0.86, 1.03);   // Build97 角度减小不扁平,凹陷保留
         CGContextRotateCTM(tctx, -ang);
         CGContextTranslateCTM(tctx, -cc.x, -cc.y);
     }
     NSArray<NSString *> *parts = @[@"dpad_center", @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
+    // Build97 立体厚度:按下时先画两层下沉侧面(暖暗半透,非黑幕),再画顶面+高光
+    if (tilted) { CGContextRef c2=UIGraphicsGetCurrentContext();
+      for (NSInteger d=3; d>=1; d--) { CGContextSaveGState(c2); CGContextSetAlpha(c2, 0.16+0.08*d);
+        for (NSString *part in parts) { UIImage *img=[PadSkin imageForPart:part];
+          if (img) [img drawInRect:CGRectMake(imgX, imgY+d*2.2, side, side)]; }
+        CGContextRestoreGState(c2); } }
     for (NSString *part in parts) {
         UIImage *img = [PadSkin imageForPart:part];
         if (img) [img drawInRect:CGRectMake(imgX, imgY, side, side)];
     }
+    if (tilted) { // 顶面高光带
+      CGContextRef c3=UIGraphicsGetCurrentContext(); CGContextSaveGState(c3);
+      CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+      CGFloat comps[8]={1,1,1,0.28f,1,1,1,0.0f};
+      CGGradientRef g=CGGradientCreateWithColorComponents(cs,comps,NULL,2);
+      CGContextDrawLinearGradient(c3,g,CGPointMake(CGRectGetMidX(bounds),CGRectGetMinY(bounds)),CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds)),0);
+      CGGradientRelease(g); CGColorSpaceRelease(cs); CGContextRestoreGState(c3); }
     if (tilted) CGContextRestoreGState(tctx);
     // 按下反馈只靠整体 3D 倾斜 + 上面的暖光投影：不叠白罩、不描框、不二次绘制，皮肤原色保留
 
@@ -1740,9 +1753,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         else if ([key isEqualToString:@"sakura"]) ringColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.68 alpha:0.90];
         else if ([key isEqualToString:@"blackgold"]) ringColor = [UIColor colorWithRed:0.95 green:0.76 blue:0.28 alpha:0.95];
         else if ([key isEqualToString:@"galaxy"]) ringColor = [UIColor colorWithRed:0.55 green:0.45 blue:1.0 alpha:0.95];
-        CGFloat ringR = R + 5.0;
+        CGFloat ringR = R + 1.5; // Build97 圆环紧贴皮肤一圈
         UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x - ringR, c.y - ringR, ringR * 2, ringR * 2)];
-        ring.lineWidth = 3.0;
+        ring.lineWidth = 2.5;
         CGContextRef rctx = UIGraphicsGetCurrentContext();
         if (rctx) {
             CGContextSaveGState(rctx);
@@ -2260,6 +2273,19 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
 - (void)loadPreferences {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    // Build97 日志默认手柄布局(主人2026-12-28日志):一次性迁移,之后用户改动不再覆盖
+    if ([defaults integerForKey:@"nespad.defaultlayoutver"] < 97) {
+        [defaults setDouble:0.750 forKey:kPrefPadScale];
+        NSMutableDictionary *lay = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:kPrefPadLayout] ?: @{}];
+        lay[@"stick"] = @"0.1245,0.5860"; lay[@"a"] = @"0.8871,0.6513"; lay[@"b"] = @"0.7931,0.5763";
+        lay[@"aturbo"] = @"0.8861,0.4520"; lay[@"bturbo"] = @"0.7991,0.3905"; lay[@"ab"] = @"0.8085,0.7604";
+        [defaults setObject:lay forKey:kPrefPadLayout];
+        NSMutableDictionary *sz = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:kPrefPadKeySize] ?: @{}];
+        sz[@"stick"] = @1.400; sz[@"a"] = @1.050; sz[@"b"] = @1.000; sz[@"aturbo"] = @1.000; sz[@"bturbo"] = @1.000; sz[@"ab"] = @1.000;
+        [defaults setObject:sz forKey:kPrefPadKeySize];
+        [defaults setInteger:97 forKey:@"nespad.defaultlayoutver"];
+        [defaults synchronize];
+    }
 
     double savedScale = [defaults doubleForKey:kPrefPadScale];
     _padScale = [self normalizedScale:savedScale];
@@ -6000,7 +6026,9 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(floor((W - panelW) * 0.5),
                                                              floor((H - panelH) * 0.5),
                                                              panelW, panelH)];
-    panel.backgroundColor = [UIColor clearColor];
+    panel.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.10 alpha:0.96]; // Build97 存档槽不透明黑底可见
+    panel.layer.cornerRadius = 16.0; panel.layer.borderWidth = 1.0;
+    panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
     [self.view addSubview:panel];
     // 批次45 二次调整：存档槽面板改磨砂超薄玻璃（比主玻璃面板更透），只留 3%~6% 极淡叠色
     BOOL day = [self isDayTheme];
@@ -6018,7 +6046,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     title.text = [NSString stringWithFormat:@"存档槽（%@）· %@",
                   [self isDoubleModeGame] ? @"双人" : @"单人",
                   preferRead ? @"点「读」载入存档" : @"点「存」保存进度"];
-    title.textColor = day ? [UIColor colorWithWhite:0.0 alpha:0.90] : [UIColor colorWithWhite:1.0 alpha:0.94];
+    title.textColor = [UIColor colorWithWhite:1.0 alpha:0.97]; title.shadowColor=[UIColor blackColor]; title.shadowOffset=CGSizeMake(0,1);
     title.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBold];
     [titleBar addSubview:title];
 
@@ -6052,18 +6080,14 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
 
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, rowY, panelW, rowH)];
         // 批次45 二次调整：行底色改极淡半透明叠色（夜间 3% 白 / 日间 3% 黑）
-        row.backgroundColor = (i % 2 == 0)
-            ? (day ? [UIColor colorWithWhite:0.0 alpha:0.03] : [UIColor colorWithWhite:1.0 alpha:0.03])
-            : [UIColor clearColor];
+        row.backgroundColor = (i % 2 == 0) ? [UIColor colorWithWhite:1.0 alpha:0.10] : [UIColor colorWithWhite:1.0 alpha:0.04];
         [panel addSubview:row];
 
         UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(pad, 0, nameW, rowH)];
         name.text = isManual ? [NSString stringWithFormat:@"槽 %ld", (long)(i + 1)]
                     : (isAuto ? (rowDouble ? @"双人自动" : @"单人自动")
                               : (rowDouble ? @"双人快速" : @"单人快速"));
-        name.textColor = exists
-            ? (day ? [UIColor colorWithWhite:0.0 alpha:0.85] : [UIColor colorWithWhite:1.0 alpha:0.92])
-            : (day ? [UIColor colorWithWhite:0.0 alpha:0.45] : [UIColor colorWithWhite:1.0 alpha:0.55]);
+        name.textColor = exists ? [UIColor colorWithWhite:1.0 alpha:0.97] : [UIColor colorWithWhite:1.0 alpha:0.72];
         name.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
         [row addSubview:name];
 
@@ -6100,7 +6124,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         time.minimumScaleFactor = 0.7;
         time.textColor = exists
             ? [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:0.95]
-            : (day ? [UIColor colorWithWhite:0.0 alpha:0.32] : [UIColor colorWithWhite:1.0 alpha:0.32]);
+            : [UIColor colorWithWhite:1.0 alpha:0.65];
         time.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightMedium];
         [row addSubview:time];
 
@@ -6112,7 +6136,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
         [read setTitleColor:(day ? [UIColor colorWithWhite:0.0 alpha:0.30] : [UIColor colorWithWhite:1.0 alpha:0.35])
                    forState:UIControlStateDisabled];
         read.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
-        read.backgroundColor = day ? [UIColor colorWithWhite:0.0 alpha:0.06] : [UIColor colorWithWhite:1.0 alpha:0.10];
+        read.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         read.layer.cornerRadius = 8.0;
         read.layer.borderWidth = 1.0;
         read.layer.borderColor = [UIColor colorWithRed:0.902 green:0.698 blue:0.235 alpha:0.70].CGColor;
@@ -6143,10 +6167,10 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
     close.frame = CGRectMake(floor((panelW - 96.0) * 0.5), panelH - footerH + 6.0, 96.0, footerH - 14.0);
     [close setTitle:@"返回游戏" forState:UIControlStateNormal];
-    [close setTitleColor:(day ? [UIColor colorWithWhite:0.0 alpha:0.85] : [UIColor colorWithWhite:1.0 alpha:0.92])
+    [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97]
                 forState:UIControlStateNormal];
     close.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
-    close.backgroundColor = day ? [UIColor colorWithWhite:0.0 alpha:0.06] : [UIColor colorWithWhite:1.0 alpha:0.10];
+    close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
     close.layer.cornerRadius = 9.0;
     close.layer.borderWidth = 1.0;
     close.layer.borderColor = (day ? [UIColor colorWithWhite:0.0 alpha:0.18]
@@ -7924,10 +7948,10 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.frame = CGRectMake(panelW - 104.0, panelH - 44.0, 88.0, 32.0);
     [close setTitle:@"关闭" forState:UIControlStateNormal];
-    [close setTitleColor:(day ? [UIColor colorWithWhite:0.0 alpha:0.85] : [UIColor colorWithWhite:1.0 alpha:0.92])
+    [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97]
                 forState:UIControlStateNormal];
     close.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    close.backgroundColor = day ? [UIColor colorWithWhite:0.0 alpha:0.06] : [UIColor colorWithWhite:1.0 alpha:0.10];
+    close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
     close.layer.cornerRadius = 8.0;
     close.layer.borderWidth = 1.0;
     close.layer.borderColor = (day ? [UIColor colorWithWhite:0.0 alpha:0.18]
