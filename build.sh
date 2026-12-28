@@ -92,6 +92,31 @@ if [ -f "$ROOT/excluded_games.txt" ] && [ -d "$ROOT/roms" ]; then
   python3 "$ROOT/scripts/filter_excluded_games.py"
 fi
 
+
+# v1.7.1 Build102：主人新增19款（吞食天地2系列15+最终幻想1/2/3/7）排清单最前面，封面用保留封面
+if [ -f "$ROOT/extra_games.zip.b64.part1" ] && [ -f "$ROOT/extra_games.json" ]; then
+  python3 - "$ROOT" <<'PYEOF2'
+import base64, json, os, sys, zipfile, io
+root=sys.argv[1]
+data=base64.b64decode(b''.join(open(os.path.join(root,f'extra_games.zip.b64.part{i}'),'rb').read() for i in (1,2,3)))
+z=zipfile.ZipFile(io.BytesIO(data))
+for name in z.namelist():
+    if name.startswith('roms/'):
+        open(os.path.join(root,'roms',os.path.basename(name)),'wb').write(z.read(name))
+    elif name.startswith('frames/'):
+        os.makedirs(os.path.join(root,'app','frames'),exist_ok=True)
+        open(os.path.join(root,'app','frames',os.path.basename(name)),'wb').write(z.read(name))
+extra=json.load(open(os.path.join(root,'extra_games.json'),encoding='utf-8'))['games']
+extra=[{k:g[k] for k in ('id','title','file','type')} for g in extra]
+mp=os.path.join(root,'roms','roms.json')
+manifest=json.load(open(mp,encoding='utf-8'))
+ids={g['id'] for g in extra}
+manifest['games']=extra+[g for g in manifest['games'] if g['id'] not in ids]
+json.dump(manifest,open(mp,'w',encoding='utf-8'),ensure_ascii=False,indent=2)
+print(f"[构建] 新增游戏排最前面 {len(extra)} 款")
+PYEOF2
+fi
+
 # v1.6.16 精简构建：默认只保留游戏库前 100 款，减小测试包体积。
 # 切回全量：GAME_LIMIT=0 ./build.sh（或把下面默认值改 0），仓库 ROM 分片与全量清单未动。
 GAME_LIMIT="${GAME_LIMIT:-100}"
