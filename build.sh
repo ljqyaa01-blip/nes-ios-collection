@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.7.0 / Build 100
+# 版本：v1.7.1 / Build 101
 # 版本规则（主人定）：1.6.8 之后递推 以此类推；1.7/1.8 须主人发话才能用。
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
