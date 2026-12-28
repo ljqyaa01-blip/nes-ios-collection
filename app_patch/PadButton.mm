@@ -190,38 +190,25 @@ static const CGFloat kPadButtonStrokeWidth = 1.5;
                                 side, side);
 
     if (_pressed) {
-        // v1.6.8 按下态：缩小 0.92 + 下沉 2pt 模拟真实按压（只改绘制不改命中区）
+        // v1.6.10 按下态：缩小 0.92 + 下沉 2pt + 身后暖金投影光晕；
+        // 删除白罩提亮/发光描边框/一切黑色遮罩，皮肤原色完整保留（八套皮肤统一）
+        CGContextRef gctx = UIGraphicsGetCurrentContext();
+        if (gctx) {
+            CGPoint gc = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b) + 6.0);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGFloat comps[8] = {1.0f, 0.78f, 0.42f, 0.42f, 1.0f, 0.72f, 0.36f, 0.0f};
+            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+            CGContextDrawRadialGradient(gctx, grad, gc, 0.0, gc, D * 0.62,
+                                        kCGGradientDrawsAfterEndLocation);
+            CGGradientRelease(grad);
+            CGColorSpaceRelease(cs);
+        }
         CGFloat side2 = side * 0.92;
         imgRect = CGRectMake(CGRectGetMidX(b) - side2 * 0.5,
                              CGRectGetMidY(b) - side2 * 0.5 + 2.0,
                              side2, side2);
     }
     [image drawInRect:imgRect];
-
-    if (_pressed) {
-        // v1.6.8：提亮 0.22 + 边缘发光环，禁止变黑（八套皮肤统一）
-        CGContextRef ctx = UIGraphicsGetCurrentContext();
-        if (ctx) {
-            CGFloat d2 = D * 0.92;
-            CGRect pressedRect = CGRectMake(CGRectGetMidX(b) - d2 * 0.5,
-                                            CGRectGetMidY(b) - d2 * 0.5 + 2.0,
-                                            d2, d2);
-            CGContextSaveGState(ctx);
-            CGContextAddEllipseInRect(ctx, pressedRect);
-            CGContextClip(ctx);
-            [[UIColor colorWithWhite:1.0 alpha:0.22] setFill];
-            UIRectFill(b);
-            CGContextRestoreGState(ctx);
-            CGContextSaveGState(ctx);
-            CGContextSetShadowWithColor(ctx, CGSizeZero, 7.0,
-                [UIColor colorWithRed:1.0 green:0.86 blue:0.45 alpha:0.95].CGColor);
-            UIBezierPath *glowRing = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(pressedRect, 1.5, 1.5)];
-            glowRing.lineWidth = 2.5;
-            [[UIColor colorWithWhite:1.0 alpha:0.95] setStroke];
-            [glowRing stroke];
-            CGContextRestoreGState(ctx);
-        }
-    }
 
     [self drawSkinGlyphInBounds:b visibleDiameter:D];
 
