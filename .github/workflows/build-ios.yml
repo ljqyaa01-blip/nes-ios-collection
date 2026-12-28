@@ -41,6 +41,8 @@ jobs:
           case "$NAME" in NES[0-9]*) ;; *) NAME="NES" ;; esac
           echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
           echo "产物名: $NAME"
+          for f in build/*.ipa; do mv "$f" "build/$NAME.ipa"; done
+          ls -lh build/*.ipa
 
       - name: 上传 IPA 产物
         uses: actions/upload-artifact@v4
