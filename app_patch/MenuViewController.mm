@@ -681,7 +681,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _shellView.clipsToBounds = YES;
     _shellView.userInteractionEnabled = NO;
     [_cardView addSubview:_shellView];
-    _playedTint=[[UIView alloc]initWithFrame:CGRectZero]; _playedTint.backgroundColor=[UIColor colorWithRed:0.10 green:0.42 blue:1.0 alpha:0.52]; _playedTint.userInteractionEnabled=NO; _playedTint.hidden=YES; [_cardView addSubview:_playedTint];
+    _playedTint=[[UIView alloc]initWithFrame:CGRectZero]; _playedTint.backgroundColor=[UIColor colorWithRed:0.35 green:0.78 blue:1.0 alpha:0.55]; _playedTint.userInteractionEnabled=NO; _playedTint.hidden=YES; [_cardView addSubview:_playedTint];
     _favGlow=[[UIView alloc]initWithFrame:CGRectZero]; _favGlow.backgroundColor=[UIColor clearColor]; _favGlow.userInteractionEnabled=NO; _favGlow.hidden=YES; _favGlow.layer.cornerRadius=8; _favGlow.layer.borderWidth=2; _favGlow.layer.borderColor=[UIColor colorWithRed:1 green:0.78 blue:0.25 alpha:0.95].CGColor; _favGlow.layer.shadowColor=[UIColor colorWithRed:1 green:0.72 blue:0.20 alpha:1].CGColor; _favGlow.layer.shadowOffset=CGSizeZero; [self.contentView insertSubview:_favGlow belowSubview:_cardView];
 
     // 第 2 层：封面色块（竖向渐变，不透明度 55%~70%，由 configure 注入颜色）
@@ -960,7 +960,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     id codeId = [game isKindOfClass:[NSDictionary class]] ? game[@"id"] : nil;
     _indexLabel.text = [codeId isKindOfClass:[NSString class]] && [(NSString *)codeId length] > 0 ? (NSString *)codeId : [NSString stringWithFormat:@"%02lu", (unsigned long)(ordinal + 1)];
     // 批次十五：存档点与白金炫光同进同出（有 .sav 才亮）
-    _saveDot.hidden = YES; _saveGlow.hidden = YES; _playedTint.hidden = !hasSave; // v1.7.0 红点去掉,已打开蓝卡带
+    _saveDot.hidden = YES; _saveGlow.hidden = YES; _playedTint.hidden = hasSave; // v1.7.1 没玩过天蓝,玩过黄色卡带
 
     id rawId = [game isKindOfClass:[NSDictionary class]] ? game[@"id"] : nil;
     self.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", _indexLabel.text ?: @"",
@@ -9728,37 +9728,36 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                 CGFloat bw = CGRectGetWidth(b) > 1.0 ? CGRectGetWidth(b) : 844.0;
                 CGFloat bh = CGRectGetHeight(b) > 1.0 ? CGRectGetHeight(b) : 390.0;
                 CGFloat srcY = bh * 0.15;
-                CAGradientLayer *cone = [CAGradientLayer layer];
-                cone.name = @"woodCone";
-                cone.frame = CGRectMake(0, srcY, bw, bh-srcY); // v1.7.0 光只从灯罩下方散发,上方无光
-                cone.anchorPoint = CGPointMake(0.5, 0.0);
-                cone.position = CGPointMake(bw * 0.5, srcY);
-                cone.type = kCAGradientLayerRadial; // Build98 发散式柔边光晕如洞洞板,无硬边扇形
-                cone.colors = @[(id)rgb(1.0,0.80,0.44,0.52).CGColor,(id)rgb(1.0,0.74,0.38,0.30).CGColor,(id)rgb(1.0,0.70,0.34,0.12).CGColor,(id)rgb(1.0,0.68,0.32,0.0).CGColor];
-                cone.locations = @[@0.0, @0.30, @0.62, @1.0]; // Build98 大范围柔边
-                cone.startPoint = CGPointMake(0.5, 0.0);
-                cone.endPoint = CGPointMake(1.02, 1.05); // Build98 径向发散到全屏
-                CAShapeLayer *coneMask = [CAShapeLayer layer];
-                coneMask.frame = b;
-                UIBezierPath *fan = [UIBezierPath bezierPath];
-                [fan moveToPoint:CGPointMake(bw * 0.5 - bw * 0.035, srcY)];
-                [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.035, srcY)];
-                [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.46, bh * 1.02)];
-                [fan addQuadCurveToPoint:CGPointMake(bw * 0.5 - bw * 0.46, bh * 1.02)
-                            controlPoint:CGPointMake(bw * 0.5, bh * 1.14)];
-                [fan closePath];
-                coneMask.path = fan.CGPath;
-                coneMask.fillColor = [UIColor whiteColor].CGColor;
-                (void)coneMask; // Build98 去硬边扇形遮罩,纯径向发散
-                [_lampGlowOverlayView.layer addSublayer:cone];
-                // 灯罩下口亮核
-                CAGradientLayer *core = radial(rgb(1.0,0.85,0.52,1.0), 0.55,
-                                               CGPointMake(0.5, 0.0), CGPointMake(0.80, 0.62));
-                core.name = @"woodCone"; core.frame=CGRectMake(0,srcY,bw,bh-srcY);
-                core.anchorPoint = CGPointMake(0.5, 0.0);
-                core.position = CGPointMake(bw * 0.5, srcY);
-                [_lampGlowOverlayView.layer addSublayer:core];
-            }
+                // v1.7.1 木柜灯光自灯罩扇形柔和扩散:三层嵌套扇形(总张角约100度,非180平角),外层最淡=柔边
+                CGFloat halfWidths[3] = {0.50, 0.42, 0.33};
+                CGFloat fanAlphas[3] = {0.16, 0.30, 0.50};
+                for (NSInteger pass = 0; pass < 3; pass++) {
+                    CGFloat hw = bw * halfWidths[pass];
+                    CAGradientLayer *cone = [CAGradientLayer layer];
+                    cone.name = @"woodCone";
+                    cone.frame = CGRectMake(0, srcY, bw, bh-srcY);
+                    cone.anchorPoint = CGPointMake(0.5, 0.0);
+                    cone.position = CGPointMake(bw * 0.5, srcY);
+                    cone.type = kCAGradientLayerRadial;
+                    CGFloat a = fanAlphas[pass];
+                    cone.colors = @[(id)rgb(1.0,0.80,0.44,a).CGColor,(id)rgb(1.0,0.74,0.38,a*0.62).CGColor,(id)rgb(1.0,0.70,0.34,a*0.25).CGColor,(id)rgb(1.0,0.68,0.32,0.0).CGColor];
+                    cone.locations = @[@0.0, @0.35, @0.70, @1.0];
+                    cone.startPoint = CGPointMake(0.5, 0.0);
+                    cone.endPoint = CGPointMake(0.5 + hw/bw, 1.0);
+                    CAShapeLayer *fanMask = [CAShapeLayer layer];
+                    fanMask.frame = CGRectMake(0, 0, bw, bh-srcY);
+                    UIBezierPath *fan = [UIBezierPath bezierPath];
+                    [fan moveToPoint:CGPointMake(bw * 0.5 - bw * 0.035, 0)];
+                    [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.035, 0)];
+                    [fan addLineToPoint:CGPointMake(bw * 0.5 + hw, (bh-srcY) * 1.02)];
+                    [fan addQuadCurveToPoint:CGPointMake(bw * 0.5 - hw, (bh-srcY) * 1.02)
+                                controlPoint:CGPointMake(bw * 0.5, (bh-srcY) * 1.16)];
+                    [fan closePath];
+                    fanMask.path = fan.CGPath;
+                    fanMask.fillColor = [UIColor whiteColor].CGColor;
+                    cone.mask = fanMask;
+                    [_lampGlowOverlayView.layer addSublayer:cone];
+                }
             [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.16,0.07,0.03,0.08), rgb(0.08,0.03,0.02,0.26),
                                                            CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
             break;
@@ -10554,31 +10553,6 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
 /// 收藏页长按：弹同一套玻璃菜单，只有点「取消收藏」才真的删，避免长按即消失
 
-// v1.7.0 点击弹窗:完整游戏名(长名横向滚动)+启动胶囊在收藏左边
-static NSString *gActId=nil; static NSString *gActTitle=nil; static BOOL gActFav=NO; static BOOL gActPinned=NO;
-- (void)dismissGameActionMenu{ for(UIView *v in [self.view.subviews copy]) if(v.tag==771700) [v removeFromSuperview]; }
-- (void)actLaunch{ [self dismissGameActionMenu]; if(gActId) [self openGameWithIdentifier:gActId]; }
-- (void)actFav{ [self dismissGameActionMenu]; if(!gActId)return; if(gActFav)[self handleUnfavoriteRequest:gActId]; else [self toggleFavoriteForIdentifier:gActId sourceCell:[self visibleGameCellForIdentifier:gActId]]; }
-- (void)actQuick{ [self dismissGameActionMenu]; if(gActId)[self quickLoadStateForIdentifier:gActId]; }
-- (void)actPin{ [self dismissGameActionMenu]; if(gActId)[self handlePinToggleForIdentifier:gActId title:gActTitle sourceCell:[self visibleGameCellForIdentifier:gActId]]; }
-- (void)actDelete{ [self dismissGameActionMenu]; if(gActId)[self presentDeleteConfirmForIdentifier:gActId title:gActTitle]; }
-- (void)showGameActionMenuTitle:(NSString *)title identifier:(NSString *)identifier fav:(BOOL)fav pinned:(BOOL)pinned saveDesc:(NSString *)saveDesc{
- [self dismissGameActionMenu]; gActId=[identifier copy]; gActTitle=[title copy]; gActFav=fav; gActPinned=pinned;
- UIView *dim=[[UIView alloc]initWithFrame:self.view.bounds]; dim.tag=771700; dim.backgroundColor=[UIColor colorWithWhite:0 alpha:0.45]; dim.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
- UIButton *bg=[UIButton buttonWithType:UIButtonTypeCustom]; bg.frame=dim.bounds; bg.autoresizingMask=dim.autoresizingMask; [bg addTarget:self action:@selector(dismissGameActionMenu) forControlEvents:UIControlEventTouchUpInside]; [dim addSubview:bg];
- CGFloat W=MIN(460.0,CGRectGetWidth(self.view.bounds)-40), H=170;
- UIView *card=[[UIView alloc]initWithFrame:CGRectMake((CGRectGetWidth(self.view.bounds)-W)/2,(CGRectGetHeight(self.view.bounds)-H)/2,W,H)];
- card.backgroundColor=_themeNight>0.5?[UIColor colorWithWhite:0.12 alpha:0.96]:[UIColor colorWithWhite:1 alpha:0.96]; card.layer.cornerRadius=20; [dim addSubview:card];
- UIScrollView *sv=[[UIScrollView alloc]initWithFrame:CGRectMake(18,16,W-36,34)]; sv.showsHorizontalScrollIndicator=YES;
- UILabel *lab=[[UILabel alloc]init]; lab.text=title; lab.font=[UIFont systemFontOfSize:20 weight:UIFontWeightBold]; lab.textColor=_themeNight>0.5?[UIColor whiteColor]:[UIColor blackColor]; [lab sizeToFit]; lab.frame=CGRectMake(0,4,MAX(lab.frame.size.width,W-36),26); [sv addSubview:lab]; sv.contentSize=CGSizeMake(lab.frame.size.width,34); [card addSubview:sv];
- UILabel *sub=[[UILabel alloc]initWithFrame:CGRectMake(18,52,W-36,20)]; sub.text=saveDesc.length?saveDesc:@"暂无即时存档"; sub.font=[UIFont systemFontOfSize:13]; sub.textColor=[UIColor grayColor]; [card addSubview:sub];
- NSArray *titles=@[@"启动",fav?@"取消收藏":@"收藏",@"快速读档",pinned?@"取消置顶":@"置顶",@"删除"];
- SEL sels[5]={@selector(actLaunch),@selector(actFav),@selector(actQuick),@selector(actPin),@selector(actDelete)};
- CGFloat bw=(W-36-32)/5;
- for(NSInteger i=0;i<5;i++){ UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; b.frame=CGRectMake(18+i*(bw+8),92,bw,42); [b setTitle:titles[i] forState:UIControlStateNormal]; b.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightBold]; b.layer.cornerRadius=21; b.backgroundColor=i==0?[UIColor colorWithRed:0.10 green:0.55 blue:1 alpha:1]:[UIColor colorWithWhite:_themeNight>0.5?0.25:0.92 alpha:1]; [b setTitleColor:i==0?[UIColor whiteColor]:(_themeNight>0.5?[UIColor whiteColor]:[UIColor blackColor]) forState:UIControlStateNormal]; [b addTarget:self action:sels[i] forControlEvents:UIControlEventTouchUpInside]; if(i==2&&saveDesc.length==0){b.enabled=NO;b.alpha=0.4;} [card addSubview:b]; }
- [self.view addSubview:dim];
-}
-
 - (void)presentFavoritesLongPressMenuForIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return;
 
@@ -10604,7 +10578,21 @@ static NSString *gActId=nil; static NSString *gActTitle=nil; static BOOL gActFav
     GameCell *sourceCell = [self visibleGameCellForIdentifier:identifier];
 
     __weak typeof(self) weakSelf = self;
-    [self showGameActionMenuTitle:title identifier:identifier fav:favOn pinned:pinned saveDesc:saveDesc];
+    [NESCardActionMenu showInView:self.view title:title quickTitle:@"快速读档"
+      quickEnabled:(saveDesc.length > 0) quickSubtitle:(saveDesc.length > 0 ? saveDesc : @"暂无即时存档")
+      favIsOn:favOn pinned:pinned hidden:hiddenEntry night:_themeNight
+      onQuick:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45; [weakSelf quickLoadStateForIdentifier:identifier]; }
+      onFav:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        if (favOn) { [weakSelf handleUnfavoriteRequest:identifier]; }
+        else { GameCell *fresh = [weakSelf visibleGameCellForIdentifier:identifier];
+               [weakSelf toggleFavoriteForIdentifier:identifier sourceCell:(fresh ? fresh : sourceCell)]; } }
+      onPin:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        GameCell *pinCell = [weakSelf visibleGameCellForIdentifier:identifier];
+        [weakSelf handlePinToggleForIdentifier:identifier title:title sourceCell:(pinCell ? pinCell : sourceCell)]; }
+      onDelete:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        [weakSelf presentDeleteConfirmForIdentifier:identifier title:title]; }
+      onLaunch:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45;
+        [weakSelf openGameWithIdentifier:identifier]; }];
 }
 
 /// 长按库页卡带：弹「快速读档 + 收藏」，短按仍由 didSelect 负责进游戏
@@ -10647,7 +10635,14 @@ static NSString *gActId=nil; static NSString *gActTitle=nil; static BOOL gActFav
     BOOL hiddenEntry = [store isHidden:ident];
 
     __weak typeof(self) weakSelf = self;
-    [self showGameActionMenuTitle:title identifier:ident fav:favOn pinned:pinned saveDesc:saveDesc];
+    [NESCardActionMenu showInView:self.view title:title quickTitle:@"快速读档"
+      quickEnabled:(saveDesc.length > 0) quickSubtitle:(saveDesc.length > 0 ? saveDesc : @"暂无即时存档")
+      favIsOn:favOn pinned:pinned hidden:hiddenEntry night:_themeNight
+      onQuick:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45; [weakSelf quickLoadStateForIdentifier:ident]; }
+      onFav:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45; [weakSelf toggleFavoriteForIdentifier:ident sourceCell:cell]; }
+      onPin:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45; [weakSelf handlePinToggleForIdentifier:ident title:title sourceCell:cell]; }
+      onDelete:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45; [weakSelf presentDeleteConfirmForIdentifier:ident title:title]; }
+      onLaunch:^{ gTabSuppressUntil = CACurrentMediaTime() + 0.45; [weakSelf openGameWithIdentifier:ident]; }];
 }
 
 #pragma mark - 批次三十六：置顶 / 删除（逻辑移除）

@@ -138,8 +138,8 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     // 纯仿射无 layer 变换,不会露黑块
     CGContextRef tctx = UIGraphicsGetCurrentContext();
     BOOL tilted = (tctx && _directionMask != 0);
+    CGFloat tx = 0, ty = 0;
     if (tilted) {
-        CGFloat tx = 0, ty = 0;
         if (_directionMask & 1) ty -= 1;
         if (_directionMask & 2) ty += 1;
         if (_directionMask & 4) tx -= 1;
@@ -147,11 +147,10 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
         CGFloat tl = MAX(1.0, hypot(tx, ty)); tx /= tl; ty /= tl;
         CGContextSaveGState(tctx);
         CGPoint cc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-        CGContextTranslateCTM(tctx, cc.x + tx * S * 0.025, cc.y + ty * S * 0.025);  // Build97 倾斜减小
-        CGFloat ang = atan2(ty, tx);
-        CGContextRotateCTM(tctx, ang);
-        CGContextScaleCTM(tctx, 0.90, 1.02);   // v1.7.0 立体倾斜不过扁
-        CGContextRotateCTM(tctx, -ang);
+        // v1.7.1 刚体倾斜:原大小不变不拉伸,只向按下方向微移+极小转角,四方向一致
+        CGContextTranslateCTM(tctx, tx * S * 0.030, ty * S * 0.030);
+        CGContextTranslateCTM(tctx, cc.x, cc.y);
+        CGContextRotateCTM(tctx, (tx * 0.035) - (ty * 0.0)); // 左右按轻微侧倾,上下不转
         CGContextTranslateCTM(tctx, -cc.x, -cc.y);
     }
     // v1.7.0 性能:五张768素材合成一张缓存图,滑动只画一张,解决十字键滑动卡顿
@@ -164,7 +163,7 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     }
     if (tilted) { CGContextRef c2=UIGraphicsGetCurrentContext();
       for (NSInteger d=5; d>=1; d--) { CGContextSaveGState(c2); CGContextSetAlpha(c2, 0.10+0.07*d);
-        [cachedCross drawInRect:CGRectMake(imgX, imgY+d*1.8, side, side)]; CGContextRestoreGState(c2); } }
+        [cachedCross drawInRect:CGRectMake(imgX-tx*d*1.2, imgY-ty*d*1.2+d*0.8, side, side)]; CGContextRestoreGState(c2); } }
     [cachedCross drawInRect:CGRectMake(imgX, imgY, side, side)];
     if (tilted) { // 顶面高光带
       CGContextRef c3=UIGraphicsGetCurrentContext(); CGContextSaveGState(c3);
@@ -1786,7 +1785,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     CGContextRef capCtx = UIGraphicsGetCurrentContext();
     if (capCtx && tiltAmt > 0.01) {
         CGContextSaveGState(capCtx);
-        CGFloat squash = 1.0 - 0.14 * tiltAmt;
+        CGFloat squash = 1.0; // v1.7.1 不压扁
         CGFloat ang2 = atan2(_knobOffset.y, _knobOffset.x);
         CGContextTranslateCTM(capCtx, kc.x, kc.y);
         CGContextRotateCTM(capCtx, ang2);
