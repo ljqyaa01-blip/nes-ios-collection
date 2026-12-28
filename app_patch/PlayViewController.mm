@@ -125,7 +125,7 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
             CGPoint gc = CGPointMake(CGRectGetMidX(bounds) + gx * S * 0.08,
                                      CGRectGetMidY(bounds) + gy * S * 0.08 + S * 0.04);
             CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-            CGFloat comps[8] = {1.0f, 0.78f, 0.42f, 0.42f, 1.0f, 0.72f, 0.36f, 0.0f};
+            CGFloat comps[8] = {1.0f, 0.78f, 0.42f, 0.26f, 1.0f, 0.72f, 0.36f, 0.0f}; // Build98 柔化
             CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
             CGContextDrawRadialGradient(gctx, grad, gc, 0.0, gc, S * 0.55,
                                         kCGGradientDrawsAfterEndLocation);
@@ -168,9 +168,11 @@ static void NESAddFilletedPolygon(CGMutablePathRef path, const CGPoint *pts, NSI
     if (tilted) { // 顶面高光带
       CGContextRef c3=UIGraphicsGetCurrentContext(); CGContextSaveGState(c3);
       CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
-      CGFloat comps[8]={1,1,1,0.28f,1,1,1,0.0f};
+      CGFloat comps[8]={1,1,1,0.20f,1,1,1,0.0f};
       CGGradientRef g=CGGradientCreateWithColorComponents(cs,comps,NULL,2);
-      CGContextDrawLinearGradient(c3,g,CGPointMake(CGRectGetMidX(bounds),CGRectGetMinY(bounds)),CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds)),0);
+      // Build98 圆形柔边高光,去掉矩形线性高光的方框光晕
+      CGPoint hc=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds)-S*0.18);
+      CGContextDrawRadialGradient(c3,g,hc,0.0,hc,S*0.42,kCGGradientDrawsAfterEndLocation);
       CGGradientRelease(g); CGColorSpaceRelease(cs); CGContextRestoreGState(c3); }
     if (tilted) CGContextRestoreGState(tctx);
     // 按下反馈只靠整体 3D 倾斜 + 上面的暖光投影：不叠白罩、不描框、不二次绘制，皮肤原色保留
@@ -1776,7 +1778,7 @@ static const CGFloat kNESStickHeadRatio = 590.0 / 642.0;
     CGFloat headR = R * kNESStickHeadRatio;
     // 扁平摇杆原结构:帽随手指移位+沿方向轻压扁,底座与圆环不动
     CGPoint kc = CGPointMake(c.x + _knobOffset.x * 1.20, c.y + _knobOffset.y * 1.20);
-    CGFloat capSide = side;
+    CGFloat capSide = side * 0.62; // Build98 摇杆头缩小,底座固定露出,头动底座不动(所有皮肤)
     CGFloat offLen = hypot(_knobOffset.x, _knobOffset.y);
     CGFloat maxOff = MAX(1.0, [self maxKnobRadius]);
     CGFloat tiltAmt = MIN(1.0, offLen / maxOff);

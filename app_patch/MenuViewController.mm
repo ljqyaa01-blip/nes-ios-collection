@@ -696,10 +696,10 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     [_cardView addSubview:_labelBand];
     _indexLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _indexLabel.textColor = [UIColor colorWithRed:0.08 green:0.06 blue:0.0 alpha:1.0];
-    _indexLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
+    _indexLabel.font = [UIFont monospacedDigitSystemFontOfSize:7.5 weight:UIFontWeightBold]; // Build98 编号缩小
     _indexLabel.textAlignment = NSTextAlignmentCenter;
     _indexLabel.backgroundColor = [UIColor colorWithRed:1.0 green:0.69 blue:0.0 alpha:1.0];
-    _indexLabel.layer.cornerRadius = 7.0;
+    _indexLabel.layer.cornerRadius = 5.0;
     _indexLabel.layer.masksToBounds = YES;
     [_cardView addSubview:_indexLabel];
 
@@ -735,7 +735,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
     _titleLabel.numberOfLines = 1;
     _titleLabel.adjustsFontSizeToFitWidth = YES;
-    _titleLabel.minimumScaleFactor = 0.55;
+    _titleLabel.minimumScaleFactor = 0.72; // Build98 游戏名不缩太小
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _titleLabel.textAlignment = NSTextAlignmentLeft;
     _titleLabel.backgroundColor = [UIColor clearColor];
@@ -876,17 +876,17 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     _frameClip.layer.cornerRadius = 0.0;
 
     // v1.6.9 编号+游戏名印在卡带内部下沿标签区，不占图片区、不溢出
-    CGFloat bandH = 24.0;
-    CGFloat bandY = cardH - bandH - 7.0;
-    _labelBand.frame = CGRectMake(7.0, bandY, cardW - 14.0, bandH);
-    CGFloat codeW = 52.0;
-    _indexLabel.frame = CGRectMake(13.0, bandY + 4.0, codeW, bandH - 8.0);
-    CGFloat titleSize = MAX(11.0, MIN(15.0, cardW * 0.095));
+    CGFloat bandH = 26.0; // Build98 小卡带标签加高,游戏名为主
+    CGFloat bandY = cardH - bandH - 5.0;
+    _labelBand.frame = CGRectMake(5.0, bandY, cardW - 10.0, bandH);
+    CGFloat codeW = 34.0; // Build98 编号胶囊缩小
+    _indexLabel.frame = CGRectMake(9.0, bandY + 6.0, codeW, bandH - 12.0);
+    CGFloat titleSize = MAX(12.0, MIN(15.0, cardW * 0.10));
     if (fabs(_titleLabel.font.pointSize - titleSize) > 0.01) {
         _titleLabel.font = [UIFont systemFontOfSize:titleSize weight:UIFontWeightBold];
     }
-    _titleLabel.frame = CGRectMake(13.0 + codeW + 7.0, bandY + 1.0,
-                                   MAX(10.0, cardW - codeW - 40.0), bandH - 2.0);
+    _titleLabel.frame = CGRectMake(9.0 + codeW + 5.0, bandY + 1.0,
+                                   MAX(10.0, cardW - codeW - 24.0), bandH - 2.0); // Build98 游戏名占满剩余宽
     _saveDot.frame = CGRectMake(cardX + cardW - 13.0, cardY + 5.0, 6.0, 6.0);
     _bottomLine.frame = CGRectMake(CGRectGetMinX(win), CGRectGetMaxY(win) - 1.0, win.size.width, 1.0);
 
@@ -9742,10 +9742,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                 cone.frame = b;
                 cone.anchorPoint = CGPointMake(0.5, srcY / bh);
                 cone.position = CGPointMake(bw * 0.5, srcY);
-                cone.colors = @[(id)rgb(1.0,0.80,0.44,0.50).CGColor,(id)rgb(1.0,0.72,0.36,0.28).CGColor,(id)rgb(1.0,0.68,0.32,0.10).CGColor,(id)rgb(1.0,0.66,0.30,0.0).CGColor];
-                cone.locations = @[@0.0, @0.35, @0.70, @1.0]; // Build97 扩大柔化
+                cone.type = kCAGradientLayerRadial; // Build98 发散式柔边光晕如洞洞板,无硬边扇形
+                cone.colors = @[(id)rgb(1.0,0.80,0.44,0.52).CGColor,(id)rgb(1.0,0.74,0.38,0.30).CGColor,(id)rgb(1.0,0.70,0.34,0.12).CGColor,(id)rgb(1.0,0.68,0.32,0.0).CGColor];
+                cone.locations = @[@0.0, @0.30, @0.62, @1.0]; // Build98 大范围柔边
                 cone.startPoint = CGPointMake(0.5, srcY / bh);
-                cone.endPoint = CGPointMake(0.5, 1.0);
+                cone.endPoint = CGPointMake(1.02, 1.05); // Build98 径向发散到全屏
                 CAShapeLayer *coneMask = [CAShapeLayer layer];
                 coneMask.frame = b;
                 UIBezierPath *fan = [UIBezierPath bezierPath];
@@ -9757,7 +9758,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                 [fan closePath];
                 coneMask.path = fan.CGPath;
                 coneMask.fillColor = [UIColor whiteColor].CGColor;
-                cone.mask = coneMask;
+                (void)coneMask; // Build98 去硬边扇形遮罩,纯径向发散
                 [_lampGlowOverlayView.layer addSublayer:cone];
                 // 灯罩下口亮核
                 CAGradientLayer *core = radial(rgb(1.0,0.85,0.52,1.0), 0.55,
@@ -9786,7 +9787,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
             break; }
         case 3: {  // 街机 v1.6.9重做:白天青绿蓝冷色(无紫) / 晚上粉紫红暖色,呼吸幅度大,日夜切换感明显
             // 日间冷色霓虹(在sun层,夜间淡出)
-            CAGradientLayer *dayWash = linear(rgb(0.05,0.55,0.78,0.62), rgb(0.05,0.25,0.85,0.55),
+            CAGradientLayer *dayWash = linear(rgb(0.10,0.85,0.55,0.62), rgb(0.05,0.65,0.85,0.55), // Build98 日间青绿亮色
                                               CGPointMake(0.0,0.0), CGPointMake(1.0,1.0));
             [dayWash addAnimation:breathA(0.80, 1.0, 1.5, 0.0) forKey:@"neonDay"]; // Build97 背景整色切换常驻
             [_sunOverlayView.layer addSublayer:dayWash];
@@ -9798,10 +9799,16 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                                               CGPointMake(0.5,0.12), CGPointMake(0.06,0.88));
             [dayBlue addAnimation:breathA(1.0, 0.15, 1.5, 0.0) forKey:@"neonDay"];
             [_sunOverlayView.layer addSublayer:dayBlue];
-            CAGradientLayer *dayGreen = radial(rgb(0.25,1.0,0.45,1.0), 0.40,
+            CAGradientLayer *dayGreen = radial(rgb(0.20,1.0,0.40,1.0), 0.68, // Build98 绿色增强
                                                CGPointMake(0.12,0.85), CGPointMake(0.55,0.30));
             [dayGreen addAnimation:breathA(0.20, 0.95, 1.9, 0.6) forKey:@"neonDay"];
             [_sunOverlayView.layer addSublayer:dayGreen];
+            // Build98 日间绿色元素增多+整体提亮:左右双绿光+顶部亮青
+            CAGradientLayer *dayGreen2 = radial(rgb(0.15,0.95,0.50,1.0), 0.55, CGPointMake(0.88,0.80), CGPointMake(0.45,0.25));
+            [dayGreen2 addAnimation:breathA(0.95, 0.25, 1.9, 0.6) forKey:@"neonDay"];
+            [_sunOverlayView.layer addSublayer:dayGreen2];
+            CAGradientLayer *dayBright = linear(rgb(0.55,1.0,0.80,0.28), rgb(0.30,0.95,0.85,0.10), CGPointMake(0.5,0.0), CGPointMake(0.5,1.0));
+            [_sunOverlayView.layer addSublayer:dayBright];
             // 夜间暖色霓虹(在lamp层,日间淡出)
             CAGradientLayer *nightWash = linear(rgb(0.50,0.10,0.55,0.60), rgb(0.90,0.28,0.12,0.52),
                                                 CGPointMake(0.0,0.0), CGPointMake(1.0,1.0));
