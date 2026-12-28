@@ -1,0 +1,11 @@
+{
+  "note": "主人 2026-12-28 要求：删除游戏文件，封面保留，后续用其他游戏替换。封面为 PNG 的 base64 文本（.png.b64），解码即原图。替换方法：新游戏 ROM 命名为对应 file，清单条目恢复该 id/title/type 并改新游戏名，从 excluded_games.txt 移除该 id，封面解码放回 app/frames/<id小写>.png。",
+  "reserved": [
+    {"id": "G0090", "title": "吞食天地2-诸葛孔明传2", "file": "g0291.nes", "type": "角色扮演", "cover": "g0090.png.b64"},
+    {"id": "G0167", "title": "最终幻想III", "file": "g0897.nes", "type": "角色扮演", "cover": "g0167.png.b64"},
+    {"id": "G0168", "title": "最终幻想II", "file": "g0898.nes", "type": "角色扮演", "cover": "g0168.png.b64"},
+    {"id": "G0193", "title": "吞食天地", "file": "g1490.nes", "type": "角色扮演", "cover": "g0193.png.b64"},
+    {"id": "G0197", "title": "吞食天地2", "file": "g1686.nes", "type": "角色扮演", "cover": "g0197.png.b64"}
+  ],
+  "not_found": ["宇宙战将（总库1764款无此名，未删近似名）"]
+}
