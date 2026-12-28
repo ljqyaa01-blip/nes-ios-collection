@@ -123,10 +123,10 @@ static NSString *const kSeriesDeletedKey = @"nes.series.deleted";
     for (UIView *v in [_scroll.subviews copy]) [v removeFromSuperview];
     CGFloat W = CGRectGetWidth(self.bounds);
     if (W < 10) return;
-    NSInteger cols = W > 700 ? 6 : 4;
+    NSInteger cols = W > 700 ? 4 : 3;
     CGFloat gap = 12, inset = 18;
     CGFloat cw = floor((W - inset * 2 - gap * (cols - 1)) / cols);
-    CGFloat ch = 108;
+    CGFloat ch = 132;
     NSArray *favs = [[NSUserDefaults standardUserDefaults] arrayForKey:kSeriesFavKey] ?: @[];
     for (NSUInteger i = 0; i < _series.count; i++) {
         NSDictionary *s = _series[i];
@@ -134,14 +134,24 @@ static NSString *const kSeriesDeletedKey = @"nes.series.deleted";
         CGFloat y = 14 + (i / cols) * (ch + gap);
         UIControl *card = [[UIControl alloc] initWithFrame:CGRectMake(x, y, cw, ch)];
         card.tag = (NSInteger)i;
-        card.backgroundColor = [UIColor colorWithWhite:(_night > 0.5 ? 0.16 : 1.0) alpha:0.72];
-        card.layer.cornerRadius = 16;
-        card.layer.borderWidth = 1;
-        card.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.45].CGColor;
+        card.clipsToBounds = YES;
+        // v1.7.3 精致玻璃卡:渐变底+高光描边+柔影
+        CAGradientLayer *grad = [CAGradientLayer layer];
+        grad.frame = card.bounds;
+        grad.cornerRadius = 18;
+        grad.colors = _night > 0.5
+            ? @[(id)[UIColor colorWithRed:0.20 green:0.22 blue:0.34 alpha:0.92].CGColor,
+                (id)[UIColor colorWithRed:0.08 green:0.09 blue:0.16 alpha:0.94].CGColor]
+            : @[(id)[UIColor colorWithWhite:1.0 alpha:0.94].CGColor,
+                (id)[UIColor colorWithRed:0.92 green:0.95 blue:1.0 alpha:0.92].CGColor];
+        grad.startPoint = CGPointMake(0, 0); grad.endPoint = CGPointMake(0, 1);
+        [card.layer insertSublayer:grad atIndex:0];
+        card.layer.cornerRadius = 18;
+        card.layer.borderWidth = 1.2;
+        card.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.65].CGColor;
         card.layer.shadowColor = [UIColor blackColor].CGColor;
-        card.layer.shadowOpacity = 0.18; card.layer.shadowRadius = 6;
-        card.layer.shadowOffset = CGSizeMake(0, 3);
-        // 封面拼贴：取系列内包内游戏前4张 frames
+        card.layer.shadowOpacity = 0.28; card.layer.shadowRadius = 9;
+        card.layer.shadowOffset = CGSizeMake(0, 4);
         NSArray *games = s[@"games"];
         NSMutableArray *covers = [NSMutableArray array];
         for (NSDictionary *g in games) {
@@ -152,30 +162,46 @@ static NSString *const kSeriesDeletedKey = @"nes.series.deleted";
         if (covers.count == 0 && games.count) {
             for (NSDictionary *g in games) { if ([g[@"id"] length]) [covers addObject:g[@"id"]]; if (covers.count >= 4) break; }
         }
-        CGFloat covH = 58;
+        CGFloat covH = 66;
+        CGFloat covInset = 6;
+        CGFloat covW = cw - covInset * 2;
         for (NSUInteger c = 0; c < covers.count; c++) {
             NSString *name = [NSString stringWithFormat:@"frames/%@", [covers[c] lowercaseString]];
-            NSString *p = [[NSBundle mainBundle] pathForResource:name ofType:@"png"];
-            UIImage *img = p ? [UIImage imageWithContentsOfFile:p] : nil;
+            NSString *pp = [[NSBundle mainBundle] pathForResource:name ofType:@"png"];
+            UIImage *img = pp ? [UIImage imageWithContentsOfFile:pp] : nil;
             UIImageView *iv = [[UIImageView alloc] initWithImage:img];
             iv.contentMode = UIViewContentModeScaleAspectFill;
             iv.clipsToBounds = YES;
             iv.backgroundColor = [UIColor colorWithRed:0.85 green:0.55 blue:0.15 alpha:1];
-            CGFloat eachW = cw / MAX(1, (NSInteger)covers.count);
-            iv.frame = CGRectMake(c * eachW, 0, eachW, covH);
-            iv.layer.cornerRadius = c == 0 ? 16 : 0;
+            CGFloat eachW = covW / MAX(1, (NSInteger)covers.count);
+            iv.frame = CGRectMake(covInset + c * eachW + (c ? 1 : 0), covInset, eachW - (c ? 1 : 0), covH);
+            iv.layer.cornerRadius = 12;
+            iv.layer.maskedCorners = (c == 0 ? (kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner) : 0)
+                                   | (c == covers.count - 1 ? (kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner) : 0);
             [card addSubview:iv];
         }
-        UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(8, covH + 4, cw - 16, 22)];
-        name.text = [favs containsObject:s[@"name"]] ? [@"★ " stringByAppendingString:s[@"name"]] : s[@"name"];
-        name.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
-        name.textColor = [self ink];
-        name.adjustsFontSizeToFitWidth = YES; name.minimumScaleFactor = 0.7;
+        // 系列名正下方居中艺术字:描边+投影
+        UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(6, covH + 12, cw - 12, 26)];
+        NSString *title = [favs containsObject:s[@"name"]] ? [@"★ " stringByAppendingString:s[@"name"]] : s[@"name"];
+        NSMutableAttributedString *art = [[NSMutableAttributedString alloc] initWithString:title];
+        [art addAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightBlack],
+                             NSForegroundColorAttributeName: _night > 0.5 ? [UIColor whiteColor] : [UIColor colorWithRed:0.10 green:0.14 blue:0.30 alpha:1],
+                             NSStrokeColorAttributeName: [UIColor colorWithRed:0.95 green:0.45 blue:0.10 alpha:0.85],
+                             NSStrokeWidthAttributeName: @-1.2} range:NSMakeRange(0, title.length)];
+        name.attributedText = art;
+        name.textAlignment = NSTextAlignmentCenter;
+        name.adjustsFontSizeToFitWidth = YES; name.minimumScaleFactor = 0.65;
+        name.layer.shadowColor = [UIColor blackColor].CGColor;
+        name.layer.shadowOpacity = 0.25; name.layer.shadowRadius = 2; name.layer.shadowOffset = CGSizeMake(0, 1);
         [card addSubview:name];
-        UILabel *count = [[UILabel alloc] initWithFrame:CGRectMake(8, covH + 26, cw - 16, 16)];
+        // 数量胶囊居中下一行
+        UILabel *count = [[UILabel alloc] initWithFrame:CGRectMake((cw - 64) / 2, covH + 42, 64, 18)];
         count.text = [NSString stringWithFormat:@"%@ 款", s[@"count"]];
-        count.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
-        count.textColor = [UIColor colorWithRed:0.9 green:0.45 blue:0.1 alpha:1];
+        count.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
+        count.textColor = [UIColor whiteColor];
+        count.textAlignment = NSTextAlignmentCenter;
+        count.backgroundColor = [UIColor colorWithRed:0.92 green:0.42 blue:0.10 alpha:0.95];
+        count.layer.cornerRadius = 9; count.clipsToBounds = YES;
         [card addSubview:count];
         [card addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(cardLongPressed:)];
@@ -283,6 +309,7 @@ static AVAudioPlayer *gOpeningPlayer = nil;
     NSInteger _style;
     void (^_completion)(void);
     BOOL _done;
+    CGSize _builtSize;
 }
 + (void)playSoundForStyle:(NSInteger)idx {
     if (!NESMenuSoundsEnabled()) return;
@@ -303,7 +330,8 @@ static AVAudioPlayer *gOpeningPlayer = nil;
     v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [host addSubview:v];
     [self playSoundForStyle:idx];
-    [v buildAnimation];
+    [v setNeedsLayout];
+    [v layoutIfNeeded];
     NSTimeInterval dur = [NESOpeningStyle durationForIndex:idx];
     __weak typeof(v) weakV = v;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -334,6 +362,17 @@ static AVAudioPlayer *gOpeningPlayer = nil;
     l.textColor = color;
     [self addSubview:l];
     return l;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    // v1.7.3 冷启动横屏尺寸未定/旋转/五主题切换后 bounds 变化:按最终尺寸重建,防移位
+    CGSize sz = self.bounds.size;
+    if (_done || sz.width < 10 || sz.height < 10) return;
+    if (fabs(sz.width - _builtSize.width) < 1 && fabs(sz.height - _builtSize.height) < 1) return;
+    _builtSize = sz;
+    for (UIView *v in [self.subviews copy]) [v removeFromSuperview];
+    [self.layer removeAllAnimations];
+    [self buildAnimation];
 }
 - (void)buildAnimation {
     CGFloat W = CGRectGetWidth(self.bounds), H = CGRectGetHeight(self.bounds);
@@ -427,34 +466,49 @@ static AVAudioPlayer *gOpeningPlayer = nil;
 }
 @end
 
-#pragma mark - 洞洞板两侧装饰
-@implementation NESPegboardDecorView
+#pragma mark - 洞洞板两侧装饰 v1.7.3 手办级
+@implementation NESPegboardDecorView {
+    UIImageView *_leftFig;
+    UIImageView *_rightFig;
+}
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (self) { self.backgroundColor = [UIColor clearColor]; self.userInteractionEnabled = NO; }
+    if (self) {
+        self.backgroundColor = [UIColor clearColor]; self.userInteractionEnabled = NO;
+        _leftFig = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"decor_left"]];
+        _rightFig = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"decor_right"]];
+        for (UIImageView *iv in @[_leftFig, _rightFig]) {
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.layer.shadowColor = [UIColor blackColor].CGColor;
+            iv.layer.shadowOpacity = 0.35; iv.layer.shadowRadius = 6; iv.layer.shadowOffset = CGSizeMake(0, 4);
+            [self addSubview:iv];
+        }
+    }
     return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = CGRectGetWidth(self.bounds), H = CGRectGetHeight(self.bounds);
+    CGFloat figW = MIN(112.0, W * 0.135), figH = figW * 1.55;
+    CGFloat y = H * 0.52 - figH / 2;
+    _leftFig.frame = CGRectMake(2, y, figW, figH);
+    _rightFig.frame = CGRectMake(W - figW - 2, y, figW, figH);
+    [self setNeedsDisplay];
 }
 - (void)drawRect:(CGRect)rect {
     CGFloat W = CGRectGetWidth(rect), H = CGRectGetHeight(rect);
-    NSArray *stickers = @[@"★", @"●", @"♥", @"◆", @"✦", @"●"];
-    NSArray *colors = @[[UIColor yellowColor], [UIColor redColor], [UIColor colorWithRed:1 green:0.4 blue:0.6 alpha:1],
-                        [UIColor cyanColor], [UIColor orangeColor], [UIColor greenColor]];
+    CGFloat figW = MIN(112.0, W * 0.135), figH = figW * 1.55;
+    CGFloat shelfY = H * 0.52 + figH / 2 + 2;
     for (int side = 0; side < 2; side++) {
-        CGFloat x = side == 0 ? 10 : W - 34;
-        // 小搁板
-        for (int r = 0; r < 3; r++) {
-            CGFloat y = H * (0.30 + r * 0.22);
-            [[UIColor colorWithWhite:1 alpha:0.35] setFill];
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(x - 4, y + 26, 32, 5) cornerRadius:2] fill];
-            NSDictionary *attrs = @{NSFontAttributeName: [UIFont systemFontOfSize:22 weight:UIFontWeightBlack],
-                                    NSForegroundColorAttributeName: colors[(r + side * 3) % colors.count]};
-            [stickers[(r + side * 3) % stickers.count] drawAtPoint:CGPointMake(x, y) withAttributes:attrs];
-        }
-        // 竖向彩点串
-        for (int i = 0; i < 8; i++) {
-            [colors[i % colors.count] setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x + 8, 70 + i * (H - 150) / 8.0, 7, 7)] fill];
-        }
+        CGFloat x = side == 0 ? 0 : W - figW - 4;
+        // 木质小搁板+金属支架,手办站在搁板上
+        [[UIColor colorWithRed:0.55 green:0.36 blue:0.20 alpha:0.95] setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(x, shelfY, figW + 4, 7) cornerRadius:3] fill];
+        [[UIColor colorWithRed:0.72 green:0.50 blue:0.30 alpha:0.95] setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(x, shelfY, figW + 4, 3) cornerRadius:1.5] fill];
+        [[UIColor colorWithWhite:0.25 alpha:0.8] setFill];
+        [[UIBezierPath bezierPathWithRect:CGRectMake(x + 8, shelfY + 7, 4, 12)] fill];
+        [[UIBezierPath bezierPathWithRect:CGRectMake(x + figW - 12, shelfY + 7, 4, 12)] fill];
     }
 }
 @end
