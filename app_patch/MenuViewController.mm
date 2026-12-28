@@ -9758,6 +9758,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                     cone.mask = fanMask;
                     [_lampGlowOverlayView.layer addSublayer:cone];
                 }
+            }
             [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.16,0.07,0.03,0.08), rgb(0.08,0.03,0.02,0.26),
                                                            CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
             break;
