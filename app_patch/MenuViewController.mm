@@ -100,7 +100,7 @@ static const CGFloat kTabIconAlphaOn        = 1.00;
 static const CGFloat kTabIconGlowOpacity    = 0.50;
 static const CGFloat kTabIconGlowRadius     = 2.0;
 
-static const NSInteger kGridColumns     = 5;      // v1.6.9 卡带做大一排 5 个，给编号/游戏名留位置
+static const NSInteger kGridColumns     = 6;      // Build97 主人定:收藏/主页一排6个一页两排
 static const CGFloat kGridColumnGap     = 10.0;   // 列距
 static const CGFloat kGridRowGap        = 14.0;   // 行距（含挂钩区）
 static const CGFloat kGridCardHeight    = 112.0;  // v1.6.9 大卡带高（图片区+底部印字标签区）
@@ -777,7 +777,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     [_cardView addSubview:_frameClip];
 
     _frameView = [[UIImageView alloc] initWithFrame:CGRectZero];
-    _frameView.contentMode = UIViewContentModeScaleToFill;   // v1.6.9 图片拉伸填满图片区域
+    _frameView.contentMode = UIViewContentModeScaleToFill; _frameView.layer.contentsGravity = kCAGravityResize; _frameView.layer.contentsRect = CGRectMake(0,0,1,1); // Build97 横向拉伸填满不留边
     _frameView.clipsToBounds = YES;
     _frameView.userInteractionEnabled = NO;
     // 96×90 放大到约 126×114，线性插值会把 NES 的硬边涂成糊，必须最近邻
@@ -820,7 +820,7 @@ static UIImage *MenuFrameImageForIdentifier(NSString *identifier) {
     CGFloat W = self.bounds.size.width;
     if (W <= 0.0) return;
 
-    CGFloat cardH = kGridCardHeight;
+    CGFloat cardH = _pinnedPresentation ? kGridCardHeight : MAX(72.0, self.bounds.size.height - kGridShelfSpace);
     CGFloat cardW = W;
 
     // 批次三十八：置顶 cell 是整行宽，卡片本体按列宽居中摆放，四周留白给倾斜后的外接框
@@ -2419,7 +2419,7 @@ static UIImage *MenuCheckIconImage(BOOL night, BOOL xl) {
 
     // 真帧：与游戏库共用 frames/gNNN.png，贴进壳子窗洞，最近邻放大保留像素颗粒
     _frameView = [[UIImageView alloc] initWithFrame:CGRectZero];
-    _frameView.contentMode = UIViewContentModeScaleToFill;   // v1.6.9 图片拉伸填满图片区域
+    _frameView.contentMode = UIViewContentModeScaleToFill; _frameView.layer.contentsGravity = kCAGravityResize; _frameView.layer.contentsRect = CGRectMake(0,0,1,1); // Build97 横向拉伸填满不留边
     _frameView.clipsToBounds = YES;
     _frameView.userInteractionEnabled = NO;
     _frameView.layer.cornerRadius = 3.0;
@@ -3486,8 +3486,7 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 #pragma mark 布局
 
 - (NSInteger)columnCountForWidth:(CGFloat)width {
-    if (width >= 700.0) return 6;
-    if (width >= 520.0) return 4;
+    if (width >= 520.0) return 6; // Build97 横屏一排6
     return 3;
 }
 
@@ -3537,6 +3536,8 @@ static CGFloat NESWoodRand(uint32_t *seed) {
 
     BOOL showFav = (_focusSection != 2);
     BOOL showVisit = (_focusSection != 1);
+    { CGFloat chrome = kFavTopGap + (showFav?32.0:0.0) + (showVisit?32.0:0.0) + ((showFav&&showVisit)?(kFavWoodH+kFavSectionGap+10.0):4.0) + kFavBottomGap;
+      CGFloat maxCardH = floor((H - chrome)/2.0); if (maxCardH > 56.0) cardH = MIN(cardH, maxCardH); } // Build97 一页两排
 
     // ---------- 收藏区标题行：左标题，右侧「批量取消 + 上下双向箭头」整组右对齐 ----------
     if (showFav) {
@@ -5576,6 +5577,10 @@ static const CGFloat       kCategoryEntranceRise = 8.0;       // 淡入时向上
 
 @end
 
+@interface NESChipScrollView : UIScrollView @end
+@implementation NESChipScrollView
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view { return YES; } // Build97 胶囊上起手也能左右拖
+@end
 #pragma mark - NESCategoryPageView（P2 分类页：品类胶囊 + 卡片网格）
 
 /// 分类页骨架。三件事：
@@ -5659,7 +5664,7 @@ static const CGFloat       kCategoryEntranceRise = 8.0;       // 淡入时向上
     _frameEffectsActive = NO;
     _needsEntranceAnimation = NO;
 
-    _chipScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    _chipScroll = [[NESChipScrollView alloc] initWithFrame:CGRectZero]; _chipScroll.canCancelContentTouches = YES;
     _chipScroll.backgroundColor = [UIColor clearColor];
     _chipScroll.showsHorizontalScrollIndicator = NO;
     _chipScroll.showsVerticalScrollIndicator = NO;
@@ -6142,7 +6147,9 @@ static const CGFloat       kCategoryEntranceRise = 8.0;       // 淡入时向上
 
     CGFloat columns = (CGFloat)kGridColumns;
     CGFloat cellWidth = floor((available - layout.minimumInteritemSpacing * (columns - 1.0)) / columns);
-    CGSize target = CGSizeMake(cellWidth, kGridCardHeight + kGridShelfSpace);
+    CGFloat availH = _grid.bounds.size.height - kGridRowGap - kCategoryGridBottomGap;
+    CGFloat itemH = MIN(kGridCardHeight + kGridShelfSpace, MAX(96.0, floor(availH/2.0)));
+    CGSize target = CGSizeMake(cellWidth, itemH);
     if (CGSizeEqualToSize(layout.itemSize, target)) return;
 
     layout.itemSize = target;
@@ -7098,6 +7105,8 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
 // 批次三：日夜主题
 - (void)setupThemeSystem;
 - (void)applyThemeStyle;
+- (void)restoreThemeAnimationsIfNeeded;
+- (void)handleAppWillEnterForeground:(NSNotification *)note;
 - (void)addWoodSwingToLayer:(CALayer *)layer beginTime:(CFTimeInterval)begin;
 - (void)rebuildThemeGradingForIndex:(NSInteger)idx;
 - (void)handleThemeStyleChanged:(NSNotification *)note;
@@ -7188,6 +7197,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
                                              selector:@selector(handleAppDidBecomeActive:)
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleAppWillEnterForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
 
     // 在首帧显示前就盖上开门门板，避免先露出一帧游戏库再开始动效。
     [self playGlassDoorIfNeeded];
@@ -7200,6 +7210,7 @@ static UIImage *MenuBakeBlurredImage(UIImage *snapshot, CGFloat radius) {
     [self playGlassDoorIfNeeded];
     // v1.6.1：上屏后再起手柄翻转（在渲染树里动画才有意义）
     [self refreshHeaderLogoMotion];
+    [self restoreThemeAnimationsIfNeeded]; // Build97 退出游戏恢复主题动效
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -8333,7 +8344,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
     CGFloat gap = layout.minimumInteritemSpacing;
     CGFloat cellW = floor((avail - gap * (CGFloat)(kGridColumns - 1)) / (CGFloat)kGridColumns);
-    CGSize target = CGSizeMake(cellW, kGridCardHeight + kGridShelfSpace);
+    CGFloat availH = _collectionView.bounds.size.height - 10.0 - kGridRowGap;
+    CGFloat itemH = MIN(kGridCardHeight + kGridShelfSpace, MAX(96.0, floor(availH/2.0)));
+    CGSize target = CGSizeMake(cellW, itemH);
     if (!CGSizeEqualToSize(layout.itemSize, target)) {
         layout.itemSize = target;
         [layout invalidateLayout];
@@ -8748,7 +8761,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     // 否则会算出 1pt 宽的卡片（置顶卡会缩成一条线）
     if (avail <= 0.0) avail = 390.0;
     CGFloat cellW = floor((avail - gap * (CGFloat)(kGridColumns - 1)) / (CGFloat)kGridColumns);
-    return CGSizeMake(MAX(1.0, cellW), kGridCardHeight + kGridShelfSpace);
+    CGFloat availH = collectionView.bounds.size.height - 10.0 - kGridRowGap;
+    CGFloat itemH = (availH>0)? MIN(kGridCardHeight+kGridShelfSpace, MAX(96.0,floor(availH/2.0))) : kGridCardHeight+kGridShelfSpace;
+    return CGSizeMake(MAX(1.0, cellW), itemH); // Build97 一页两排
 }
 
 /// 批次三十八：把 indexPath 解析成 _games 下标。置顶分区（section 0，一格一行）
@@ -9292,14 +9307,14 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
 /// 冷启动：didBecomeActive 早于 viewDidAppear，此时 window 还是 nil，只复位标记；
 /// 后台切回：控制器一直在层级里，viewDidAppear 不会再触发，由这里直接播。
+- (void)handleAppWillEnterForeground:(NSNotification *)note {
+    if (self.isViewLoaded && self.view.window != nil && self.presentedViewController == nil) _doorPlayedInForeground = NO;
+}
 - (void)handleAppDidBecomeActive:(NSNotification *)note {
-    if (!self.isViewLoaded || self.view.window == nil) {
-        _doorPlayedInForeground = NO;
-        return;
-    }
+    if (!self.isViewLoaded || self.view.window == nil) return; // Build97 进游戏切后台回来退出不再开门卡住
     [self playGlassDoorForForegroundEntry];
-    // v1.6.1：切后台回来 CA 动画可能已被摘掉，这里补一次，画面不会停住
     [self refreshHeaderLogoMotion];
+    [self restoreThemeAnimationsIfNeeded];
 }
 
 /// 本次前台唯一播放闸门：进游戏返回、切标签都不会把标记复位，所以不重播
@@ -9345,7 +9360,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 
 
 - (void)startGlassDoorAnimation {
-    if (_doorHost) return;
+    if (_doorHost) [self finishGlassDoorAnimation]; // Build97 清残留防卡住
     // 门板压在最上层且全屏拦截触摸，这 3 秒里没有任何卡片是真能被看到的，动效直接停掉
     [self pauseFrameEffects];
 
@@ -9381,11 +9396,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     // S5 兜底：万一 displaylink 回调没送达（来电、强制旋转、被系统抢帧），
     // 也必须在整段时长后把全屏拦截拆掉，否则整个界面永远点不动。
     [_doorWatchdog invalidate];
-    _doorWatchdog = [NSTimer scheduledTimerWithTimeInterval:kGlassDoorWatchdog
-                                                     target:self
-                                                   selector:@selector(handleDoorWatchdog:)
-                                                   userInfo:nil
-                                                    repeats:NO];
+    _doorWatchdog = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:kGlassDoorWatchdog] interval:0 target:self selector:@selector(handleDoorWatchdog:) userInfo:nil repeats:NO];
+    [[NSRunLoop mainRunLoop] addTimer:_doorWatchdog forMode:NSRunLoopCommonModes];
+    { UIView *host=_doorHost; __weak typeof(self) ws=self;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((kGlassDoorWatchdog+0.3)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ if(ws.doorHost==host)[ws finishGlassDoorAnimation]; });
+      [_doorHost addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(finishGlassDoorAnimation)]]; }
 
     _doorLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleGlassDoorTick:)];
     [_doorLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -9484,7 +9499,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     _doorHost = nil;
     _doorLeft = nil;
     _doorRight = nil;
-    [self resumeFrameEffects];
+    if (self.view.window) { [self resumeFrameEffects]; [self restoreThemeAnimationsIfNeeded]; }
 }
 
 #pragma mark - 日夜主题（批次三：灯本身就是开关）
@@ -9509,18 +9524,44 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     [layer addAnimation:a forKey:@"woodSwing"];
 }
 
+- (void)restoreThemeAnimationsIfNeeded {
+    if (!self.isViewLoaded || self.view.window == nil) return;
+    BOOL alive = NO;
+    for (UIView *host in @[_sunOverlayView, _lampGlowOverlayView, _themeFxView]) {
+        if (!host) continue;
+        for (CALayer *l in host.layer.sublayers) if (l.animationKeys.count > 0) { alive = YES; break; }
+        if (alive) break;
+    }
+    if (!alive && [_lampDayImageView.layer animationForKey:@"woodSwing"]) alive = YES;
+    if (alive) return;
+    [self applyThemeStyle];
+    [self applyThemeNightFraction:_themeNight];
+    [self layoutThemeLayers];
+    for (UICollectionViewCell *c in _collectionView.visibleCells)
+        if ([c isKindOfClass:[GameCell class]]) [(GameCell *)c applyCardTransform];
+}
 - (void)applyThemeStyle {
     NSInteger idx = NESCurrentThemeIndex();
     UIImage *day = [self loadThemeImageNamed:NESThemeBackgroundName(idx, NO)];
     if (day) _backgroundView2.image = day;
     UIImage *nightImg = [self loadThemeImageNamed:NESThemeBackgroundName(idx, YES)];
     if (nightImg) _nightImageView.image = nightImg;
-    _lampDayImageView.image = [self loadThemeImageNamed:NESThemeLampName(idx, NO)];
-    _lampNightImageView.image = [self loadThemeImageNamed:NESThemeLampName(idx, YES)];
+    { UIImage *lampOn = [self loadThemeImageNamed:NESThemeLampName(idx, YES)];
+      UIImage *lampOff = [self loadThemeImageNamed:NESThemeLampName(idx, NO)];
+      if (idx != 0 && lampOn) { // Build97 同造型亮/灭两素材:灭态由亮图压暗去色烘焙,造型一致平滑交叉
+        UIGraphicsBeginImageContextWithOptions(lampOn.size, NO, lampOn.scale);
+        [lampOn drawAtPoint:CGPointZero];
+        [[UIColor colorWithWhite:0.08 alpha:0.62] setFill];
+        UIRectFillUsingBlendMode(CGRectMake(0,0,lampOn.size.width,lampOn.size.height), kCGBlendModeSourceAtop);
+        lampOff = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+      }
+      _lampDayImageView.image = lampOff ?: lampOn;
+      _lampNightImageView.image = lampOn ?: lampOff; }
     [self rebuildThemeGradingForIndex:idx];
 
     // 动效层重建
-    [_themeFxView.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+    for (CALayer *l in [_themeFxView.layer.sublayers copy]) [l removeFromSuperlayer];
     if (idx != 1) {
         [_lampDayImageView.layer removeAnimationForKey:@"woodSwing"];
         [_lampNightImageView.layer removeAnimationForKey:@"woodSwing"];
@@ -9625,8 +9666,8 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 /// v1.6.8 日夜色彩分级：同一张背景不动，日间层（sunOverlay）与夜间层（lampGlowOverlay）
 /// 各按主题配色，applyThemeNightFraction 做交叉淡入+色温渐变。不再用全屏白/黑罩。
 - (void)rebuildThemeGradingForIndex:(NSInteger)idx {
-    [_sunOverlayView.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
-    [_lampGlowOverlayView.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+    for (CALayer *l in [_sunOverlayView.layer.sublayers copy]) [l removeFromSuperlayer];
+    for (CALayer *l in [_lampGlowOverlayView.layer.sublayers copy]) [l removeFromSuperlayer];
     CGRect b = self.view.bounds;
     // 辅助：竖向渐变层 / 径向光晕层
     CAGradientLayer * (^linear)(UIColor *, UIColor *, CGPoint, CGPoint) =
@@ -9701,10 +9742,8 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                 cone.frame = b;
                 cone.anchorPoint = CGPointMake(0.5, srcY / bh);
                 cone.position = CGPointMake(bw * 0.5, srcY);
-                cone.colors = @[(id)rgb(1.0,0.78,0.40,0.62).CGColor,
-                                (id)rgb(1.0,0.70,0.34,0.30).CGColor,
-                                (id)rgb(1.0,0.66,0.30,0.0).CGColor];
-                cone.locations = @[@0.0, @0.45, @1.0];
+                cone.colors = @[(id)rgb(1.0,0.80,0.44,0.50).CGColor,(id)rgb(1.0,0.72,0.36,0.28).CGColor,(id)rgb(1.0,0.68,0.32,0.10).CGColor,(id)rgb(1.0,0.66,0.30,0.0).CGColor];
+                cone.locations = @[@0.0, @0.35, @0.70, @1.0]; // Build97 扩大柔化
                 cone.startPoint = CGPointMake(0.5, srcY / bh);
                 cone.endPoint = CGPointMake(0.5, 1.0);
                 CAShapeLayer *coneMask = [CAShapeLayer layer];
@@ -9712,17 +9751,17 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                 UIBezierPath *fan = [UIBezierPath bezierPath];
                 [fan moveToPoint:CGPointMake(bw * 0.5 - bw * 0.035, srcY)];
                 [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.035, srcY)];
-                [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.30, bh * 0.96)];
-                [fan addQuadCurveToPoint:CGPointMake(bw * 0.5 - bw * 0.30, bh * 0.96)
-                            controlPoint:CGPointMake(bw * 0.5, bh * 1.08)];
+                [fan addLineToPoint:CGPointMake(bw * 0.5 + bw * 0.46, bh * 1.02)];
+                [fan addQuadCurveToPoint:CGPointMake(bw * 0.5 - bw * 0.46, bh * 1.02)
+                            controlPoint:CGPointMake(bw * 0.5, bh * 1.14)];
                 [fan closePath];
                 coneMask.path = fan.CGPath;
                 coneMask.fillColor = [UIColor whiteColor].CGColor;
                 cone.mask = coneMask;
                 [_lampGlowOverlayView.layer addSublayer:cone];
                 // 灯罩下口亮核
-                CAGradientLayer *core = radial(rgb(1.0,0.85,0.52,1.0), 0.75,
-                                               CGPointMake(0.5, srcY / bh), CGPointMake(0.66, 0.42));
+                CAGradientLayer *core = radial(rgb(1.0,0.85,0.52,1.0), 0.55,
+                                               CGPointMake(0.5, srcY / bh), CGPointMake(0.80, 0.62));
                 core.name = @"woodCone";
                 core.anchorPoint = CGPointMake(0.5, srcY / bh);
                 core.position = CGPointMake(bw * 0.5, srcY);
@@ -9732,9 +9771,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                                                            CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
             break;
         }
-        case 2:  // 玻璃展柜：日间白灯偏黄背景 / 夜间黄灯偏黑背景
-            [_sunOverlayView.layer addSublayer:linear(rgb(1.0,0.91,0.74,0.42), rgb(1.0,0.84,0.62,0.22),
+        case 2: { // Build97 玻璃:日间关灯冷白天光撒背景 / 夜间开灯暖光撒背景
+            [_sunOverlayView.layer addSublayer:linear(rgb(0.78,0.86,1.0,0.20), rgb(0.90,0.94,1.0,0.08),
                                                       CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
+            for (NSNumber *fx in @[@0.30,@0.50,@0.70]) { CGFloat cx=fx.doubleValue;
+              [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.82,0.50,1.0),0.34,CGPointMake(cx,0.10),CGPointMake(cx+0.34,0.98))]; }
             // v1.6.10 夜间灯亮度加强：主光晕 0.32->0.60 并收紧到射灯下方，再加一层亮核，压暗罩减弱
             [_lampGlowOverlayView.layer addSublayer:radial(rgb(1.0,0.77,0.43,1.0), 0.60,
                                                            CGPointMake(0.5,0.08), CGPointMake(0.94,0.88))];
@@ -9742,12 +9783,12 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                                                            CGPointMake(0.5,0.08), CGPointMake(0.72,0.52))];
             [_lampGlowOverlayView.layer addSublayer:linear(rgb(0.03,0.03,0.04,0.12), rgb(0.0,0.0,0.0,0.24),
                                                            CGPointMake(0.5,0.0), CGPointMake(0.5,1.0))];
-            break;
+            break; }
         case 3: {  // 街机 v1.6.9重做:白天青绿蓝冷色(无紫) / 晚上粉紫红暖色,呼吸幅度大,日夜切换感明显
             // 日间冷色霓虹(在sun层,夜间淡出)
-            CAGradientLayer *dayWash = linear(rgb(0.10,0.95,0.80,0.42), rgb(0.10,0.45,1.0,0.36),
+            CAGradientLayer *dayWash = linear(rgb(0.05,0.55,0.78,0.62), rgb(0.05,0.25,0.85,0.55),
                                               CGPointMake(0.0,0.0), CGPointMake(1.0,1.0));
-            [dayWash addAnimation:breathA(0.35, 1.0, 1.5, 0.0) forKey:@"neonDay"];
+            [dayWash addAnimation:breathA(0.80, 1.0, 1.5, 0.0) forKey:@"neonDay"]; // Build97 背景整色切换常驻
             [_sunOverlayView.layer addSublayer:dayWash];
             CAGradientLayer *dayCyan = radial(rgb(0.15,0.95,0.85,1.0), 0.65,
                                               CGPointMake(0.5,0.10), CGPointMake(0.94,0.85));
@@ -9762,9 +9803,9 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
             [dayGreen addAnimation:breathA(0.20, 0.95, 1.9, 0.6) forKey:@"neonDay"];
             [_sunOverlayView.layer addSublayer:dayGreen];
             // 夜间暖色霓虹(在lamp层,日间淡出)
-            CAGradientLayer *nightWash = linear(rgb(0.62,0.20,1.0,0.46), rgb(1.0,0.20,0.55,0.42),
+            CAGradientLayer *nightWash = linear(rgb(0.50,0.10,0.55,0.60), rgb(0.90,0.28,0.12,0.52),
                                                 CGPointMake(0.0,0.0), CGPointMake(1.0,1.0));
-            [nightWash addAnimation:breathA(0.35, 1.0, 1.5, 0.0) forKey:@"neonNight"];
+            [nightWash addAnimation:breathA(0.80, 1.0, 1.5, 0.0) forKey:@"neonNight"];
             [_lampGlowOverlayView.layer addSublayer:nightWash];
             CAGradientLayer *nightPink = radial(rgb(1.0,0.28,0.72,1.0), 0.72,
                                                 CGPointMake(0.5,0.10), CGPointMake(0.94,0.88));
@@ -9804,7 +9845,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                     rim.lineWidth = (pass == 0 ? 9.0 : 2.6);
                     rim.lineCap = kCALineCapRound;
                     rim.shadowColor = [UIColor colorWithRed:0.30 green:0.80 blue:1.0 alpha:1.0].CGColor;
-                    rim.shadowOpacity = 0.95; rim.shadowRadius = 12.0; rim.shadowOffset = CGSizeZero;
+                    rim.shadowOpacity = (pass==0?0.0:0.6); rim.shadowRadius = 6.0; rim.shadowOffset = CGSizeZero;
                     CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
                     pulse.fromValue = @0.55; pulse.toValue = @1.0;
                     pulse.duration = 2.6; pulse.autoreverses = YES; pulse.repeatCount = HUGE_VALF;
@@ -9813,11 +9854,11 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                     [_sunOverlayView.layer addSublayer:rim];
                 }
                 // 星光闪烁：窗外星空带内 80 颗确定性星点，各自相位/周期闪烁（日间层，夜间随 sun 淡出而暗淡）
-                for (NSInteger i = 0; i < 140; i++) {
+                for (NSInteger i = 0; i < 48; i++) { // Build97 太空性能:星140->48
                     uint32_t seed = (uint32_t)(i + 1) * 2654435761u;
                     CGFloat fx1 = (CGFloat)((seed >> 8) & 0xFFFF) / 65535.0;
                     CGFloat fx2 = (CGFloat)((seed >> 20) & 0xFFF) / 4095.0;
-                    CGFloat sz = 2.0 + (CGFloat)(seed % 4) * 1.1;  // v1.6.9 星点加大
+                    CGFloat sz = 2.4 + (CGFloat)(seed % 4) * 1.2;
                     CALayer *star = [CALayer layer];
                     star.name = @"fxKeep";
                     star.frame = CGRectMake(bw * (0.07 + 0.86 * fx1), bh * (0.35 + 0.34 * fx2), sz, sz);
@@ -9826,7 +9867,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                         ? [UIColor colorWithRed:0.65 green:0.90 blue:1.0 alpha:1.0]
                         : [UIColor whiteColor]).CGColor;
                     star.shadowColor = [UIColor whiteColor].CGColor;
-                    star.shadowOpacity = 0.9; star.shadowRadius = 8.0; star.shadowOffset = CGSizeZero;
+                    star.shadowOpacity = 0.0; star.shadowRadius = 0.0; // Build97 去阴影防卡 star.shadowOffset = CGSizeZero;
                     CABasicAnimation *tw = [CABasicAnimation animationWithKeyPath:@"opacity"];
                     tw.fromValue = @0.03; tw.toValue = @1.0;  // v1.6.9 闪烁幅度拉满
                     tw.duration = 0.55 + (CFTimeInterval)(seed % 13) * 0.09;
@@ -9834,12 +9875,6 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                     tw.beginTime = CACurrentMediaTime() - (CFTimeInterval)(seed % 29) * 0.13;
                     tw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
                     [star addAnimation:tw forKey:@"twinkle"];
-                    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-                    sc.fromValue = @0.55; sc.toValue = @1.65;
-                    sc.duration = tw.duration; sc.autoreverses = YES; sc.repeatCount = HUGE_VALF;
-                    sc.beginTime = tw.beginTime;
-                    sc.timingFunction = tw.timingFunction;
-                    [star addAnimation:sc forKey:@"twinkleScale"];
                     [_sunOverlayView.layer addSublayer:star];
                 }
             }
@@ -9867,7 +9902,7 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
                     meteor.startPoint = CGPointMake(0.0, 0.5);
                     meteor.endPoint = CGPointMake(1.0, 0.5);
                     meteor.shadowColor = [UIColor colorWithRed:0.6 green:0.88 blue:1.0 alpha:1.0].CGColor;
-                    meteor.shadowOpacity = 0.95; meteor.shadowRadius = 7.0; meteor.shadowOffset = CGSizeZero;
+                    meteor.shadowOpacity = 0.0; meteor.shadowRadius = 0.0; meteor.shadowOffset = CGSizeZero;
                     CGFloat sx = bw * (0.62 + 0.10 * i), sy = bh * (0.30 + 0.09 * i);
                     CGFloat ex = sx - bw * 0.42, ey = sy + bh * 0.30;
                     meteor.position = CGPointMake(sx, sy);
@@ -10366,27 +10401,23 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
     // v1.6.10 fx 透明度按主题：街机日夜全开呼吸、木质日间也摆、太空日弱夜强（舱灯）、玻璃夜强
     switch (NESCurrentThemeIndex()) {
         case 1:  _themeFxView.alpha = 0.0; break;  // v1.6.9 木柜:日间阳光在sun层/夜间灯罩光锥在lamp层,fx不用
-        case 2:  _themeFxView.alpha = 0.55 + 0.45 * smoothNight; break;
+        case 2:  _themeFxView.alpha = smoothNight; break; // Build97 玻璃日间关灯无扫光
         case 3:  _themeFxView.alpha = 0.0; break;  // v1.6.9 街机霓虹分日(冷)/夜(暖)放sun/lamp层交叉淡入
         case 4:  _themeFxView.alpha = 0.30 + 0.70 * smoothNight; break;
         default: _themeFxView.alpha = 0.0; break;
     }
     // 独立灯层：洞洞板日灭/夜亮两张图交叉淡入；其余主题日间弱化、夜间提亮
-    if (peg) {
-        _lampDayImageView.alpha = 1.0 - smoothNight;
-        _lampNightImageView.alpha = smoothNight;
-    } else {
-        _lampDayImageView.alpha = 0.82 + 0.18 * smoothNight;
-        _lampNightImageView.alpha = 0.0;
-    }
+    (void)peg; // Build97 四主题+洞洞板统一:日灭夜亮两态交叉淡入
+    _lampDayImageView.alpha = 1.0 - smoothNight;
+    _lampNightImageView.alpha = smoothNight;
     // v1.6.10 灯体彩色辉光（替代旧黑色投影）：玻璃/太空夜间强光、街机粉光日夜呼吸底光、木质暖光
     {
         UIColor *glowColor = [UIColor colorWithRed:1.0 green:0.80 blue:0.50 alpha:1.0];
         CGFloat glowOpacity = 0.30 * smoothNight, glowRadius = 14.0;
         switch (NESCurrentThemeIndex()) {
-            case 1: glowOpacity = 0.25 + 0.55 * smoothNight; break;
+            case 1: glowOpacity = 0.20 + 0.55 * smoothNight; glowRadius = 24.0; break;
             case 2: glowColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.52 alpha:1.0];
-                    glowOpacity = 0.15 + 0.80 * smoothNight; glowRadius = 22.0; break;
+                    glowOpacity = 0.95 * smoothNight; glowRadius = 22.0; break; // 日间辉光归零
             case 3: glowColor = [UIColor colorWithRed:1.0 green:0.35 blue:0.80 alpha:1.0];
                     glowOpacity = 0.60 + 0.35 * smoothNight; glowRadius = 20.0; break;
             case 4: glowColor = [UIColor colorWithRed:0.40 green:0.85 blue:1.0 alpha:1.0];
