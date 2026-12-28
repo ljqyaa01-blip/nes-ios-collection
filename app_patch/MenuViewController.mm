@@ -10904,7 +10904,33 @@ static const CGFloat kLogoPerspective     = -1.0 / 500.0;
 }
 
 - (void)commitExportLogToDocuments {
-    // exportLogToDocuments 内部会自己记一条「导出日志」流水，这里不再重复记
+    // v1.6.9 导出日志添加手柄大小和位置定位:十字键/摇杆/各按键尺寸倍率与归一化坐标(当前用户设置值),
+    // 后续版本默认按键位置和大小按此日志设置。导出前先记一条,保证导出文件包含。
+    {
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        NSDictionary *layout = [d dictionaryForKey:@"nespad.layout"];
+        NSDictionary *sizes = [d dictionaryForKey:@"nespad.keysize"];
+        NSArray<NSString *> *names = @[@"stick(摇杆)", @"a", @"b", @"aturbo(A+)", @"bturbo(B+)",
+                                       @"start", @"select", @"ab", @"dpad(十字键整体中心)",
+                                       @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
+        NSArray<NSString *> *keys = @[@"stick", @"a", @"b", @"aturbo", @"bturbo",
+                                      @"start", @"select", @"ab", @"dpad",
+                                      @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right"];
+        NSMutableString *detail = [NSMutableString stringWithFormat:
+            @"屏幕 %.0fx%.0fpt; 整体缩放 padscale=%.3f; 透明度=%.3f; 预设=%@; 十字键模式=%@\n",
+            CGRectGetWidth(self.view.bounds), CGRectGetHeight(self.view.bounds),
+            [d doubleForKey:@"nespad.padscale"],
+            [d objectForKey:@"nespad.padopacity"] ? [d doubleForKey:@"nespad.padopacity"] : 1.0,
+            [d stringForKey:@"nespad.preset"] ?: @"(默认)",
+            [d boolForKey:@"nespad.dpadmode"] ? @"十字键" : @"摇杆"];
+        for (NSUInteger i = 0; i < keys.count; i++) {
+            NSString *k = keys[i];
+            double scale = sizes[k] ? [sizes[k] doubleValue] : 1.0;
+            NSString *pos = layout[k] ?: @"(默认位置)";
+            [detail appendFormat:@"%@: 尺寸倍率=%.3f 位置(归一化x,y[,摇杆半径])=%@\n", names[i], scale, pos];
+        }
+        [NESActionLog logAction:@"手柄布局" identifier:nil title:@"手柄大小和位置定位" detail:detail];
+    }
     NSString *path = [NESActionLog exportLogToDocuments];
 
     if (path.length == 0) {
