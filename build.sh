@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 版本：v1.7.3 / Build 104
+# 版本：v1.8 正式版 / Build 105
 # 版本规则（主人定）：1.6.8 之后递推 以此类推；1.7/1.8 须主人发话才能用。
 # 吞食天地2 - iOS 直编构建脚本
 # 运行环境：macOS + Xcode Command Line Tools（GitHub Actions macos runner 亦可）
@@ -96,18 +96,21 @@ fi
 # v1.7.1 Build102：主人新增19款（吞食天地2系列15+最终幻想1/2/3/7）排清单最前面，封面用保留封面
 if [ -f "$ROOT/extra_games.zip.b64.part1" ] && [ -f "$ROOT/extra_games.json" ]; then
   python3 - "$ROOT" <<'PYEOF2'
-import base64, json, os, sys, zipfile, io
+import base64, json, os, re, sys, zipfile, io
 root=sys.argv[1]
 data=base64.b64decode(b''.join(open(os.path.join(root,f'extra_games.zip.b64.part{i}'),'rb').read() for i in (1,2,3)))
 z=zipfile.ZipFile(io.BytesIO(data))
+def remap(fn):
+    m=re.match(r'g19(0[1-9]|1[0-9])\.(nes|png)$',fn)
+    return f"g20{m.group(1)}.{m.group(2)}" if m else fn
 for name in z.namelist():
     if name.startswith('roms/'):
-        open(os.path.join(root,'roms',os.path.basename(name)),'wb').write(z.read(name))
+        open(os.path.join(root,'roms',remap(os.path.basename(name))),'wb').write(z.read(name))
     elif name.startswith('frames/'):
         os.makedirs(os.path.join(root,'app','frames'),exist_ok=True)
-        open(os.path.join(root,'app','frames',os.path.basename(name)),'wb').write(z.read(name))
+        open(os.path.join(root,'app','frames',remap(os.path.basename(name))),'wb').write(z.read(name))
 extra=json.load(open(os.path.join(root,'extra_games.json'),encoding='utf-8'))['games']
-extra=[{k:g[k] for k in ('id','title','file','type')} for g in extra]
+extra=[{'id':'G20'+g['id'][3:],'title':g['title'],'file':remap(g['file']),'type':g['type']} for g in extra]
 mp=os.path.join(root,'roms','roms.json')
 manifest=json.load(open(mp,encoding='utf-8'))
 ids={g['id'] for g in extra}
@@ -117,9 +120,41 @@ print(f"[构建] 新增游戏排最前面 {len(extra)} 款")
 PYEOF2
 fi
 
+
+# v1.8 正式版：全量导入，前100按热门重排（主人点名+网上热门系列），19款新游戏保留在热门之后、其余随后
+if [ -f "$ROOT/roms/roms.json" ]; then
+  python3 - "$ROOT" <<'PYEOF3'
+import json, os, sys
+root=sys.argv[1]; mp=os.path.join(root,'roms','roms.json')
+manifest=json.load(open(mp,encoding='utf-8')); games=manifest['games']
+extra=[g for g in games if g['id'].startswith('G20')]
+rest=[g for g in games if not g['id'].startswith('G20')]
+# 热门关键词按热度排序；同系列多款依次入选，原版优先于无敌/改版
+hot_kw=['超级玛丽','超级马力欧兄弟','超级马里奥','魂斗罗','冒险岛','忍者神龟','激龟忍者','松鼠大作战','上尉密令','赤色要塞','坦克大战','俄罗斯方块','吃豆','洛克人','热血','双截龙','恶魔城','塞尔达','沙罗曼蛇','宇宙巡航机','1942','1943','1944','影子传说','马戏团','小蜜蜂','打砖块','淘金者','雪人兄弟','雪人','敲冰块','冰块','气球','大金刚','唐老鸭','米老鼠','阿拉丁','狮子王','忍者龙剑传','忍龙','影之传说','源平','月风魔','魍魉','魔界村','幽灵','龙珠','七龙珠','高达','圣斗士','北斗','机动','变形金刚','蝙蝠侠','蜘蛛侠','超人','绿巨人','忍者猫','猫','狗','兔','青蛙','越野','摩托','赛车','F1','棒球','足球','篮球','网球','高尔夫','拳击','摔角','街霸','格斗','三国志','三国','西游','封神','水浒','楚汉','成吉思汗','大航海','信长','太阁','勇者斗恶龙','最终幻想','吞食天地','重装机兵','机甲','机器人','战机','雷电','打击者','194','沙漠','海战','潜艇','坦克','装甲','兵蜂','双子','南极','企鹅','熊猫','马里奥','马力欧','玛丽']
+penalty=['无敌','改版','美版','日版','欧版','汉化','不完全','测试','演示','合集','+','VS','vs']
+def score(g):
+    t=g.get('title','')
+    for i,kw in enumerate(hot_kw):
+        if kw in t:
+            s=(len(hot_kw)-i)*10
+            s-=sum(3 for p in penalty if p in t)
+            s-=min(len(t),30)*0.1
+            return s
+    return -1
+ranked=sorted(rest,key=score,reverse=True)
+hot=[g for g in ranked if score(g)>0][:100]
+hot_ids={id(g) for g in hot}
+others=[g for g in rest if id(g) not in hot_ids]
+manifest['games']=hot+extra+others
+json.dump(manifest,open(mp,'w',encoding='utf-8'),ensure_ascii=False,indent=2)
+print(f"[构建] v1.8全量 {len(manifest['games'])} 款，前100热门首款 {hot[0]['title'] if hot else ''}，新游戏 {len(extra)} 款")
+for i,g in enumerate(hot[:20],1): print(f"[热门{i}] {g['title']}")
+PYEOF3
+fi
+
 # v1.6.16 精简构建：默认只保留游戏库前 100 款，减小测试包体积。
 # 切回全量：GAME_LIMIT=0 ./build.sh（或把下面默认值改 0），仓库 ROM 分片与全量清单未动。
-GAME_LIMIT="${GAME_LIMIT:-100}"
+GAME_LIMIT="${GAME_LIMIT:-0}"
 if [ "$GAME_LIMIT" -gt 0 ] && [ -f "$ROOT/roms/roms.json" ]; then
   log "精简构建：只保留前 $GAME_LIMIT 款游戏（GAME_LIMIT=0 切回全量）..."
   python3 - "$ROOT" "$GAME_LIMIT" <<'PYEOF'
